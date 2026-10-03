@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "updatedAt": "2026-10-04T02:00:00Z",
+  "pages": {
+    "a1b2": { "id": "a1b2", "title": "Kế hoạch Q4", "folder": "ke-hoach-q4_a1b2", "parentId": "root", "updated": "2026-10-04T02:00:00Z", "linksOut": ["m3n4", "t5r6"] },
+    "m3n4": { "id": "m3n4", "title": "Marketing", "folder": "marketing_m3n4", "parentId": "a1b2", "updated": "2026-10-03T02:00:00Z", "linksOut": [] },
+    "t5r6": { "id": "t5r6", "title": "Tuyển dụng", "folder": "tuyen-dung_t5r6", "parentId": "a1b2", "updated": "2026-10-04T01:00:00Z", "linksOut": ["j7k8"] },
+    "j7k8": { "id": "j7k8", "title": "Designer", "folder": "designer_j7k8", "parentId": "t5r6", "updated": "2026-10-03T02:00:00Z", "linksOut": [] }
+  },
+  "trash": [{ "id": "x9y0", "deletedFrom": "a1b2", "deletedAt": "2026-10-04T02:00:00Z" }]
+}
