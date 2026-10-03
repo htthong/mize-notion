@@ -1,0 +1,131 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { Tree } from "./Tree";
+import { usePages } from "@/store/usePages";
+
+const LEFT_DEFAULT = 264;
+const LEFT_MIN = 200;
+const LEFT_MAX = 480;
+const RIGHT_OPEN_W = 300;
+const RIGHT_RAIL_W = 48;
+
+// 3-column fluid shell: resizable left tree (clamped, persisted),
+// centered main column, right AI rail (48px) / panel (persisted).
+export function Shell() {
+  const { pages, currentId } = usePages();
+  const [leftW, setLeftW] = useState(LEFT_DEFAULT);
+  const [rightOpen, setRightOpen] = useState(false);
+  const [resizing, setResizing] = useState(false);
+
+  useEffect(() => {
+    const w = Number(window.localStorage.getItem("mize:leftW"));
+    if (Number.isFinite(w) && w >= LEFT_MIN && w <= LEFT_MAX) setLeftW(w);
+    setRightOpen(window.localStorage.getItem("mize:rightOpen") === "1");
+  }, []);
+
+  const onResizeMove = useCallback((e: MouseEvent) => {
+    setLeftW(Math.min(LEFT_MAX, Math.max(LEFT_MIN, e.clientX)));
+  }, []);
+
+  const stopResize = useCallback(() => {
+    setResizing(false);
+    window.removeEventListener("mousemove", onResizeMove);
+  }, [onResizeMove]);
+
+  useEffect(() => {
+    if (!resizing) return;
+    window.addEventListener("mousemove", onResizeMove);
+    window.addEventListener("mouseup", stopResize, { once: true });
+    return () => {
+      window.removeEventListener("mousemove", onResizeMove);
+      window.removeEventListener("mouseup", stopResize);
+    };
+  }, [resizing, onResizeMove, stopResize]);
+
+  useEffect(() => {
+    if (!resizing) window.localStorage.setItem("mize:leftW", String(leftW));
+  }, [resizing, leftW]);
+
+  const toggleRight = () => {
+    setRightOpen((v) => {
+      window.localStorage.setItem("mize:rightOpen", v ? "0" : "1");
+      return !v;
+    });
+  };
+
+  const current = currentId ? pages[currentId] : undefined;
+
+  return (
+    <div
+      className="grid h-screen w-full"
+      style={{
+        gridTemplateColumns: `${leftW}px minmax(0,1fr) ${rightOpen ? RIGHT_OPEN_W : RIGHT_RAIL_W}px`,
+      }}
+    >
+      <aside aria-label="Điều hướng" className="relative flex min-h-0 flex-col border-r py-2">
+        <div className="px-2 pb-1 text-xs font-semibold uppercase text-neutral-500">Mize</div>
+        <div className="min-h-0 flex-1">
+          <Tree />
+        </div>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Đổi độ rộng cột trái"
+          onMouseDown={() => setResizing(true)}
+          className="absolute inset-y-0 right-0 w-1.5 cursor-col-resize hover:bg-neutral-300 dark:hover:bg-neutral-700"
+        />
+      </aside>
+
+      <main className="min-h-0 overflow-y-auto">
+        <div className="mx-auto max-w-2xl px-8 py-10">
+          {current ? (
+            <>
+              <h1 className="text-2xl font-bold">{current.title}</h1>
+              <p className="mt-1 text-xs text-neutral-500">
+                {current.id} · cập nhật {current.updated}
+              </p>
+              <p className="mt-6 text-sm text-neutral-500">Nội dung editor — Task 6.</p>
+            </>
+          ) : (
+            <>
+              <h1 className="text-2xl font-bold">Chào mừng đến với Mize</h1>
+              <p className="mt-2 text-sm text-neutral-500">Chọn một trang ở cây bên trái để bắt đầu.</p>
+            </>
+          )}
+        </div>
+      </main>
+
+      <aside aria-label="Trợ lý AI" className="flex min-h-0 flex-col border-l">
+        {rightOpen ? (
+          <div className="flex min-h-0 flex-1 flex-col p-2">
+            <div className="flex items-center justify-between pb-2">
+              <span className="text-sm font-semibold">AI Chat</span>
+              <button
+                type="button"
+                onClick={toggleRight}
+                aria-label="Thu gọn panel AI"
+                className="rounded border px-2 py-0.5 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              >
+                »
+              </button>
+            </div>
+            <p className="text-sm text-neutral-500">AI chat (Task 8)</p>
+          </div>
+        ) : (
+          <div className="flex flex-1 flex-col items-center pt-2">
+            <button
+              type="button"
+              onClick={toggleRight}
+              aria-label="Mở rộng panel AI"
+              title="AI chat (Task 8)"
+              className="rounded border px-2 py-1 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            >
+              💬
+            </button>
+          </div>
+        )}
+      </aside>
+    </div>
+  );
+}
