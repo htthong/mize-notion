@@ -201,7 +201,7 @@ export class PageService {
     await this.deps.pages.moveToTrash(meta.folder, trashNameFor(id, now));
     delete idx.pages[id];
     await this.deps.index.saveAtomic(idx);
-    const entry: TrashEntry = { id, deletedFrom: meta.parentId, deletedAt: now };
+    const entry: TrashEntry = { id, title: meta.title, deletedFrom: meta.parentId, deletedAt: now };
     await this.deps.trash.add(entry);
     return entry;
   }

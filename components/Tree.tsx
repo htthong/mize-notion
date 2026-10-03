@@ -392,34 +392,36 @@ export function Tree({ onSelect }: TreeProps = {}) {
               (trash.length === 0 ? (
                 <p className="px-6 text-xs text-neutral-400">Thùng rác trống.</p>
               ) : (
-                trash.map((t) => (
-                  <div key={t.id} className="flex items-center gap-1 px-6 py-0.5 text-xs text-neutral-500">
-                    <span
-                      className="min-w-0 flex-1 truncate"
-                      title={`${t.id} (từ ${t.deletedFrom})`}
-                    >
-                      {t.id} <span className="text-neutral-400">· từ {t.deletedFrom}</span>
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={`Khôi phục ${t.id}`}
-                      title="Khôi phục"
-                      onClick={() => void restoreEntry(t.id)}
-                      className="shrink-0 rounded border px-1 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                    >
-                      Khôi phục
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Xóa hẳn ${t.id}`}
-                      title="Xóa hẳn khỏi đĩa"
-                      onClick={() => openEmpty(t)}
-                      className="shrink-0 rounded border px-1 text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
-                    >
-                      Xóa hẳn
-                    </button>
-                  </div>
-                ))
+                trash.map((t) => {
+                  const title = t.title || t.id;
+                  const from =
+                    t.deletedFrom === "root" ? "gốc" : pages[t.deletedFrom]?.title ?? t.deletedFrom;
+                  return (
+                    <div key={t.id} className="flex items-center gap-1 px-6 py-0.5 text-xs text-neutral-500">
+                      <span className="min-w-0 flex-1 truncate" title={`${title} (từ ${from})`}>
+                        {title} <span className="text-neutral-400">· từ {from}</span>
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`Khôi phục ${title}`}
+                        title="Khôi phục"
+                        onClick={() => void restoreEntry(t.id)}
+                        className="shrink-0 rounded border px-1 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                      >
+                        Khôi phục
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Xóa hẳn ${title}`}
+                        title="Xóa hẳn khỏi đĩa"
+                        onClick={() => openEmpty(t)}
+                        className="shrink-0 rounded border px-1 text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
+                      >
+                        Xóa hẳn
+                      </button>
+                    </div>
+                  );
+                })
               ))}
           </div>
         )}
@@ -474,7 +476,7 @@ function EmptyConfirm({
       <div
         role="alertdialog"
         aria-modal="true"
-        aria-label={`Xóa hẳn ${entry.id}`}
+        aria-label={`Xóa hẳn ${entry.title || entry.id}`}
         aria-describedby="empty-trash-desc"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
@@ -482,7 +484,7 @@ function EmptyConfirm({
         }}
         className="mx-4 w-full max-w-sm rounded-lg border bg-white p-4 shadow-lg dark:bg-neutral-900"
       >
-        <p className="text-sm font-semibold">Xóa hẳn “{entry.id}”?</p>
+        <p className="text-sm font-semibold">Xóa hẳn “{entry.title || entry.id}”?</p>
         <p id="empty-trash-desc" className="mt-1 text-xs text-neutral-600 dark:text-neutral-400">
           Trang này sẽ bị xóa khỏi đĩa, không thể khôi phục.{" "}
           {affected > 0
