@@ -143,6 +143,56 @@ export class PageService {
     await this.deps.index.saveAtomic(fresh);
   }
 
+  // R-T9-orphan-ui (pre-approved deviation from the plan text): re-attach a
+  // page under a new parent without touching its body or linksOut. Used by
+  // the Editor orphan banner ("Về root" / "Gán vào…") and PATCH {parentId}.
+  // newParentId must be "root" or a live page; self-parent and descendant
+  // cycles are rejected (they would infinitely recurse the Tree render).
+  async reparent(id: string, newParentId: string): Promise<PageMeta> {
+    const idx = await this.loadIndex();
+    const meta = idx.pages[id];
+    if (!meta) throw new Error(`page not found: ${id}`);
+    if (newParentId !== "root" && !idx.pages[newParentId]) {
+      throw new Error(`parent not found: ${newParentId}`);
+    }
+    if (newParentId === id) throw new Error(`invalid parent: cannot parent to itself: ${id}`);
+    let ancestorId = newParentId;
+    const seen = new Set<string>();
+    while (ancestorId !== "root" && !seen.has(ancestorId)) {
+      if (ancestorId === id) throw new Error(`invalid parent: would create a cycle: ${newParentId}`);
+      seen.add(ancestorId);
+      const ancestor = idx.pages[ancestorId];
+      if (!ancestor) break;
+      ancestorId = ancestor.parentId;
+    }
+    const raw = await this.deps.pages.read(meta.folder);
+    if (raw === null) throw new Error(`page file missing: ${meta.folder}`);
+    const parsed = parseMain(raw);
+    const now = this.deps.clock.now();
+    await this.deps.pages.write(
+      meta.folder,
+      stringifyMain({ ...parsed.meta, id, parentId: newParentId, updated: now }, parsed.body)
+    );
+    meta.parentId = newParentId;
+    meta.updated = now;
+    await this.deps.index.saveAtomic(idx);
+    return meta;
+  }
+
+  // R-T9-apis: permanent single-entry delete (client calls one DELETE
+  // ?permanent=true per trash entry; no empty-trash route). Removes the trash
+  // folder from disk + the trash record. Never goes through moveToTrash.
+  async deletePermanently(id: string): Promise<string> {
+    const entries = await this.deps.trash.list();
+    const entry = entries.find((e) => e.id === id);
+    if (!entry) throw new Error(`trash entry not found: ${id}`);
+    const trashName = await this.resolveTrashName(id, entry.deletedAt);
+    if (!trashName) throw new Error(`trash data missing: ${id}`);
+    await this.deps.pages.removeTrash(trashName);
+    await this.deps.trash.remove(id);
+    return id;
+  }
+
   async moveToTrash(id: string): Promise<TrashEntry> {
     const idx = await this.loadIndex();
     const meta = idx.pages[id];

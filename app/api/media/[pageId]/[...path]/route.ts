@@ -14,6 +14,9 @@ export async function GET(_req: Request, { params }: { params: { pageId: string;
       headers: {
         "content-type": asset.contentType,
         "content-length": String(asset.data.length),
+        // R-T9-security-batch: never let a served asset sniff as executable.
+        "x-content-type-options": "nosniff",
+        "content-disposition": "inline",
       },
     });
   } catch (e) {

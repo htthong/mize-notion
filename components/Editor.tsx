@@ -17,6 +17,7 @@ import {
 } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/mantine";
 import { usePages } from "@/store/usePages";
+import { decideBodyApply, decideTitleApply } from "@/lib/pages/editor-sync";
 import { diffRemovedCards, formatPageLinkLine, sanitizeCardTitle, splitBody, stripFirstLinkLine } from "@/lib/pages/pagecard";
 import {
   MEDIA_MAX_BYTES,
@@ -102,7 +103,14 @@ type EditorInstance = BlockNoteEditor<
 // R-T6-editor-shell: remote-body hook for the AI task (T8). The editor
 // assigns `setBody` on mount; callers replace the whole body while the caret
 // is preserved on a best-effort basis. Wired but unused in T6.
-export const editorRemote: { setBody: null | ((body: string) => void) } = { setBody: null };
+// R-T9-race: setBody never silently replaces unsaved keystrokes — when the
+// editor is dirty it stashes the body and shows a confirm dialog instead.
+// R-T9-title: setTitle mirrors setBody for AI renames (1-line input: set
+// directly unless focused, else a banner with a reload action).
+export const editorRemote: {
+  setBody: null | ((body: string) => void);
+  setTitle: null | ((title: string) => void);
+} = { setBody: null, setTitle: null };
 
 type SaveStatus = "loading" | "saved" | "saving" | "error";
 
@@ -133,6 +141,8 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("loading");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
+  const [pendingAi, setPendingAi] = useState<string | null>(null);
+  const [titleNotice, setTitleNotice] = useState<string | null>(null);
 
   const editor = useCreateBlockNote({
     schema,
@@ -186,6 +196,9 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
   const lastSavedRef = useRef<{ title: string; body: string; cardIds: string[] }>({ title: "", body: "", cardIds: [] });
   const dirtyRef = useRef(false);
   const suppressChangeRef = useRef(false);
+  const pendingAiRef = useRef<string | null>(null);
+  const pendingTitleRef = useRef<string | null>(null);
+  const titleFocusedRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seqRef = useRef(0);
 
@@ -314,6 +327,10 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
     setSaveStatus("loading");
     setLoadError(null);
     setToast(null);
+    pendingAiRef.current = null;
+    setPendingAi(null);
+    pendingTitleRef.current = null;
+    setTitleNotice(null);
     void (async () => {
       try {
         const detail = await api<{ meta: { title: string }; body: string }>(`/api/pages/${pageId}`);
@@ -366,30 +383,84 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
 
   // R-T6-editor-shell: remote-body entry point (T8 AI apply). Keeps the
   // caret across the replace when the position is still valid.
-  useEffect(() => {
-    editorRemote.setBody = (body: string) => {
-      if (pageIdRef.current !== pageId) return;
+  const applyRemoteBody = useCallback(
+    (ed: EditorInstance, body: string, id: string) => {
       let cursorBlockId: string | null = null;
       try {
-        cursorBlockId = editor.getTextCursorPosition().block.id;
+        cursorBlockId = ed.getTextCursorPosition().block.id;
       } catch {
         cursorBlockId = null;
       }
-      const blocks = blocksFromBody(editor, toDisplayBody(body, pageId));
-      if (blocks.length > 0) editor.replaceBlocks(editor.document, blocks);
+      const blocks = blocksFromBody(ed, toDisplayBody(body, id));
+      if (blocks.length > 0) ed.replaceBlocks(ed.document, blocks);
       if (cursorBlockId) {
         try {
-          editor.setTextCursorPosition(cursorBlockId, "end");
+          ed.setTextCursorPosition(cursorBlockId, "end");
         } catch {
           /* stale position after replace — leave caret where it landed */
         }
       }
       scheduleSave();
+    },
+    [blocksFromBody, scheduleSave]
+  );
+
+  const applyPendingAi = useCallback(() => {
+    const ed = editorRef.current;
+    const body = pendingAiRef.current;
+    pendingAiRef.current = null;
+    setPendingAi(null);
+    if (ed && body !== null && pageIdRef.current) applyRemoteBody(ed, body, pageIdRef.current);
+  }, [applyRemoteBody]);
+
+  const keepMine = useCallback(() => {
+    pendingAiRef.current = null;
+    setPendingAi(null);
+  }, []);
+
+  const applyPendingTitle = useCallback(() => {
+    const t = pendingTitleRef.current;
+    pendingTitleRef.current = null;
+    setTitleNotice(null);
+    if (t !== null) {
+      titleRef.current = t;
+      setTitle(t);
+      lastSavedRef.current.title = t;
+    }
+  }, []);
+
+  useEffect(() => {
+    editorRemote.setBody = (body: string) => {
+      if (pageIdRef.current !== pageId) return;
+      const ed = editorRef.current;
+      if (!ed) return;
+      // R-T9-race (confirm-when-dirty): never silently replace the user's
+      // unsaved keystrokes — stash the AI body and ask instead.
+      if (decideBodyApply(dirtyRef.current) === "confirm") {
+        pendingAiRef.current = body;
+        setPendingAi(body);
+        return;
+      }
+      applyRemoteBody(ed, body, pageId);
+    };
+    editorRemote.setTitle = (t: string) => {
+      if (pageIdRef.current !== pageId) return;
+      // R-T9-title: 1-line input — set directly unless focused (caret),
+      // else banner with a reload action.
+      if (decideTitleApply(titleFocusedRef.current) === "banner") {
+        pendingTitleRef.current = t;
+        setTitleNotice(t);
+        return;
+      }
+      titleRef.current = t;
+      setTitle(t);
+      lastSavedRef.current.title = t;
     };
     return () => {
       editorRemote.setBody = null;
+      editorRemote.setTitle = null;
     };
-  }, [editor, pageId, blocksFromBody, scheduleSave]);
+  }, [editor, pageId, applyRemoteBody]);
 
   // ---- pageCard actions ------------------------------------------------------
 
@@ -502,6 +573,44 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
 
   // ---- header data -----------------------------------------------------------
 
+  // R-T9-orphan-ui: dangling parentId (parent trashed, page kept).
+  const orphanParentId = (() => {
+    const m = pages[pageId];
+    if (!m || m.parentId === "root" || pages[m.parentId]) return null;
+    return m.parentId;
+  })();
+
+  const parentCandidates = (() => {
+    const isBelow = (candId: string): boolean => {
+      let cur: string | undefined = pages[candId]?.parentId;
+      const seen = new Set<string>();
+      while (cur && cur !== "root" && !seen.has(cur)) {
+        if (cur === pageId) return true;
+        seen.add(cur);
+        cur = pages[cur]?.parentId;
+      }
+      return false;
+    };
+    return Object.values(pages)
+      .filter((p) => p.id !== pageId && !isBelow(p.id))
+      .sort((a, b) => a.title.localeCompare(b.title, "vi"));
+  })();
+
+  const reparentTo = useCallback(
+    async (newParentId: string) => {
+      try {
+        await api(`/api/pages/${pageIdRef.current}`, {
+          method: "PATCH",
+          body: JSON.stringify({ parentId: newParentId }),
+        });
+        await refresh();
+      } catch (e) {
+        showInfo((e as Error).message);
+      }
+    },
+    [refresh, showInfo]
+  );
+
   const crumbs = (() => {
     const chain: { id: string; title: string }[] = [];
     let cur = pages[pageId];
@@ -561,10 +670,67 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
             setTitle(e.target.value);
             scheduleSave();
           }}
+          onFocus={() => {
+            titleFocusedRef.current = true;
+          }}
+          onBlur={() => {
+            titleFocusedRef.current = false;
+          }}
           placeholder="Tiêu đề trang"
           aria-label="Tiêu đề trang"
           className="mt-3 w-full bg-transparent text-2xl font-bold outline-none placeholder:text-neutral-400"
         />
+
+        {orphanParentId && (
+          <div
+            role="alert"
+            className="mt-3 flex flex-wrap items-center gap-2 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200"
+          >
+            <span>⚠ Trang cha đã bị xóa (cha: {orphanParentId}).</span>
+            <button
+              type="button"
+              onClick={() => void reparentTo("root")}
+              className="shrink-0 rounded border border-amber-500 px-2 py-0.5 font-medium hover:bg-amber-100 dark:hover:bg-amber-900"
+            >
+              Về root
+            </button>
+            <label className="flex shrink-0 items-center gap-1">
+              Gán vào…
+              <select
+                aria-label="Gán vào trang cha mới"
+                defaultValue=""
+                onChange={(e) => {
+                  if (e.target.value) void reparentTo(e.target.value);
+                  e.target.value = "";
+                }}
+                className="rounded border border-amber-500 bg-transparent px-1 py-0.5"
+              >
+                <option value="">Chọn trang cha…</option>
+                {parentCandidates.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+
+        {titleNotice !== null && (
+          <div
+            role="status"
+            className="mt-2 flex items-center gap-2 rounded border border-blue-300 bg-blue-50 px-3 py-1.5 text-sm text-blue-800 dark:bg-blue-950 dark:text-blue-200"
+          >
+            <span>Tiêu đề đã đổi — </span>
+            <button
+              type="button"
+              onClick={applyPendingTitle}
+              className="shrink-0 rounded border border-blue-500 px-2 py-0.5 font-medium hover:bg-blue-100 dark:hover:bg-blue-900"
+            >
+              Tải lại
+            </button>
+          </div>
+        )}
 
         {loadError ? (
           <div role="alert" className="mt-6 rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700">
@@ -611,6 +777,40 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
             >
               ✕
             </button>
+          </div>
+        )}
+
+        {pendingAi !== null && (
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-label="Xác nhận áp dụng nội dung AI"
+            onKeyDown={(e) => {
+              if (e.key === "Escape") keepMine();
+            }}
+            className="fixed bottom-20 left-1/2 z-50 w-full max-w-md -translate-x-1/2 rounded-lg border border-amber-300 bg-white px-4 py-3 shadow-lg dark:bg-neutral-900"
+          >
+            <p className="text-sm font-semibold">AI đã cập nhật nội dung</p>
+            <p className="mt-1 text-xs text-neutral-600 dark:text-neutral-400">
+              Bạn có thay đổi chưa lưu. Áp dụng bản AI (thay đổi chưa lưu sẽ mất) hay giữ bản của bạn?
+            </p>
+            <div className="mt-2 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={keepMine}
+                className="rounded border px-2 py-0.5 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              >
+                Giữ bản của tôi
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={applyPendingAi}
+                className="rounded border border-amber-500 bg-amber-500 px-2 py-0.5 text-sm font-medium text-white"
+              >
+                Áp dụng
+              </button>
+            </div>
           </div>
         )}
       </div>

@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Chat } from "./Chat";
 import { Tree } from "./Tree";
 import { usePages } from "@/store/usePages";
@@ -26,6 +26,7 @@ export function Shell() {
   const [leftW, setLeftW] = useState(LEFT_DEFAULT);
   const [rightOpen, setRightOpen] = useState(false);
   const [resizing, setResizing] = useState(false);
+  const persisted = useRef(false);
 
   useEffect(() => {
     const w = Number(window.localStorage.getItem("mize:leftW"));
@@ -52,7 +53,13 @@ export function Shell() {
     };
   }, [resizing, onResizeMove, stopResize]);
 
+  // R-T9-t5minors: guard the persist so the mount render never overwrites
+  // the stored width with the default before the read effect applies it.
   useEffect(() => {
+    if (!persisted.current) {
+      persisted.current = true;
+      return;
+    }
     if (!resizing) window.localStorage.setItem("mize:leftW", String(leftW));
   }, [resizing, leftW]);
 

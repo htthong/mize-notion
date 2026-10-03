@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { usePages } from "@/store/usePages";
 import { treeChildren } from "@/lib/pages/selectors";
-import type { IndexShape, PageMeta } from "@/lib/pages/types";
+import type { IndexShape, PageMeta, TrashEntry } from "@/lib/pages/types";
 
 // Left navigation tree. Store-driven (reads usePages, fetches via refresh);
 // onSelect is an optional extra callback on top of store.select().
@@ -35,6 +35,9 @@ export function Tree({ onSelect }: TreeProps = {}) {
   const [draft, setDraft] = useState("");
   const [trashOpen, setTrashOpen] = useState(false);
   const [opError, setOpError] = useState<string | null>(null);
+  const [emptyTarget, setEmptyTarget] = useState<TrashEntry | null>(null);
+  const [understood, setUnderstood] = useState(false);
+  const firstQ = useRef(true);
 
   useEffect(() => {
     void refresh();
@@ -45,7 +48,13 @@ export function Tree({ onSelect }: TreeProps = {}) {
     return () => clearTimeout(t);
   }, [q]);
 
+  // R-T9-t5minors: single fetch on mount — the mount effect above covers the
+  // initial load; the debounced search effect skips its first run.
   useEffect(() => {
+    if (firstQ.current) {
+      firstQ.current = false;
+      return;
+    }
     void refresh(debouncedQ);
   }, [debouncedQ, refresh]);
 
@@ -129,6 +138,39 @@ export function Tree({ onSelect }: TreeProps = {}) {
     }
   };
 
+  // R-T9-apis: restore one trash entry (missing parent -> root + Orphan).
+  const restoreEntry = async (id: string) => {
+    setOpError(null);
+    try {
+      const meta = await api<PageMeta>(`/api/pages/${id}/restore`, { method: "POST" });
+      await refresh(debouncedQ);
+      pick(meta.id);
+    } catch (e) {
+      setOpError((e as Error).message);
+    }
+  };
+
+  const openEmpty = (t: TrashEntry) => {
+    setUnderstood(false);
+    setEmptyTarget(t);
+  };
+
+  // R-T9-empty-confirm: per-entry permanent delete, only after the 2-step
+  // dialog (name + affected descendants + "Tôi hiểu" checkbox).
+  const confirmEmpty = async () => {
+    if (!emptyTarget || !understood) return;
+    const id = emptyTarget.id;
+    setEmptyTarget(null);
+    setUnderstood(false);
+    setOpError(null);
+    try {
+      await api(`/api/pages/${id}?permanent=true`, { method: "DELETE" });
+      await refresh(debouncedQ);
+    } catch (e) {
+      setOpError((e as Error).message);
+    }
+  };
+
   const focusRow = (el: HTMLElement | null, dir: 1 | -1) => {
     if (!el) return;
     const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-tree-row]"));
@@ -149,7 +191,8 @@ export function Tree({ onSelect }: TreeProps = {}) {
   };
 
   const renderRow = (page: PageMeta, depth: number) => {
-    const kids = treeChildren(idx, page.id);
+    // R-T9-t5minors: search-mode rows are leaves — no re-expand of kids.
+    const kids = searching ? [] : treeChildren(idx, page.id);
     const isCollapsed = collapsed.has(page.id);
     const selected = currentId === page.id;
     return (
@@ -321,7 +364,15 @@ export function Tree({ onSelect }: TreeProps = {}) {
             {roots.map((p) => renderRow(p, 0))}
             {orphans.length > 0 && (
               <div className="mt-2">
-                <div className="px-2 text-xs font-semibold uppercase text-amber-600">Orphan</div>
+                <div className="flex items-center gap-1 px-2 text-xs font-semibold uppercase text-amber-600">
+                  Orphan
+                  <span
+                    className="rounded-full bg-amber-100 px-1.5 text-[11px] font-bold text-amber-800 dark:bg-amber-900 dark:text-amber-200"
+                    aria-label={`${orphans.length} trang mồ côi`}
+                  >
+                    {orphans.length}
+                  </span>
+                </div>
                 {orphans.map((p) => renderRow(p, 1))}
               </div>
             )}
@@ -342,13 +393,130 @@ export function Tree({ onSelect }: TreeProps = {}) {
                 <p className="px-6 text-xs text-neutral-400">Thùng rác trống.</p>
               ) : (
                 trash.map((t) => (
-                  <div key={t.id} className="truncate px-6 py-0.5 text-xs text-neutral-500" title={`${t.id} (từ ${t.deletedFrom})`}>
-                    {t.id} <span className="text-neutral-400">· từ {t.deletedFrom}</span>
+                  <div key={t.id} className="flex items-center gap-1 px-6 py-0.5 text-xs text-neutral-500">
+                    <span
+                      className="min-w-0 flex-1 truncate"
+                      title={`${t.id} (từ ${t.deletedFrom})`}
+                    >
+                      {t.id} <span className="text-neutral-400">· từ {t.deletedFrom}</span>
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Khôi phục ${t.id}`}
+                      title="Khôi phục"
+                      onClick={() => void restoreEntry(t.id)}
+                      className="shrink-0 rounded border px-1 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                    >
+                      Khôi phục
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Xóa hẳn ${t.id}`}
+                      title="Xóa hẳn khỏi đĩa"
+                      onClick={() => openEmpty(t)}
+                      className="shrink-0 rounded border px-1 text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
+                    >
+                      Xóa hẳn
+                    </button>
                   </div>
                 ))
               ))}
           </div>
         )}
+      </div>
+      {emptyTarget && (
+        <EmptyConfirm
+          entry={emptyTarget}
+          affected={countAffected(pages, emptyTarget.id)}
+          understood={understood}
+          onToggleUnderstood={setUnderstood}
+          onCancel={() => setEmptyTarget(null)}
+          onConfirm={() => void confirmEmpty()}
+        />
+      )}
+    </div>
+  );
+}
+
+// Number of live pages transitively parented under a trashed id (they stay
+// as orphans at root when the entry is emptied).
+function countAffected(pages: Record<string, PageMeta>, id: string): number {
+  let n = 0;
+  const stack = Object.values(pages).filter((p) => p.parentId === id);
+  while (stack.length > 0) {
+    const p = stack.pop()!;
+    n++;
+    for (const c of Object.values(pages)) if (c.parentId === p.id) stack.push(c);
+  }
+  return n;
+}
+
+// R-T9-empty-confirm: custom 2-step dialog (NOT window.confirm) — names the
+// page, states affected descendants, requires the "Tôi hiểu" checkbox.
+// Closes on Esc (ui-spec §7).
+function EmptyConfirm({
+  entry,
+  affected,
+  understood,
+  onToggleUnderstood,
+  onCancel,
+  onConfirm,
+}: {
+  entry: TrashEntry;
+  affected: number;
+  understood: boolean;
+  onToggleUnderstood: (v: boolean) => void;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/30" onClick={onCancel}>
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={`Xóa hẳn ${entry.id}`}
+        aria-describedby="empty-trash-desc"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") onCancel();
+        }}
+        className="mx-4 w-full max-w-sm rounded-lg border bg-white p-4 shadow-lg dark:bg-neutral-900"
+      >
+        <p className="text-sm font-semibold">Xóa hẳn “{entry.id}”?</p>
+        <p id="empty-trash-desc" className="mt-1 text-xs text-neutral-600 dark:text-neutral-400">
+          Trang này sẽ bị xóa khỏi đĩa, không thể khôi phục.{" "}
+          {affected > 0
+            ? `${affected} trang con/cháu đang mồ côi dưới nó sẽ ở lại gốc.`
+            : "Không có trang con/cháu nào bị ảnh hưởng."}
+        </p>
+        <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs">
+          <input
+            type="checkbox"
+            checked={understood}
+            onChange={(e) => onToggleUnderstood(e.target.checked)}
+            aria-label="Tôi hiểu, xóa hẳn khỏi đĩa"
+          />
+          Tôi hiểu, xóa hẳn khỏi đĩa
+        </label>
+        <div className="mt-3 flex justify-end gap-2">
+          <button
+            type="button"
+            autoFocus
+            onClick={onCancel}
+            className="rounded border px-3 py-1 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+          >
+            Hủy
+          </button>
+          <button
+            type="button"
+            disabled={!understood}
+            onClick={onConfirm}
+            aria-label={`Xác nhận xóa hẳn ${entry.id}`}
+            className="rounded border border-red-600 bg-red-600 px-3 py-1 text-sm font-medium text-white disabled:opacity-40"
+          >
+            Xóa hẳn
+          </button>
+        </div>
       </div>
     </div>
   );
