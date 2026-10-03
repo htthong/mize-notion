@@ -3,6 +3,7 @@ import { readFileSync, existsSync, readdirSync } from "fs";
 import { join } from "path";
 
 function parseMain(raw) {
+  raw = raw.replace(/\r\n/g, "\n");
   const m = raw.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
   if (!m) throw new Error("missing frontmatter");
   const data = {};
