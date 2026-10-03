@@ -18,6 +18,13 @@ import {
 import { BlockNoteView } from "@blocknote/mantine";
 import { usePages } from "@/store/usePages";
 import { diffRemovedCards, formatPageLinkLine, sanitizeCardTitle, splitBody, stripFirstLinkLine } from "@/lib/pages/pagecard";
+import {
+  MEDIA_MAX_BYTES,
+  isMediaExtAllowed,
+  mediaServeUrl,
+  toDisplayBody,
+  toStoredBody,
+} from "@/lib/media/shared";
 
 // ---------------------------------------------------------------------------
 // pageCard custom block <-> exactly one `[[page:id|title]]` line (R-T6-codec).
@@ -100,14 +107,13 @@ export const editorRemote: { setBody: null | ((body: string) => void) } = { setB
 type SaveStatus = "loading" | "saved" | "saving" | "error";
 
 interface Toast {
-  kind: "unlink" | "info";
+  kind: "unlink" | "info" | "error";
   message: string;
   childId?: string;
   childTitle?: string;
 }
 
 const AUTOSAVE_MS = 800;
-const IMAGE_PLACEHOLDER_MSG = "Upload ảnh (Task 7)";
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -130,12 +136,44 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
 
   const editor = useCreateBlockNote({
     schema,
-    // R-T6-media: no uploader until Task 7 — toast and abort so nothing
-    // half-baked is stored. Paste/drop of images is additionally guarded
-    // below so nothing is inserted at all.
-    uploadFile: async () => {
-      setToast({ kind: "info", message: IMAGE_PLACEHOLDER_MSG });
-      throw new Error(IMAGE_PLACEHOLDER_MSG);
+    // R-T7-editor: real uploader — paste/drop/slash-menu images POST to
+    // /api/media and return the serve URL. BlockNote inserts the image block
+    // itself; serializeDoc rewrites the URL back to `./assets/` on save.
+    uploadFile: async (file: File) => {
+      const id = pageIdRef.current;
+      if (!id) throw new Error("chưa mở trang nào để upload ảnh");
+      if (file.size > MEDIA_MAX_BYTES) {
+        const m = "Ảnh quá lớn (tối đa 20MB).";
+        setToast({ kind: "error", message: m });
+        throw new Error(m);
+      }
+      if (!isMediaExtAllowed(file.name)) {
+        const m = `Định dạng không hỗ trợ: ${file.name}`;
+        setToast({ kind: "error", message: m });
+        throw new Error(m);
+      }
+      try {
+        const base64: string = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
+          reader.onerror = () => reject(new Error("không đọc được file ảnh"));
+          reader.readAsDataURL(file);
+        });
+        const saved = await api<{ path: string }>("/api/media", {
+          method: "POST",
+          body: JSON.stringify({
+            pageId: id,
+            filename: file.name,
+            mime: file.type || "application/octet-stream",
+            base64,
+          }),
+        });
+        return mediaServeUrl(id, saved.path.replace(/^\.\/assets\//, ""));
+      } catch (e) {
+        const m = (e as Error).message;
+        setToast({ kind: "error", message: m });
+        throw e instanceof Error ? e : new Error(m);
+      }
     },
   }) as EditorInstance;
 
@@ -156,8 +194,8 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
   }, []);
 
   useEffect(() => {
-    if (toast?.kind !== "info") return;
-    const t = setTimeout(() => setToast((cur) => (cur?.kind === "info" ? null : cur)), 3500);
+    if (toast?.kind !== "info" && toast?.kind !== "error") return;
+    const t = setTimeout(() => setToast((cur) => (cur?.kind === "info" || cur?.kind === "error" ? null : cur)), 3500);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -202,6 +240,9 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
   }, []);
 
   // ---- save (debounced, title+body in ONE patch) ---------------------------
+  // Bodies in the doc use serve URLs (/api/media/<id>/assets/...); they are
+  // rewritten back to relative `./assets/` refs before compare/send so the
+  // stored main.md stays portable (inverse of the load rewrite).
 
   const saveNow = useCallback(async () => {
     const id = pageIdRef.current;
@@ -211,7 +252,8 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-    const { body, cardIds } = serializeDoc(ed);
+    const { body: docBody, cardIds } = serializeDoc(ed);
+    const body = toStoredBody(docBody, id);
     const prev = lastSavedRef.current;
     const titleChanged = titleRef.current !== prev.title;
     const bodyChanged = body !== prev.body;
@@ -278,7 +320,7 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
         if (cancelled || seq !== seqRef.current) return;
         titleRef.current = detail.meta.title;
         setTitle(detail.meta.title);
-        const blocks = blocksFromBody(editor, detail.body);
+        const blocks = blocksFromBody(editor, toDisplayBody(detail.body, pageId));
         // The programmatic replace must not count as a user edit — otherwise
         // every page open would rewrite (normalize) the body on the server.
         suppressChangeRef.current = true;
@@ -333,7 +375,7 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
       } catch {
         cursorBlockId = null;
       }
-      const blocks = blocksFromBody(editor, body);
+      const blocks = blocksFromBody(editor, toDisplayBody(body, pageId));
       if (blocks.length > 0) editor.replaceBlocks(editor.document, blocks);
       if (cursorBlockId) {
         try {
@@ -368,7 +410,7 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
       try {
         await api(`/api/pages/${childId}`, { method: "DELETE" });
         const current = serializeDoc(editor);
-        const stripped = stripFirstLinkLine(current.body, childId);
+        const stripped = stripFirstLinkLine(toStoredBody(current.body, pageIdRef.current), childId);
         await api(`/api/pages/${pageIdRef.current}`, { method: "PATCH", body: JSON.stringify({ body: stripped }) });
         try {
           editor.removeBlocks([blockId]);
@@ -458,19 +500,6 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
     }
   }, [toast, editor, showInfo]);
 
-  // R-T6-media: guard paste/drop of image files — toast, insert nothing.
-  const guardMedia = useCallback(
-    (e: React.ClipboardEvent | React.DragEvent) => {
-      const files = "clipboardData" in e ? e.clipboardData?.files : e.dataTransfer?.files;
-      if (files && Array.from(files).some((f) => f.type.startsWith("image/"))) {
-        e.preventDefault();
-        e.stopPropagation();
-        showInfo(IMAGE_PLACEHOLDER_MSG);
-      }
-    },
-    [showInfo]
-  );
-
   // ---- header data -----------------------------------------------------------
 
   const crumbs = (() => {
@@ -545,7 +574,7 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
             </button>
           </div>
         ) : (
-          <div className="mt-4" onPasteCapture={guardMedia} onDropCapture={guardMedia} aria-label="Nội dung trang">
+          <div className="mt-4" aria-label="Nội dung trang">
             <BlockNoteView editor={editor} slashMenu={false}>
               <SuggestionMenuController triggerCharacter="/" getItems={getSlashItems} />
             </BlockNoteView>
@@ -554,8 +583,12 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
 
         {toast && (
           <div
-            role={toast.kind === "unlink" ? "alert" : "status"}
-            className="fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border bg-white px-4 py-2 shadow-lg dark:bg-neutral-900"
+            role={toast.kind === "info" ? "status" : "alert"}
+            className={
+              toast.kind === "error"
+                ? "fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-red-300 bg-red-50 px-4 py-2 text-red-700 shadow-lg dark:bg-red-950"
+                : "fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border bg-white px-4 py-2 shadow-lg dark:bg-neutral-900"
+            }
           >
             <span className="text-sm">
               {toast.message}
