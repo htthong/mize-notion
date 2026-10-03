@@ -17,7 +17,7 @@ import {
 } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/mantine";
 import { usePages } from "@/store/usePages";
-import { formatPageLinkLine, splitBody, stripFirstLinkLine } from "@/lib/pages/pagecard";
+import { diffRemovedCards, formatPageLinkLine, sanitizeCardTitle, splitBody, stripFirstLinkLine } from "@/lib/pages/pagecard";
 
 // ---------------------------------------------------------------------------
 // pageCard custom block <-> exactly one `[[page:id|title]]` line (R-T6-codec).
@@ -215,7 +215,7 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
     const prev = lastSavedRef.current;
     const titleChanged = titleRef.current !== prev.title;
     const bodyChanged = body !== prev.body;
-    const removed = prev.cardIds.filter((c) => !cardIds.includes(c));
+    const removed = diffRemovedCards(prev.cardIds, cardIds);
     if (!titleChanged && !bodyChanged && removed.length === 0) {
       dirtyRef.current = false;
       setSaveStatus("saved");
@@ -395,7 +395,10 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
   // [[page:]] text.
   const createChildPage = useCallback(
     async (name: string) => {
-      const childTitle = name.trim() || "Trang mới";
+      // One-line invariant: the slash query is single-line in practice, but
+      // sanitize anyway (pasted text) so the card title can never corrupt
+      // the `[[page:]]` line format.
+      const childTitle = sanitizeCardTitle(name) || "Trang mới";
       try {
         const meta = await api<{ id: string; title: string }>("/api/pages", {
           method: "POST",

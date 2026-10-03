@@ -27,7 +27,14 @@ export function parsePageLinkLine(line: string): PageCardData | null {
 }
 
 export function formatPageLinkLine(id: string, title: string): string {
-  return `[[page:${id}|${title}]]`;
+  return `[[page:${id}|${sanitizeCardTitle(title)}]]`;
+}
+
+// One-line invariant guard: a `\n` inside a title would split the link line
+// and corrupt the card<->line mapping. Collapse CR/LF runs to one space and
+// trim. (`]` fallback stays as documented above.)
+export function sanitizeCardTitle(title: string): string {
+  return title.replace(/[\r\n]+/g, " ").trim();
 }
 
 function needleFor(childId: string): string {
@@ -69,13 +76,30 @@ export function joinBody(sections: BodySection[]): string {
 
 // R-T6-delete-card: client strips EXACTLY ONE line (the first line linking
 // the child), and only after DELETE /api/pages/[child] returns 200.
+// Match priority: a FULL-LINE card first (an inline mention such as
+// `x [[page:X|T]] y` must keep its surrounding text); fall back to the first
+// line merely containing the needle only when no full-line card exists.
 export function stripFirstLinkLine(body: string, childId: string): string {
-  const needle = needleFor(childId);
   const lines = body.replace(/\r\n/g, "\n").split("\n");
-  const i = lines.findIndex((l) => l.includes(needle));
+  let i = lines.findIndex((l) => parsePageLinkLine(l)?.id === childId);
+  if (i < 0) {
+    const needle = needleFor(childId);
+    i = lines.findIndex((l) => l.includes(needle));
+  }
   if (i < 0) return body;
   lines.splice(i, 1);
   return lines.join("\n");
+}
+
+// Baseline-vs-document diff for Backspace-unlink detection (R-T6-unlink-api).
+// Deduped: two cards pointing at the same child removed together must yield
+// ONE unlink id, never ["X","X"] (which would fire a duplicate PATCH).
+export function diffRemovedCards(prevCardIds: string[], currentCardIds: string[]): string[] {
+  const gone = new Set<string>();
+  for (const id of prevCardIds) {
+    if (!currentCardIds.includes(id)) gone.add(id);
+  }
+  return Array.from(gone);
 }
 
 // All linked ids in order of appearance (inline occurrences included).

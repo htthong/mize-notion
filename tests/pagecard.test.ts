@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   PAGE_LINK_LINE_RE,
   cardIdsInBody,
+  diffRemovedCards,
   formatPageLinkLine,
   joinBody,
   parsePageLinkLine,
+  sanitizeCardTitle,
   splitBody,
   stripFirstLinkLine,
 } from "../lib/pages/pagecard";
@@ -100,6 +102,44 @@ describe("stripFirstLinkLine", () => {
 
   it("leaves the body untouched when the child is not linked", () => {
     expect(stripFirstLinkLine("a\nb", "zzz99")).toBe("a\nb");
+  });
+
+  it("prefers the full-line card and preserves an inline mention line", () => {
+    const body = ["xem thêm [[page:aaa11|A]] nhé", "[[page:aaa11|A]]", "hết"].join("\n");
+    expect(stripFirstLinkLine(body, "aaa11")).toBe(["xem thêm [[page:aaa11|A]] nhé", "hết"].join("\n"));
+  });
+
+  it("falls back to includes only when no full-line card exists", () => {
+    const body = ["xem thêm [[page:aaa11|A]] nhé", "hết"].join("\n");
+    expect(stripFirstLinkLine(body, "aaa11")).toBe("hết");
+  });
+});
+
+describe("sanitizeCardTitle / formatPageLinkLine newline guard", () => {
+  it("strips newlines to a single space and trims", () => {
+    expect(sanitizeCardTitle("L1\nL2")).toBe("L1 L2");
+    expect(sanitizeCardTitle("A\r\n\r\nB")).toBe("A B");
+    expect(sanitizeCardTitle("A\rb")).toBe("A b");
+    expect(sanitizeCardTitle("  tên  ")).toBe("tên");
+  });
+
+  it("formatPageLinkLine never emits a multi-line link", () => {
+    const line = formatPageLinkLine("aaa11", "L1\nL2");
+    expect(line.split("\n")).toHaveLength(1);
+    expect(line).toBe("[[page:aaa11|L1 L2]]");
+    expect(parsePageLinkLine(line)).toEqual({ id: "aaa11", title: "L1 L2" });
+  });
+});
+
+describe("diffRemovedCards", () => {
+  it("dedupes duplicate cards pointing at the same child", () => {
+    expect(diffRemovedCards(["x01", "x01"], [])).toEqual(["x01"]);
+  });
+
+  it("reports removed ids in first-seen order and ignores survivors", () => {
+    expect(diffRemovedCards(["a01", "b02", "c03"], ["b02"])).toEqual(["a01", "c03"]);
+    expect(diffRemovedCards(["a01"], ["a01"])).toEqual([]);
+    expect(diffRemovedCards([], [])).toEqual([]);
   });
 });
 
