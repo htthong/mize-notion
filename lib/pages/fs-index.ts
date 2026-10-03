@@ -1,23 +1,12 @@
 import { promises as fs } from "fs";
 import path from "path";
 import { parseMain, extractLinks } from "./frontmatter";
-import { slugify } from "./types";
-import type { IndexShape, PageMeta, TrashEntry } from "./types";
+import type { IndexShape, TrashEntry } from "./types";
 import type { IndexStore, TrashStore } from "./ports";
 
-const norm = (s: string) => slugify(s).replace(/-/g, " ");
-
-export function searchPages(idx: IndexShape, q: string): PageMeta[] {
-  const nq = norm(q);
-  if (!nq.trim()) return [];
-  return Object.values(idx.pages).filter((p) => norm(p.title).includes(nq)).slice(0, 50);
-}
-
-export function treeChildren(idx: IndexShape, parentId: string): PageMeta[] {
-  return Object.values(idx.pages)
-    .filter((p) => p.parentId === parentId)
-    .sort((a, b) => a.title.localeCompare(b.title, "vi"));
-}
+// R-T5-selectors: searchPages/treeChildren moved verbatim to selectors.ts
+// (pure, client-safe). Re-exported here so existing call sites keep working.
+export { searchPages, treeChildren } from "./selectors";
 
 export async function saveIndexAtomic(root: string, idx: IndexShape) {
   const dir = path.join(root, ".mize");
