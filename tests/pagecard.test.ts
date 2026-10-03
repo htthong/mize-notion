@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+import {
+  PAGE_LINK_LINE_RE,
+  cardIdsInBody,
+  formatPageLinkLine,
+  joinBody,
+  parsePageLinkLine,
+  splitBody,
+  stripFirstLinkLine,
+} from "../lib/pages/pagecard";
+
+// R-T6-codec: pageCard block <-> exactly one `[[page:id|title]]` line.
+// Load rule: only a FULL-LINE match becomes a card; everything else goes
+// through the default markdown path ("md" sections here).
+
+describe("parsePageLinkLine", () => {
+  it("matches a full link line", () => {
+    expect(parsePageLinkLine("[[page:abc12|Thiết kế]]")).toEqual({ id: "abc12", title: "Thiết kế" });
+  });
+
+  it("rejects inline links (must be the whole line)", () => {
+    expect(parsePageLinkLine("xem [[page:abc12|Thiết kế]] nhé")).toBeNull();
+    expect(parsePageLinkLine("[[page:abc12|Thiết kế]] trailing")).toBeNull();
+    expect(parsePageLinkLine("  [[page:abc12|Thiết kế]]")).toBeNull();
+  });
+
+  it("rejects empty title and non-alphanumeric ids", () => {
+    expect(parsePageLinkLine("[[page:abc12|]]")).toBeNull();
+    expect(parsePageLinkLine("[[page:ab-cd|X]]")).toBeNull();
+    expect(parsePageLinkLine("[[page:|X]]")).toBeNull();
+  });
+
+  it("exposes the anchored regex used on load", () => {
+    expect(PAGE_LINK_LINE_RE.source).toContain("^");
+    expect(PAGE_LINK_LINE_RE.source).toContain("$");
+  });
+});
+
+describe("formatPageLinkLine", () => {
+  it("serializes a card to exactly one line", () => {
+    const line = formatPageLinkLine("abc12", "Thiết kế");
+    expect(line).toBe("[[page:abc12|Thiết kế]]");
+    expect(line.split("\n")).toHaveLength(1);
+  });
+});
+
+describe("splitBody / joinBody roundtrip", () => {
+  it("roundtrips a single card line", () => {
+    const body = "[[page:abc12|Thiết kế]]";
+    expect(joinBody(splitBody(body))).toBe(body);
+  });
+
+  it("roundtrips multi-card bodies with surrounding markdown", () => {
+    const body = ["# Tuyển dụng", "", "[[page:aaa11|Designer]]", "", "ghi chú *nhấn mạnh*", "[[page:bbb22|Dev]]"].join("\n");
+    const sections = splitBody(body);
+    expect(sections.filter((s) => s.kind === "card")).toHaveLength(2);
+    expect(joinBody(sections)).toBe(body);
+  });
+
+  it("keeps consecutive cards as separate cards and preserves trailing newline", () => {
+    const body = "[[page:aaa11|A]]\n[[page:bbb22|B]]\n";
+    const sections = splitBody(body);
+    expect(sections.filter((s) => s.kind === "card")).toHaveLength(2);
+    expect(joinBody(sections)).toBe(body);
+  });
+
+  it("roundtrips plain markdown untouched", () => {
+    const body = "# T\n\n- a\n- b\n\n> quote";
+    expect(joinBody(splitBody(body))).toBe(body);
+    expect(splitBody("")).toEqual([{ kind: "md", markdown: "" }]);
+  });
+
+  it("normalizes CRLF before splitting", () => {
+    expect(joinBody(splitBody("a\r\n[[page:aaa11|A]]\r\nb"))).toBe("a\n[[page:aaa11|A]]\nb");
+  });
+});
+
+describe("title edge cases (documented limits)", () => {
+  it("title containing | roundtrips (| is not the terminator, ] is)", () => {
+    const line = formatPageLinkLine("aaa11", "A|B");
+    expect(parsePageLinkLine(line)).toEqual({ id: "aaa11", title: "A|B" });
+  });
+
+  it("title containing ] falls back to markdown (no crash, no card)", () => {
+    // `]` terminates the title by format design; the line no longer matches
+    // the full-line pattern, so on load it stays plain markdown text.
+    // LIMITATION (by design): avoid `]` in page titles used with /page cards.
+    const line = formatPageLinkLine("aaa11", "A]B");
+    expect(parsePageLinkLine(line)).toBeNull();
+    expect(splitBody(`x\n${line}\ny`)).toEqual([{ kind: "md", markdown: `x\n${line}\ny` }]);
+  });
+});
+
+describe("stripFirstLinkLine", () => {
+  it("removes exactly the first line linking the child", () => {
+    const body = ["mở", "[[page:aaa11|A]]", "giữa", "[[page:aaa11|A]] (bản 2)", "[[page:bbb22|B]]", "hết"].join("\n");
+    const out = stripFirstLinkLine(body, "aaa11");
+    expect(out.split("\n")).toEqual(["mở", "giữa", "[[page:aaa11|A]] (bản 2)", "[[page:bbb22|B]]", "hết"]);
+  });
+
+  it("leaves the body untouched when the child is not linked", () => {
+    expect(stripFirstLinkLine("a\nb", "zzz99")).toBe("a\nb");
+  });
+});
+
+describe("cardIdsInBody", () => {
+  it("lists linked ids in order", () => {
+    expect(cardIdsInBody("[[page:aaa11|A]]\nx [[page:bbb22|B]]")).toEqual(["aaa11", "bbb22"]);
+  });
+});

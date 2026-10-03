@@ -1,8 +1,16 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useState } from "react";
 import { Tree } from "./Tree";
 import { usePages } from "@/store/usePages";
+
+// BlockNote touches `window` at module init — client-only (also keeps
+// `next build` prerender safe; the loading fallback renders on the server).
+const Editor = dynamic(() => import("./Editor").then((m) => m.Editor), {
+  ssr: false,
+  loading: () => <p className="mx-auto max-w-2xl px-8 py-10 text-sm text-neutral-500">Đang tải editor…</p>,
+});
 
 const LEFT_DEFAULT = 264;
 const LEFT_MIN = 200;
@@ -54,6 +62,11 @@ export function Shell() {
     });
   };
 
+  const openRight = () => {
+    window.localStorage.setItem("mize:rightOpen", "1");
+    setRightOpen(true);
+  };
+
   const current = currentId ? pages[currentId] : undefined;
 
   return (
@@ -78,22 +91,14 @@ export function Shell() {
       </aside>
 
       <main className="min-h-0 overflow-y-auto">
-        <div className="mx-auto max-w-2xl px-8 py-10">
-          {current ? (
-            <>
-              <h1 className="text-2xl font-bold">{current.title}</h1>
-              <p className="mt-1 text-xs text-neutral-500">
-                {current.id} · cập nhật {current.updated}
-              </p>
-              <p className="mt-6 text-sm text-neutral-500">Nội dung editor — Task 6.</p>
-            </>
-          ) : (
-            <>
-              <h1 className="text-2xl font-bold">Chào mừng đến với Mize</h1>
-              <p className="mt-2 text-sm text-neutral-500">Chọn một trang ở cây bên trái để bắt đầu.</p>
-            </>
-          )}
-        </div>
+        {current ? (
+          <Editor key={current.id} pageId={current.id} onOpenAI={openRight} />
+        ) : (
+          <div className="mx-auto max-w-2xl px-8 py-10">
+            <h1 className="text-2xl font-bold">Chào mừng đến với Mize</h1>
+            <p className="mt-2 text-sm text-neutral-500">Chọn một trang ở cây bên trái để bắt đầu.</p>
+          </div>
+        )}
       </main>
 
       <aside aria-label="Trợ lý AI" className="flex min-h-0 flex-col border-l">

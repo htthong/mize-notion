@@ -1,6 +1,7 @@
 import { createFsIndexStore } from "./fs-index";
 import { createIndexTrashStore } from "./fs-index";
 import { createFsPages } from "./fs-pages";
+import { parseMain } from "./frontmatter";
 import { PageService, randomIds, systemClock } from "./service";
 import type { PageMeta, TrashEntry } from "./types";
 
@@ -35,4 +36,26 @@ export async function getIndexView(root: string = resolveRoot()): Promise<IndexV
   const index = createFsIndexStore(root);
   const idx = (await index.load()) ?? (await index.rebuild());
   return { pages: Object.values(idx.pages), trash: idx.trash ?? [] };
+}
+
+export interface PageDetail {
+  meta: { id: string; title: string; parentId: string; created: string; updated: string };
+  body: string;
+}
+
+// R-T6-getbyid: full page read for the editor. Composition-root helper (uses
+// the FS adapters directly, like getService/getIndexView) so the route stays
+// DIP-clean and PageService/ports stay untouched.
+export async function getPageDetail(id: string, root: string = resolveRoot()): Promise<PageDetail | null> {
+  const index = createFsIndexStore(root);
+  const idx = (await index.load()) ?? (await index.rebuild());
+  const meta = idx.pages[id];
+  if (!meta) return null;
+  const raw = await createFsPages(root).read(meta.folder);
+  if (raw === null) return null;
+  const { meta: fm, body } = parseMain(raw);
+  return {
+    meta: { id: fm.id, title: fm.title, parentId: fm.parentId, created: fm.created, updated: fm.updated },
+    body,
+  };
 }

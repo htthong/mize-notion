@@ -1,0 +1,88 @@
+// Page-card link codec (R-T6-codec). Pure, client-safe: no fs imports.
+//
+// A pageCard block serializes to exactly ONE line:
+//   [[page:<id>|<title>]
+// On load, only a FULL-LINE match becomes a card; every other line goes
+// through BlockNote's default markdown parse/export ("md" sections).
+//
+// LIMIT (by format design, no escaping scheme): the FIRST `]` terminates
+// the title, so a title containing `]` no longer matches the full-line
+// pattern and falls back to a plain markdown text line (no crash, no data
+// loss — it just renders as text, not a card). `|` inside a title is fine
+// and roundtrips.
+
+export const PAGE_LINK_LINE_RE = /^\[\[page:([A-Za-z0-9]+)\|([^\]]+)\]\]$/;
+
+export interface PageCardData {
+  id: string;
+  title: string;
+}
+
+export type BodySection = { kind: "card"; id: string; title: string } | { kind: "md"; markdown: string };
+
+export function parsePageLinkLine(line: string): PageCardData | null {
+  const m = PAGE_LINK_LINE_RE.exec(line);
+  if (!m) return null;
+  return { id: m[1], title: m[2] };
+}
+
+export function formatPageLinkLine(id: string, title: string): string {
+  return `[[page:${id}|${title}]]`;
+}
+
+function needleFor(childId: string): string {
+  return `[[page:${childId}|`;
+}
+
+// Split a main.md body into card/md sections. Consecutive non-card lines
+// (including blanks) are grouped into one md chunk so that
+// joinBody(splitBody(body)) === body (after CRLF normalization).
+export function splitBody(body: string): BodySection[] {
+  const norm = body.replace(/\r\n/g, "\n");
+  const sections: BodySection[] = [];
+  let md: string[] = [];
+  const flush = () => {
+    if (md.length > 0) {
+      sections.push({ kind: "md", markdown: md.join("\n") });
+      md = [];
+    }
+  };
+  for (const line of norm.split("\n")) {
+    const card = parsePageLinkLine(line);
+    if (card) {
+      flush();
+      sections.push({ kind: "card", id: card.id, title: card.title });
+    } else {
+      md.push(line);
+    }
+  }
+  flush();
+  // Empty body ("".split -> [""]) must still yield one (empty) md section
+  // so the editor has something to parse; joinBody maps it back to "".
+  if (sections.length === 0) sections.push({ kind: "md", markdown: "" });
+  return sections;
+}
+
+export function joinBody(sections: BodySection[]): string {
+  return sections.map((s) => (s.kind === "card" ? formatPageLinkLine(s.id, s.title) : s.markdown)).join("\n");
+}
+
+// R-T6-delete-card: client strips EXACTLY ONE line (the first line linking
+// the child), and only after DELETE /api/pages/[child] returns 200.
+export function stripFirstLinkLine(body: string, childId: string): string {
+  const needle = needleFor(childId);
+  const lines = body.replace(/\r\n/g, "\n").split("\n");
+  const i = lines.findIndex((l) => l.includes(needle));
+  if (i < 0) return body;
+  lines.splice(i, 1);
+  return lines.join("\n");
+}
+
+// All linked ids in order of appearance (inline occurrences included).
+export function cardIdsInBody(body: string): string[] {
+  const out: string[] = [];
+  const re = /\[\[page:([A-Za-z0-9]+)\|([^\]]+)\]\]/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(body))) out.push(m[1]);
+  return out;
+}
