@@ -19,6 +19,7 @@ export async function saveIndexAtomic(root: string, idx: IndexShape) {
 function isTrashEntry(e: unknown): e is TrashEntry {
   if (typeof e !== "object" || e === null) return false;
   const o = e as Record<string, unknown>;
+  // title optional here: legacy entries predate it; backfillTrashTitles fills it in.
   return typeof o.id === "string" && !!o.id && typeof o.deletedFrom === "string" && typeof o.deletedAt === "string";
 }
 
@@ -62,18 +63,50 @@ async function readCarriedTrash(root: string): Promise<TrashEntry[]> {
   } catch {
     return [];
   }
+  let carried: TrashEntry[];
   try {
-    return filterTrash((JSON.parse(text) as { trash?: unknown }).trash);
+    carried = filterTrash((JSON.parse(text) as { trash?: unknown }).trash);
   } catch {
     // Whole file corrupt — salvage just the trash array.
+    carried = [];
   }
-  const frag = extractTrashArrayText(text);
-  if (!frag) return [];
-  try {
-    return filterTrash(JSON.parse(frag));
-  } catch {
-    return [];
+  if (!carried.length) {
+    const frag = extractTrashArrayText(text);
+    if (!frag) return [];
+    try {
+      carried = filterTrash(JSON.parse(frag));
+    } catch {
+      return [];
+    }
   }
+  return backfillTrashTitles(root, carried);
+}
+
+// Legacy trash entries predate the title snapshot: read it back from the
+// trash folder's own main.md. Entries whose folder is gone keep title "" and
+// the UI falls back to showing the id.
+async function backfillTrashTitles(root: string, entries: TrashEntry[]): Promise<TrashEntry[]> {
+  const out: TrashEntry[] = [];
+  for (const e of entries) {
+    if (e.title) {
+      out.push(e);
+      continue;
+    }
+    let title = "";
+    try {
+      const dirs = await fs.readdir(path.join(root, ".trash"));
+      const hit = dirs.find((d) => d.startsWith(`${e.id}_`));
+      if (hit) {
+        const raw = await fs.readFile(path.join(root, ".trash", hit, "main.md"), "utf8");
+        const { meta } = parseMain(raw.replace(/\r\n/g, "\n"));
+        if (meta.title && meta.title !== "undefined") title = meta.title;
+      }
+    } catch {
+      // keep ""
+    }
+    out.push({ ...e, title });
+  }
+  return out;
 }
 
 export async function rebuildIndex(root: string): Promise<IndexShape> {

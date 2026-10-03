@@ -97,7 +97,7 @@ describe("T9 service: trash permanence + orphan restore", () => {
   it("restore with entry but no trash data throws trash data missing", async () => {
     const deps = memoryAdapters();
     const svc = new PageService(deps);
-    await deps.trash.add({ id: "ghost", deletedFrom: "root", deletedAt: new Date().toISOString() });
+    await deps.trash.add({ id: "ghost", title: "Ghost", deletedFrom: "root", deletedAt: new Date().toISOString() });
     await expect(svc.restorePage("ghost")).rejects.toThrow(/trash data missing/);
   });
 });

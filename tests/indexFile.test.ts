@@ -19,7 +19,7 @@ describe("rebuild", () => {
       await fs.writeFile(path.join(tmp, ".mize", "index.json"), `{ broken json, "trash": [{"id": "x1", "deletedFrom": "ab12", "deletedAt": "2026-10-04T00:00:00Z"}]`, "utf8");
       const rebuilt = await rebuildIndex(tmp);
       expect(rebuilt.pages["ab12"].title).toBe("Good");
-      expect(rebuilt.trash).toEqual([{ id: "x1", deletedFrom: "ab12", deletedAt: "2026-10-04T00:00:00Z" }]);
+      expect(rebuilt.trash).toEqual([{ id: "x1", title: "", deletedFrom: "ab12", deletedAt: "2026-10-04T00:00:00Z" }]);
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }
