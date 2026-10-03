@@ -3,7 +3,7 @@ import path from "path";
 import { parseMain, extractLinks } from "./frontmatter";
 import { slugify } from "./types";
 import type { IndexShape, PageMeta, TrashEntry } from "./types";
-import type { IndexStore } from "./ports";
+import type { IndexStore, TrashStore } from "./ports";
 
 const norm = (s: string) => slugify(s).replace(/-/g, " ");
 
@@ -126,5 +126,28 @@ export function createFsIndexStore(root: string): IndexStore {
     load: () => loadIndex(root),
     saveAtomic: (idx: IndexShape) => saveIndexAtomic(root, idx),
     rebuild: () => rebuildIndex(root),
+  };
+}
+
+// R-T4-trashstore: TrashStore backed by the index.json "trash" field,
+// matching the seed layout (trash lives in .mize/index.json, not .trash/).
+export function createIndexTrashStore(index: IndexStore): TrashStore {
+  async function readIdx(): Promise<IndexShape> {
+    const idx = await index.load();
+    if (idx) return idx;
+    return index.rebuild();
+  }
+  return {
+    list: async () => (await readIdx()).trash ?? [],
+    add: async (e: TrashEntry) => {
+      const idx = await readIdx();
+      idx.trash = [...(idx.trash ?? []).filter((t) => t.id !== e.id), e];
+      await index.saveAtomic(idx);
+    },
+    remove: async (id: string) => {
+      const idx = await readIdx();
+      idx.trash = (idx.trash ?? []).filter((t) => t.id !== id);
+      await index.saveAtomic(idx);
+    },
   };
 }

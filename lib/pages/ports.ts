@@ -7,6 +7,7 @@ export interface PageReader {
 
 export interface PageWriter {
   write(folder: string, raw: string): Promise<void>;
+  renameFolder(fromFolder: string, toFolder: string): Promise<void>;
   moveToTrash(folder: string, trashName: string): Promise<void>;
   restoreFromTrash(trashName: string, folder: string): Promise<void>;
   removeTrash(trashName: string): Promise<void>;
