@@ -84,7 +84,16 @@ export async function rebuildIndex(root: string): Promise<IndexShape> {
     if (!e.isDirectory()) continue;
     const raw = await fs.readFile(path.join(pagesDir, e.name, "main.md"), "utf8").catch(() => null);
     if (!raw) continue;
-    const { meta, body } = parseMain(raw);
+    // R-T9-fixwave: one hand-edited file with unparseable YAML must not
+    // abort the whole rebuild (gray-matter throws). Skip it like any
+    // other invalid-frontmatter file.
+    let meta: { id: string; title: string; parentId: string; created: string; updated: string };
+    let body: string;
+    try {
+      ({ meta, body } = parseMain(raw));
+    } catch {
+      continue;
+    }
     // R-T3-validate: skip hand-edited files with missing/invalid required fields.
     if ([meta.id, meta.title, meta.created, meta.updated].some((v) => !v || v === "undefined")) continue;
     if (!e.name.endsWith(`_${meta.id}`)) continue;

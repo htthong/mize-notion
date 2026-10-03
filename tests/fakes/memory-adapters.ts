@@ -25,7 +25,15 @@ export function memoryAdapters(opts: MemoryAdaptersOptions = {}): PageServiceDep
     rebuild: async () => {
       const pages: IndexShape["pages"] = {};
       for (const [folder, raw] of Array.from(files.entries())) {
-        const { meta, body } = parseMain(raw);
+        // R-T9-fixwave: mirror of the fs rebuild guard — the fake shares
+        // the parse path (parseMain throws on bad YAML), so skip per-file.
+        let meta: { id: string; title: string; parentId: string; created: string; updated: string };
+        let body: string;
+        try {
+          ({ meta, body } = parseMain(raw));
+        } catch {
+          continue;
+        }
         if ([meta.id, meta.title, meta.created, meta.updated].some((v) => !v || v === "undefined")) continue;
         if (!folder.endsWith(`_${meta.id}`)) continue;
         pages[meta.id] = {

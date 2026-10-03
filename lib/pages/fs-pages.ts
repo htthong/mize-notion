@@ -7,6 +7,42 @@ function isBusyError(e: unknown): boolean {
   return code === "EPERM" || code === "EBUSY";
 }
 
+// R-T9-fixwave: shared rename-first move with an EPERM/EBUSY-only
+// copy+remove fallback (Windows AV/editor locks). Copy is verified before
+// the source is removed (bounded rm retry); any failure removes the partial
+// copy and rethrows, so no half-moved state escapes. Used by BOTH
+// moveToTrash and restoreFromTrash — the happy path is a plain rename.
+async function moveDirBusySafe(from: string, to: string): Promise<void> {
+  try {
+    await fs.rename(from, to);
+  } catch (e) {
+    if (!isBusyError(e)) throw e;
+    // A transient outside handle (dev watcher / AV) on a runtime-created
+    // subdir (assets/) can fail the atomic rename with EPERM/EBUSY.
+    // Fall back to copy + remove-source with retries. Callers add their
+    // index/trash records only after we return, so throwing here always
+    // leaves the page where it was (no half-moved state escapes).
+    try {
+      await fs.cp(from, to, { recursive: true });
+    } catch (cpErr) {
+      await fs.rm(to, { recursive: true, force: true }).catch(() => {});
+      throw cpErr;
+    }
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fs.rm(from, { recursive: true, force: true });
+        return;
+      } catch (rmErr) {
+        if (!isBusyError(rmErr) || attempt >= 2) {
+          await fs.rm(to, { recursive: true, force: true }).catch(() => {});
+          throw rmErr;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+  }
+}
+
 // FS adapter for page files. Root layout:
 //   <root>/pages/<folder>/main.md  — live pages
 //   <root>/.trash/<trashName>/main.md — trashed pages
@@ -37,40 +73,11 @@ export function createFsPages(root: string): PageReader & PageWriter {
     },
     moveToTrash: async (folder: string, trashName: string) => {
       await fs.mkdir(trashDir, { recursive: true });
-      const from = path.join(pagesDir, folder);
-      const to = path.join(trashDir, trashName);
-      try {
-        await fs.rename(from, to);
-      } catch (e) {
-        if (!isBusyError(e)) throw e;
-        // Windows: a transient outside handle (dev watcher / AV) on a
-        // runtime-created subdir (assets/) can fail the atomic rename with
-        // EPERM/EBUSY. Fall back to copy + remove-source with retries. The
-        // service adds the trash record only after we return, so throwing
-        // here always leaves the page live (no half-moved state escapes).
-        try {
-          await fs.cp(from, to, { recursive: true });
-        } catch (cpErr) {
-          await fs.rm(to, { recursive: true, force: true }).catch(() => {});
-          throw cpErr;
-        }
-        for (let attempt = 0; ; attempt++) {
-          try {
-            await fs.rm(from, { recursive: true, force: true });
-            return;
-          } catch (rmErr) {
-            if (!isBusyError(rmErr) || attempt >= 2) {
-              await fs.rm(to, { recursive: true, force: true }).catch(() => {});
-              throw rmErr;
-            }
-            await new Promise((r) => setTimeout(r, 100));
-          }
-        }
-      }
+      await moveDirBusySafe(path.join(pagesDir, folder), path.join(trashDir, trashName));
     },
     restoreFromTrash: async (trashName: string, folder: string) => {
       await fs.mkdir(pagesDir, { recursive: true });
-      await fs.rename(path.join(trashDir, trashName), path.join(pagesDir, folder));
+      await moveDirBusySafe(path.join(trashDir, trashName), path.join(pagesDir, folder));
     },
     removeTrash: async (trashName: string) => {
       await fs.rm(path.join(trashDir, trashName), { recursive: true, force: true });
