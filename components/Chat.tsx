@@ -101,6 +101,16 @@ export function Chat() {
                 const df = typeof r.deletedFrom === "string" ? r.deletedFrom : "root";
                 select(df !== "root" && pagesRef.current[df] ? df : null);
               }
+            } else if (
+              inv.toolName === "renamePage" &&
+              typeof r.id === "string" &&
+              typeof r.title === "string" &&
+              r.id === currentIdRef.current
+            ) {
+              // R-T9-title: AI rename of the open page converges the header
+              // input through setTitleRemote (banner when focused).
+              const { editorRemote } = await import("./Editor");
+              editorRemote.setTitle?.(r.title);
             }
           }
         } catch (e) {
@@ -230,9 +240,10 @@ export function Chat() {
 
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto text-sm" aria-live="polite" aria-label="Hội thoại">
         {messages.length === 0 && (
-          <p className="text-xs text-neutral-500">
-            {current ? `Hỏi về “${current.title}”, hoặc nhờ tạo/sửa/xóa trang.` : "Mở một trang để chat có ngữ cảnh."}
-          </p>
+          <div className="text-xs text-neutral-500">
+            <p>{current ? `Hỏi về “${current.title}”, hoặc nhờ tạo/sửa/xóa trang.` : "Mở một trang để chat có ngữ cảnh."}</p>
+            <p className="mt-0.5">Lịch sử chat chỉ giữ trong phiên này.</p>
+          </div>
         )}
         {messages.map((m) => (
           <div key={m.id} className="mb-2">
