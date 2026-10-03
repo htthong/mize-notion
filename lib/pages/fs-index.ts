@@ -2,7 +2,7 @@ import { promises as fs } from "fs";
 import path from "path";
 import { parseMain, extractLinks } from "./frontmatter";
 import { slugify } from "./types";
-import type { IndexShape, PageMeta } from "./types";
+import type { IndexShape, PageMeta, TrashEntry } from "./types";
 import type { IndexStore } from "./ports";
 
 const norm = (s: string) => slugify(s).replace(/-/g, " ");
@@ -27,6 +27,66 @@ export async function saveIndexAtomic(root: string, idx: IndexShape) {
   await fs.rename(tmp, path.join(dir, "index.json"));
 }
 
+function isTrashEntry(e: unknown): e is TrashEntry {
+  if (typeof e !== "object" || e === null) return false;
+  const o = e as Record<string, unknown>;
+  return typeof o.id === "string" && !!o.id && typeof o.deletedFrom === "string" && typeof o.deletedAt === "string";
+}
+
+function filterTrash(v: unknown): TrashEntry[] {
+  return Array.isArray(v) ? v.filter(isTrashEntry) : [];
+}
+
+// Lenient trash salvage for rebuild(): the index file may be corrupt as a
+// whole (load() === null) while its "trash" array is still intact. Try a full
+// parse first, then fall back to extracting just the trash array substring.
+function extractTrashArrayText(text: string): string | null {
+  const key = text.match(/"trash"\s*:/);
+  if (!key || key.index === undefined) return null;
+  const start = text.indexOf("[", key.index + key[0].length);
+  if (start < 0) return null;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === '"') inStr = false;
+    } else if (c === '"') {
+      inStr = true;
+    } else if (c === "[") {
+      depth++;
+    } else if (c === "]") {
+      depth--;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+
+async function readCarriedTrash(root: string): Promise<TrashEntry[]> {
+  let text: string;
+  try {
+    text = await fs.readFile(path.join(root, ".mize/index.json"), "utf8");
+  } catch {
+    return [];
+  }
+  try {
+    return filterTrash((JSON.parse(text) as { trash?: unknown }).trash);
+  } catch {
+    // Whole file corrupt — salvage just the trash array.
+  }
+  const frag = extractTrashArrayText(text);
+  if (!frag) return [];
+  try {
+    return filterTrash(JSON.parse(frag));
+  } catch {
+    return [];
+  }
+}
+
 export async function rebuildIndex(root: string): Promise<IndexShape> {
   const pagesDir = path.join(root, "pages");
   const entries = await fs.readdir(pagesDir, { withFileTypes: true }).catch(() => []);
@@ -37,8 +97,7 @@ export async function rebuildIndex(root: string): Promise<IndexShape> {
     if (!raw) continue;
     const { meta, body } = parseMain(raw);
     // R-T3-validate: skip hand-edited files with missing/invalid required fields.
-    if (!meta.id || !meta.title || !meta.created || !meta.updated) continue;
-    if (meta.id === "undefined") continue;
+    if ([meta.id, meta.title, meta.created, meta.updated].some((v) => !v || v === "undefined")) continue;
     if (!e.name.endsWith(`_${meta.id}`)) continue;
     pages[meta.id] = {
       id: meta.id,
@@ -49,7 +108,7 @@ export async function rebuildIndex(root: string): Promise<IndexShape> {
       linksOut: extractLinks(body).map((l) => l.id),
     };
   }
-  const idx: IndexShape = { version: 1, updatedAt: new Date().toISOString(), pages, trash: [] };
+  const idx: IndexShape = { version: 1, updatedAt: new Date().toISOString(), pages, trash: await readCarriedTrash(root) };
   await saveIndexAtomic(root, idx);
   return idx;
 }
