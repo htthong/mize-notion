@@ -797,6 +797,7 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
             <div className="mt-2 flex justify-end gap-2">
               <button
                 type="button"
+                autoFocus
                 onClick={keepMine}
                 className="rounded border px-2 py-0.5 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
               >
@@ -804,7 +805,6 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
               </button>
               <button
                 type="button"
-                autoFocus
                 onClick={applyPendingAi}
                 className="rounded border border-amber-500 bg-amber-500 px-2 py-0.5 text-sm font-medium text-white"
               >

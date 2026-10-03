@@ -2,6 +2,11 @@ import { promises as fs } from "fs";
 import path from "path";
 import type { PageReader, PageWriter } from "./ports";
 
+function isBusyError(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code;
+  return code === "EPERM" || code === "EBUSY";
+}
+
 // FS adapter for page files. Root layout:
 //   <root>/pages/<folder>/main.md  — live pages
 //   <root>/.trash/<trashName>/main.md — trashed pages
@@ -32,7 +37,36 @@ export function createFsPages(root: string): PageReader & PageWriter {
     },
     moveToTrash: async (folder: string, trashName: string) => {
       await fs.mkdir(trashDir, { recursive: true });
-      await fs.rename(path.join(pagesDir, folder), path.join(trashDir, trashName));
+      const from = path.join(pagesDir, folder);
+      const to = path.join(trashDir, trashName);
+      try {
+        await fs.rename(from, to);
+      } catch (e) {
+        if (!isBusyError(e)) throw e;
+        // Windows: a transient outside handle (dev watcher / AV) on a
+        // runtime-created subdir (assets/) can fail the atomic rename with
+        // EPERM/EBUSY. Fall back to copy + remove-source with retries. The
+        // service adds the trash record only after we return, so throwing
+        // here always leaves the page live (no half-moved state escapes).
+        try {
+          await fs.cp(from, to, { recursive: true });
+        } catch (cpErr) {
+          await fs.rm(to, { recursive: true, force: true }).catch(() => {});
+          throw cpErr;
+        }
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await fs.rm(from, { recursive: true, force: true });
+            return;
+          } catch (rmErr) {
+            if (!isBusyError(rmErr) || attempt >= 2) {
+              await fs.rm(to, { recursive: true, force: true }).catch(() => {});
+              throw rmErr;
+            }
+            await new Promise((r) => setTimeout(r, 100));
+          }
+        }
+      }
     },
     restoreFromTrash: async (trashName: string, folder: string) => {
       await fs.mkdir(pagesDir, { recursive: true });
