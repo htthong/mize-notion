@@ -3,6 +3,7 @@ import { createIndexTrashStore } from "./fs-index";
 import { createFsPages } from "./fs-pages";
 import { parseMain } from "./frontmatter";
 import { PageService, randomIds, systemClock } from "./service";
+import type { WriteToolDeps } from "../ai/tools";
 import type { PageMeta, TrashEntry } from "./types";
 
 // Composition root (R-T5-server-helper): the ONLY place that wires FS
@@ -24,6 +25,24 @@ export function getService(root: string = resolveRoot()): PageService {
     clock: systemClock(),
     ids: randomIds(),
   });
+}
+
+// R-T8-wiring: dependency bundle for the AI tools (lib/ai/tools.ts).
+// Composition-root helper so the chat route stays DIP-clean: it calls
+// getToolDeps() and never touches fs/* directly.
+export function getToolDeps(root: string = resolveRoot()): WriteToolDeps {
+  const index = createFsIndexStore(root);
+  return {
+    pages: createFsPages(root),
+    index,
+    service: new PageService({
+      pages: createFsPages(root),
+      index,
+      trash: createIndexTrashStore(index),
+      clock: systemClock(),
+      ids: randomIds(),
+    }),
+  };
 }
 
 export interface IndexView {
