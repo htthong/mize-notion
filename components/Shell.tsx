@@ -2,6 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useState } from "react";
+import { Chat } from "./Chat";
 import { Tree } from "./Tree";
 import { usePages } from "@/store/usePages";
 
@@ -115,7 +116,7 @@ export function Shell() {
                 »
               </button>
             </div>
-            <p className="text-sm text-neutral-500">AI chat (Task 8)</p>
+            <Chat />
           </div>
         ) : (
           <div className="flex flex-1 flex-col items-center pt-2">
