@@ -15,6 +15,7 @@ import { useChat } from "@ai-sdk/react";
 import type { UIMessage } from "ai";
 import { usePages } from "@/store/usePages";
 import { formatPageLinkLine } from "@/lib/pages/pagecard";
+import { SettingsDialog } from "./SettingsDialog";
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -46,6 +47,14 @@ export function Chat() {
   const { pages, currentId, refresh, select } = usePages();
   const [includeTree, setIncludeTree] = useState(true);
   const [hasKey, setHasKey] = useState<boolean | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  function refreshHasKey() {
+    fetch("/api/ai/chat")
+      .then((r) => r.json())
+      .then((d) => setHasKey(Boolean((d as { hasKey?: boolean }).hasKey)))
+      .catch(() => setHasKey(null));
+  }
   const [opError, setOpError] = useState<string | null>(null);
   const [undone, setUndone] = useState<Set<string>>(new Set());
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -151,10 +160,8 @@ export function Chat() {
   }, [threadKey]);
 
   useEffect(() => {
-    fetch("/api/ai/chat")
-      .then((r) => r.json())
-      .then((d) => setHasKey(Boolean((d as { hasKey?: boolean }).hasKey)))
-      .catch(() => setHasKey(null));
+    refreshHasKey();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -211,9 +218,9 @@ export function Chat() {
     <div className="flex min-h-0 flex-1 flex-col gap-2">
       {hasKey === false && (
         <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-xs text-amber-800 shadow-soft">
-          Chưa có <code>OPENAI_API_KEY</code>. Thêm vào <code>.env.local</code>
-          {` (tùy chọn OPENAI_BASE_URL cho OpenRouter, OPENAI_MODEL để đổi model) `}
-          rồi restart dev server.
+          Chưa cấu hình API key cho AI. Bấm <code>⚙</code> bên dưới để nhập key
+          (lưu vào <code>settings.json</code>, không commit), hoặc dùng biến môi trường{" "}
+          <code>OPENAI_API_KEY</code>.
         </div>
       )}
 
@@ -236,7 +243,17 @@ export function Chat() {
           <input type="checkbox" checked={includeTree} onChange={(e) => setIncludeTree(e.target.checked)} />
           cây
         </label>
+        <button
+          type="button"
+          onClick={() => setSettingsOpen(true)}
+          aria-label="Cài đặt"
+          title="Cài đặt AI và thư mục data"
+          className="shrink-0 rounded-lg px-1.5 py-1 text-neutral-500 transition hover:bg-stone-100 active:scale-95 dark:hover:bg-neutral-800"
+        >
+          ⚙
+        </button>
       </div>
+      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} onSaved={refreshHasKey} />}
 
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto text-sm" aria-live="polite" aria-label="Hội thoại">
         {messages.length === 0 && (

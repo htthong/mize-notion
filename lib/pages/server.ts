@@ -2,6 +2,7 @@ import { createFsIndexStore } from "./fs-index";
 import { createIndexTrashStore } from "./fs-index";
 import { createFsPages } from "./fs-pages";
 import { parseMain } from "./frontmatter";
+import { resolveRoot as resolveSettingsRoot } from "../settings";
 import { PageService, randomIds, systemClock } from "./service";
 import type { WriteToolDeps } from "../ai/tools";
 import type { PageMeta, TrashEntry } from "./types";
@@ -10,10 +11,11 @@ import type { PageMeta, TrashEntry } from "./types";
 // adapters into PageService. Route handlers call getService()/getIndexView()
 // and never touch fs/* directly.
 //
-// R-T5-root: ROOT = process.env.MIZE_ROOT ?? process.cwd() (seed pages/
-// lives at the repo root, not cwd/data).
+// R-T5-root (+ settings.json): ROOT = MIZE_ROOT ?? settings.dataDir ?? cwd.
+// settings.json itself always lives at process.cwd() (repo root), never
+// inside dataDir — so the data folder can move without losing config.
 export function resolveRoot(): string {
-  return process.env.MIZE_ROOT ?? process.cwd();
+  return resolveSettingsRoot(process.cwd());
 }
 
 export function getService(root: string = resolveRoot()): PageService {
