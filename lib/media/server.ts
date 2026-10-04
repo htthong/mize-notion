@@ -10,7 +10,7 @@ import type { MediaStore } from "./ports";
 // that wires FS adapters into the MediaStore. Route handlers call
 // getMediaStore()/getMediaAsset() and never touch fs/* directly, keeping the
 // routes DIP-clean. root defaults to resolveRoot() per call (evaluated at
-// call time, not import time) so MIZE_ROOT overrides in tests keep working
+// call time, not import time).
 // (R-T7-env: no server.ts change needed — same pattern).
 
 export function getMediaStore(root: string = resolveRoot()): MediaStore {

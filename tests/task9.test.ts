@@ -114,19 +114,19 @@ describe("T9 race/title decision units", () => {
   });
 });
 
-describe("T9 routes (tmp MIZE_ROOT)", () => {
+describe("T9 routes (tmp cwd)", () => {
   let tmp = "";
-  let prevRoot: string | undefined;
+  let prevCwd = "";
 
   beforeEach(async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), "mize-t9-"));
-    prevRoot = process.env.MIZE_ROOT;
-    process.env.MIZE_ROOT = tmp;
+    // Route handlers resolve the root from process.cwd(): run them inside tmp.
+    prevCwd = process.cwd();
+    process.chdir(tmp);
   });
 
   afterEach(async () => {
-    if (prevRoot === undefined) delete process.env.MIZE_ROOT;
-    else process.env.MIZE_ROOT = prevRoot;
+    process.chdir(prevCwd);
     await fs.rm(tmp, { recursive: true, force: true });
   });
 

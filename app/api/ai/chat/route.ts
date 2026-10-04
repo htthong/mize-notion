@@ -1,7 +1,6 @@
 // app/api/ai/chat/route.ts — streaming AI chat.
 //
-// BYOK: OpenAI-compatible endpoint. Config resolution (high → low):
-// env (OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL) > settings.json
+// BYOK: OpenAI-compatible endpoint, configured in settings.json
 // (ai.apiKey / ai.baseUrl / ai.model, edited in the Settings dialog).
 // Without a key the route answers 503 and the Chat UI shows a guide banner.
 // Wiring only: all page logic lives in lib/ai/tools.ts (pure, tested without
@@ -34,7 +33,7 @@ export async function POST(req: Request) {
     const { apiKey, baseUrl, model } = resolveAi();
     if (!apiKey) {
       return NextResponse.json(
-        { error: "missing API key — thêm trong Cài đặt (⚙) hoặc OPENAI_API_KEY" },
+        { error: "missing API key — thêm trong Cài đặt (⚙)" },
         { status: 503 }
       );
     }

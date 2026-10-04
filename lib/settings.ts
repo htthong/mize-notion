@@ -2,11 +2,10 @@ import { promises as fs } from "fs";
 import { readFileSync } from "fs";
 import path from "path";
 
-// settings.json (repo root, gitignored — holds secrets) + env overrides.
-//
-// Precedence (high → low): process.env > settings.json > defaults.
-//   MIZE_ROOT > settings.dataDir > process.cwd()
-//   OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL > settings.ai.*
+// settings.json (repo root, gitignored — holds secrets).
+// The ONLY configuration source: no environment variables are read.
+//   settings.dataDir (empty = process.cwd()) is the data root.
+//   settings.ai.* (baseUrl, apiKey, model) configures the AI provider.
 // Reads are sync (tiny local file, keeps composition roots simple).
 export interface AppSettings {
   version: 1;
@@ -118,7 +117,6 @@ export async function saveSettings(root: string, patch: unknown): Promise<AppSet
 }
 
 export function resolveRoot(root: string = process.cwd()): string {
-  if (process.env.MIZE_ROOT) return process.env.MIZE_ROOT;
   const dataDir = loadSettingsSync(root).dataDir;
   if (!dataDir) return process.cwd();
   return path.isAbsolute(dataDir) ? dataDir : path.resolve(root, dataDir);
@@ -133,9 +131,9 @@ export interface ResolvedAi {
 export function resolveAi(root: string = process.cwd()): ResolvedAi {
   const s = loadSettingsSync(root);
   return {
-    apiKey: process.env.OPENAI_API_KEY ?? s.ai.apiKey,
-    baseUrl: (process.env.OPENAI_BASE_URL ?? s.ai.baseUrl).trim(),
-    model: (process.env.OPENAI_MODEL ?? s.ai.model).trim() || DEFAULT_MODEL,
+    apiKey: s.ai.apiKey,
+    baseUrl: s.ai.baseUrl.trim(),
+    model: s.ai.model.trim() || DEFAULT_MODEL,
   };
 }
 

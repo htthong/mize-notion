@@ -25,17 +25,18 @@ function req(url: string, method: string, payload?: unknown): Request {
 
 describe("per-page media assets (T7)", () => {
   let tmp = "";
-  let prevRoot: string | undefined;
+  let prevCwd = "";
 
   beforeEach(async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), "mize-t7-"));
-    prevRoot = process.env.MIZE_ROOT;
-    process.env.MIZE_ROOT = tmp;
+    // Route handlers resolve the root from process.cwd(): run them inside tmp.
+    // (vitest isolates files in worker processes, so chdir is file-local.)
+    prevCwd = process.cwd();
+    process.chdir(tmp);
   });
 
   afterEach(async () => {
-    if (prevRoot === undefined) delete process.env.MIZE_ROOT;
-    else process.env.MIZE_ROOT = prevRoot;
+    process.chdir(prevCwd);
     await fs.rm(tmp, { recursive: true, force: true });
   });
 
