@@ -155,13 +155,144 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
         onKeyDown={(e) => {
           if (e.key === "Escape") onClose();
         }}
-        className="mx-4 w-full max-w-md animate-pop-in rounded-2xl border border-neutral-200/80 bg-white p-5 shadow-lift dark:border-neutral-700 dark:bg-neutral-900"
+        className="mx-4 flex max-h-[85vh] w-full max-w-md animate-pop-in flex-col rounded-2xl border border-neutral-200/80 bg-white p-5 shadow-lift dark:border-neutral-700 dark:bg-neutral-900"
       >
-        <h2 className="text-sm font-semibold">Cài đặt</h2>
+        {browsing ? (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setBrowsing(false)}
+              aria-label="Quay lại cài đặt"
+              className="shrink-0 rounded-lg px-1.5 py-0.5 transition hover:bg-stone-100 active:scale-95 dark:hover:bg-neutral-800"
+            >
+              ←
+            </button>
+            <h2 className="text-sm font-semibold">Chọn thư mục data</h2>
+          </div>
+        ) : (
+          <h2 className="text-sm font-semibold">Cài đặt</h2>
+        )}
         {!loaded && !error ? (
           <p className="mt-3 text-xs text-neutral-500">Đang tải…</p>
+        ) : browsing ? (
+          <div className="mt-3 flex min-h-0 flex-col gap-2 text-sm">
+            <div className="flex items-center gap-1.5 rounded-xl bg-stone-100/70 px-2.5 py-1.5 dark:bg-neutral-800/70">
+              {browseParent !== null && browsePath ? (
+                <button
+                  type="button"
+                  onClick={() => void loadBrowse(browseParent ?? "")}
+                  className="shrink-0 rounded-lg px-1.5 py-0.5 text-xs transition hover:bg-stone-200 active:scale-95 dark:hover:bg-neutral-700"
+                >
+                  ↑ Lên
+                </button>
+              ) : null}
+              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={browsePath || "Máy tính"}>
+                {browsePath || "Máy tính"}
+              </span>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {!browsePath ? (
+                <div className="grid grid-cols-3 gap-2">
+                  {browseDrives.map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => void loadBrowse(d)}
+                      className="flex flex-col items-center gap-1 rounded-xl border border-neutral-200 bg-white px-2 py-3 shadow-sm transition hover:shadow active:scale-95 dark:border-neutral-700 dark:bg-neutral-800"
+                    >
+                      <span aria-hidden className="text-xl">
+                        💽
+                      </span>
+                      <span className="font-mono text-xs">{d}</span>
+                    </button>
+                  ))}
+                  {browseDrives.length === 0 && (
+                    <p className="col-span-3 text-xs text-neutral-400">Không tìm thấy ổ đĩa.</p>
+                  )}
+                </div>
+              ) : (
+                <ul className="flex flex-col gap-0.5">
+                  {browseEntries.map((e) => {
+                    const sep = browsePath.includes("\\") && !browsePath.includes("/") ? "\\" : "/";
+                    const next = `${browsePath}${browsePath.endsWith(sep) ? "" : sep}${e.name}`;
+                    return (
+                      <li key={e.name}>
+                        <button
+                          type="button"
+                          onClick={() => void loadBrowse(next)}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-sm transition hover:bg-stone-100 active:scale-[0.99] dark:hover:bg-neutral-800/70"
+                        >
+                          <span aria-hidden>📁</span>
+                          <span className="min-w-0 flex-1 truncate">{e.name}</span>
+                          {e.hasPages ? (
+                            <span className="shrink-0 rounded-full bg-indigo-100 px-1.5 text-[10px] font-medium text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200">
+                              pages
+                            </span>
+                          ) : null}
+                          <span aria-hidden className="shrink-0 text-neutral-300 dark:text-neutral-600">
+                            ›
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                  {browseEntries.length === 0 && (
+                    <li className="px-2 py-3 text-center text-xs text-neutral-400">Thư mục trống.</li>
+                  )}
+                </ul>
+              )}
+            </div>
+            {browseError && (
+              <p role="alert" className="text-xs text-red-600">
+                {browseError}
+              </p>
+            )}
+            {browsePath ? (
+              <div className="flex gap-1.5">
+                <input
+                  value={mkdirName}
+                  onChange={(e) => setMkdirName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void makeDir();
+                  }}
+                  placeholder="Tên thư mục mới…"
+                  aria-label="Tên thư mục mới"
+                  className="min-w-0 flex-1 rounded-xl border border-neutral-200 bg-white/80 px-2.5 py-1.5 text-sm outline-none transition focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100 dark:border-neutral-700 dark:bg-neutral-900"
+                />
+                <button
+                  type="button"
+                  onClick={() => void makeDir()}
+                  disabled={!mkdirName.trim()}
+                  className="shrink-0 rounded-xl border border-neutral-200 bg-white px-2.5 py-1.5 text-sm shadow-sm transition hover:shadow active:scale-95 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-800"
+                >
+                  Tạo mới
+                </button>
+              </div>
+            ) : null}
+            <div className="flex shrink-0 justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setBrowsing(false)}
+                className="rounded-xl border border-neutral-200 px-3 py-1.5 text-sm shadow-sm transition hover:shadow active:scale-95 dark:border-neutral-700"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={!browsePath}
+                onClick={() => {
+                  setDataDir(browsePath);
+                  void checkDir(browsePath);
+                  setBrowsing(false);
+                }}
+                className="rounded-xl bg-indigo-500 px-3 py-1.5 text-sm font-medium text-white shadow-soft transition hover:bg-indigo-600 hover:shadow active:scale-95 disabled:opacity-50"
+              >
+                Chọn thư mục này
+              </button>
+            </div>
+          </div>
         ) : (
-          <div className="mt-3 flex flex-col gap-3 text-sm">
+          <div className="mt-3 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-0.5 text-sm">
             <label className="flex flex-col gap-1">
               <span className="text-xs text-neutral-500">Base URL (OpenAI-compatible, trống = mặc định OpenAI)</span>
               <input
@@ -210,123 +341,22 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
                 <button
                   type="button"
                   onClick={() => {
-                    setBrowsing((v) => !v);
-                    if (!browsing) void loadBrowse(dataDir.trim());
+                    setBrowsing(true);
+                    void loadBrowse(dataDir.trim());
                   }}
-                  aria-expanded={browsing}
                   className="shrink-0 rounded-xl border border-neutral-200 px-2.5 py-1.5 text-sm shadow-sm transition hover:shadow active:scale-95 dark:border-neutral-700"
                 >
                   Duyệt…
                 </button>
               </div>
               {dirStatus && <span className="text-xs text-neutral-500">{dirStatus}</span>}
-              {browsing && (
-                <div className="rounded-xl border border-neutral-200/80 bg-stone-50/60 p-2 dark:border-neutral-700 dark:bg-neutral-900/60">
-                  <div className="flex items-center gap-1 text-xs">
-                    {browseParent !== null && browsePath ? (
-                      <button
-                        type="button"
-                        onClick={() => void loadBrowse(browseParent ?? "")}
-                        className="shrink-0 rounded-lg px-1.5 py-0.5 transition hover:bg-stone-200 active:scale-95 dark:hover:bg-neutral-700"
-                      >
-                        ↑ Lên
-                      </button>
-                    ) : null}
-                    <span className="min-w-0 flex-1 truncate font-mono" title={browsePath || "(chọn ổ đĩa)"}>
-                      {browsePath || "(chọn ổ đĩa)"}
-                    </span>
-                    {browsePath ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDataDir(browsePath);
-                          void checkDir(browsePath);
-                          setBrowsing(false);
-                        }}
-                        className="shrink-0 rounded-lg bg-indigo-500 px-2 py-0.5 text-xs font-medium text-white shadow-sm transition hover:bg-indigo-600 active:scale-95"
-                      >
-                        Chọn thư mục này
-                      </button>
-                    ) : null}
-                  </div>
-                  {!browsePath && browseDrives.length > 0 && (
-                    <div className="mt-1.5 flex flex-wrap gap-1">
-                      {browseDrives.map((d) => (
-                        <button
-                          key={d}
-                          type="button"
-                          onClick={() => void loadBrowse(d)}
-                          className="rounded-lg border border-neutral-200 bg-white px-2 py-0.5 font-mono text-xs shadow-sm transition hover:shadow active:scale-95 dark:border-neutral-700 dark:bg-neutral-800"
-                        >
-                          {d}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {browsePath ? (
-                    <ul className="mt-1.5 max-h-40 overflow-y-auto">
-                      {browseEntries.map((e) => {
-                        const sep = browsePath.includes("\\") && !browsePath.includes("/") ? "\\" : "/";
-                        const next = `${browsePath}${browsePath.endsWith(sep) ? "" : sep}${e.name}`;
-                        return (
-                          <li key={e.name}>
-                            <button
-                              type="button"
-                              onClick={() => void loadBrowse(next)}
-                            className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-xs transition hover:bg-stone-200/70 active:scale-[0.99] dark:hover:bg-neutral-700/60"
-                          >
-                            <span aria-hidden>📁</span>
-                            <span className="min-w-0 flex-1 truncate">{e.name}</span>
-                            {e.hasPages ? (
-                              <span className="shrink-0 rounded-full bg-indigo-100 px-1.5 text-[10px] font-medium text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200">
-                                pages
-                              </span>
-                            ) : null}
-                          </button>
-                        </li>
-                        );
-                      })}
-                      {browseEntries.length === 0 && (
-                        <li className="px-1.5 py-1 text-xs text-neutral-400">Thư mục trống.</li>
-                      )}
-                    </ul>
-                  ) : null}
-                  {browsePath ? (
-                    <div className="mt-1.5 flex gap-1.5">
-                      <input
-                        value={mkdirName}
-                        onChange={(e) => setMkdirName(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") void makeDir();
-                        }}
-                        placeholder="Tên thư mục mới…"
-                        aria-label="Tên thư mục mới"
-                        className="min-w-0 flex-1 rounded-lg border border-neutral-200 bg-white px-2 py-0.5 text-xs outline-none transition focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100 dark:border-neutral-700 dark:bg-neutral-900"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => void makeDir()}
-                        disabled={!mkdirName.trim()}
-                        className="shrink-0 rounded-lg border border-neutral-200 bg-white px-2 py-0.5 text-xs shadow-sm transition hover:shadow active:scale-95 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-800"
-                      >
-                        Tạo mới
-                      </button>
-                    </div>
-                  ) : null}
-                  {browseError && (
-                    <p role="alert" className="mt-1.5 text-xs text-red-600">
-                      {browseError}
-                    </p>
-                  )}
-                </div>
-              )}
             </div>
             {error && (
               <p role="alert" className="rounded-xl border border-red-200 bg-red-50/80 px-2.5 py-1.5 text-xs text-red-700">
                 {error}
               </p>
             )}
-            <div className="flex justify-end gap-2">
+            <div className="flex shrink-0 justify-end gap-2 pt-1">
               {keyConfigured && (
                 <button
                   type="button"
