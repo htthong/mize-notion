@@ -85,6 +85,14 @@ describe("settings.json", () => {
     expect(resolveAi(root)).toEqual({ apiKey: "sk-file", baseUrl: "", model: "file-model" });
   });
 
+  it("resolveRoot picks up settings.json edits without restart", async () => {
+    const root = await mkroot();
+    expect(resolveRoot(root)).toBe(process.cwd());
+    await saveSettings(root, { dataDir: "/elsewhere" });
+    expect(resolveRoot(root)).toBe("/elsewhere");
+    await saveSettings(root, { dataDir: "" });
+    expect(resolveRoot(root)).toBe(process.cwd());
+  });
   it("no file + no env → cwd root, empty key", async () => {
     const root = await mkroot();
     expect(resolveRoot(root)).toBe(process.cwd());
