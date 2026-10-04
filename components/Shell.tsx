@@ -84,7 +84,7 @@ export function Shell() {
         gridTemplateColumns: `${leftW}px minmax(0,1fr) ${rightOpen ? RIGHT_OPEN_W : RIGHT_RAIL_W}px`,
       }}
     >
-      <aside aria-label="Điều hướng" className="relative flex min-h-0 flex-col border-r py-2">
+      <aside aria-label="Điều hướng" className="relative flex min-h-0 flex-col border-r border-neutral-200/70 bg-stone-50/70 py-2 dark:border-neutral-800 dark:bg-neutral-900/60">
         <div className="px-2 pb-1 text-xs font-semibold uppercase text-neutral-500">Mize</div>
         <div className="min-h-0 flex-1">
           <Tree />
@@ -94,7 +94,7 @@ export function Shell() {
           aria-orientation="vertical"
           aria-label="Đổi độ rộng cột trái"
           onMouseDown={() => setResizing(true)}
-          className="absolute inset-y-0 right-0 w-1.5 cursor-col-resize hover:bg-neutral-300 dark:hover:bg-neutral-700"
+          className="absolute inset-y-0 right-0 w-1.5 cursor-col-resize rounded-full transition-colors hover:bg-indigo-200 dark:hover:bg-indigo-900"
         />
       </aside>
 
@@ -109,16 +109,16 @@ export function Shell() {
         )}
       </main>
 
-      <aside aria-label="Trợ lý AI" className="flex min-h-0 flex-col border-l">
+      <aside aria-label="Trợ lý AI" className="flex min-h-0 flex-col border-l border-neutral-200/70 bg-stone-50/70 dark:border-neutral-800 dark:bg-neutral-900/60">
         {rightOpen ? (
-          <div className="flex min-h-0 flex-1 flex-col p-2">
+          <div className="flex min-h-0 flex-1 animate-fade-in flex-col p-3">
             <div className="flex items-center justify-between pb-2">
               <span className="text-sm font-semibold">AI Chat</span>
               <button
                 type="button"
                 onClick={toggleRight}
                 aria-label="Thu gọn panel AI"
-                className="rounded border px-2 py-0.5 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                className="rounded-full border border-neutral-200 px-2 py-0.5 text-sm shadow-sm transition hover:bg-white hover:shadow active:scale-95 dark:border-neutral-700 dark:hover:bg-neutral-800"
               >
                 »
               </button>
@@ -131,8 +131,8 @@ export function Shell() {
               type="button"
               onClick={toggleRight}
               aria-label="Mở rộng panel AI"
-              title="AI chat (Task 8)"
-              className="rounded border px-2 py-1 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              title="AI chat"
+              className="rounded-full border border-neutral-200 bg-white px-2 py-1 text-sm shadow-sm transition hover:shadow active:scale-95 dark:border-neutral-700 dark:bg-neutral-800"
             >
               💬
             </button>

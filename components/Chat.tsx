@@ -210,7 +210,7 @@ export function Chat() {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
       {hasKey === false && (
-        <div role="alert" className="rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-800">
+        <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-xs text-amber-800 shadow-soft">
           Chưa có <code>OPENAI_API_KEY</code>. Thêm vào <code>.env.local</code>
           {` (tùy chọn OPENAI_BASE_URL cho OpenRouter, OPENAI_MODEL để đổi model) `}
           rồi restart dev server.
@@ -246,16 +246,16 @@ export function Chat() {
           </div>
         )}
         {messages.map((m) => (
-          <div key={m.id} className="mb-2">
-            <div className="text-[11px] font-semibold text-neutral-500">{m.role === "user" ? "Bạn" : "AI"}</div>
+          <div key={m.id} className="mb-2.5 animate-fade-in">
+            <div className="mb-0.5 text-[11px] font-semibold text-neutral-500">{m.role === "user" ? "Bạn" : "AI"}</div>
             {m.role === "user" ? (
-              <p className="whitespace-pre-wrap">{messageText(m)}</p>
+              <p className="whitespace-pre-wrap rounded-2xl rounded-br-md border border-indigo-100 bg-indigo-50/70 px-3 py-1.5 shadow-soft dark:border-indigo-900 dark:bg-indigo-950/40">{messageText(m)}</p>
             ) : (
               <div className="flex flex-col gap-1">
                 {(m.parts ?? []).map((part, i) => {
                   if (part.type === "text") {
                     return (
-                      <p key={i} className="whitespace-pre-wrap">
+                      <p key={i} className="whitespace-pre-wrap rounded-2xl rounded-bl-md border border-neutral-200/70 bg-white px-3 py-1.5 shadow-soft dark:border-neutral-700 dark:bg-neutral-900">
                         {part.text}
                       </p>
                     );
@@ -273,7 +273,7 @@ export function Chat() {
                   if (!r) return null;
                   if (typeof r.error === "string") {
                     return (
-                      <p key={i} className="rounded border border-red-300 bg-red-50 px-1.5 py-1 text-xs text-red-700">
+                      <p key={i} className="rounded-xl border border-red-200 bg-red-50/80 px-2 py-1 text-xs text-red-700 shadow-soft">
                         Lỗi {inv.toolName}: {String(r.error)}
                         {typeof r.currentBody === "string" ? " (đã rebase — model sẽ thử lại)" : ""}
                       </p>
@@ -288,7 +288,7 @@ export function Chat() {
                     return (
                       <div
                         key={i}
-                        className="rounded border border-amber-300 bg-amber-50 px-1.5 py-1 text-xs"
+                        className="rounded-xl border border-amber-200 bg-amber-50/70 px-2 py-1 text-xs shadow-soft"
                         role="group"
                         aria-label="Xác nhận thao tác"
                       >
@@ -309,7 +309,7 @@ export function Chat() {
                                 { body: chatBody() },
                               )
                             }
-                            className="rounded border px-2 py-0.5 font-medium hover:bg-amber-100"
+                            className="rounded-lg border border-amber-400 px-2 py-0.5 font-medium shadow-sm transition hover:bg-amber-100 hover:shadow active:scale-95"
                           >
                             Xác nhận
                           </button>
@@ -321,7 +321,7 @@ export function Chat() {
                                 { body: chatBody() },
                               )
                             }
-                            className="rounded border px-2 py-0.5 hover:bg-white"
+                            className="rounded-lg border border-neutral-200 px-2 py-0.5 transition hover:bg-white hover:shadow active:scale-95 dark:border-neutral-700"
                           >
                             Hủy
                           </button>
@@ -336,7 +336,7 @@ export function Chat() {
                     const title = typeof meta?.title === "string" ? meta.title : metaId;
                     const undoneKey = inv.toolCallId;
                     return (
-                      <div key={i} className="rounded border px-1.5 py-1 text-xs" role="group" aria-label="Kết quả cập nhật">
+                      <div key={i} className="rounded-xl border border-neutral-200/70 bg-white px-2 py-1 text-xs shadow-soft" role="group" aria-label="Kết quả cập nhật">
                         <p>
                           Đã cập nhật nội dung “{title}”.
                           {!undone.has(undoneKey) && typeof r.prevBody === "string" && (
@@ -380,12 +380,12 @@ export function Chat() {
       </div>
 
       {opError && (
-        <div role="alert" className="rounded border border-red-300 bg-red-50 px-2 py-1 text-xs text-red-700">
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50/80 px-2.5 py-1.5 text-xs text-red-700 shadow-soft">
           {opError}
         </div>
       )}
       {error && (
-        <div role="alert" className="rounded border border-red-300 bg-red-50 px-2 py-1 text-xs text-red-700">
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50/80 px-2.5 py-1.5 text-xs text-red-700 shadow-soft">
           Lỗi chat: {error.message}{" "}
           <button
             type="button"
@@ -409,13 +409,13 @@ export function Chat() {
           onChange={handleInputChange}
           placeholder="Nhắn cho AI…"
           aria-label="Nhắn cho AI"
-          className="min-w-0 flex-1 rounded border px-2 py-1 text-sm outline-none"
+          className="min-w-0 flex-1 rounded-xl border border-neutral-200 bg-white/80 px-2.5 py-1.5 text-sm outline-none transition placeholder:text-neutral-400 focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100 dark:border-neutral-700 dark:bg-neutral-900"
         />
         {busy ? (
           <button
             type="button"
             onClick={() => stop()}
-            className="shrink-0 rounded border px-2 py-1 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            className="shrink-0 rounded-xl border border-neutral-200 px-2.5 py-1.5 text-sm shadow-sm transition hover:shadow active:scale-95 dark:border-neutral-700"
           >
             Dừng
           </button>
@@ -423,7 +423,7 @@ export function Chat() {
           <button
             type="submit"
             disabled={!input.trim()}
-            className="shrink-0 rounded border px-2 py-1 text-sm hover:bg-neutral-100 disabled:opacity-50 dark:hover:bg-neutral-800"
+            className="shrink-0 rounded-xl border border-neutral-200 bg-white/70 px-2.5 py-1.5 text-sm shadow-sm transition hover:shadow active:scale-95 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-800"
           >
             Gửi
           </button>
