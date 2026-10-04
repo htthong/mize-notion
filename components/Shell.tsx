@@ -4,6 +4,7 @@ import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Chat } from "./Chat";
 import { Tree } from "./Tree";
+import { SettingsDialog } from "./SettingsDialog";
 import { usePages } from "@/store/usePages";
 
 // BlockNote touches `window` at module init — client-only (also keeps
@@ -26,6 +27,7 @@ export function Shell() {
   const [leftW, setLeftW] = useState(LEFT_DEFAULT);
   const [rightOpen, setRightOpen] = useState(false);
   const [resizing, setResizing] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const persisted = useRef(false);
 
   useEffect(() => {
@@ -77,6 +79,11 @@ export function Shell() {
 
   const current = currentId ? pages[currentId] : undefined;
 
+  function handleSettingsSaved() {
+    setSettingsOpen(false);
+    window.dispatchEvent(new Event("mize:settings-saved"));
+  }
+
   return (
     <div
       className="grid h-screen w-full"
@@ -88,6 +95,18 @@ export function Shell() {
         <div className="px-2 pb-1 text-xs font-semibold uppercase text-neutral-500">Mize</div>
         <div className="min-h-0 flex-1">
           <Tree />
+        </div>
+        <div className="border-t border-neutral-200/70 px-2 py-1.5 dark:border-neutral-800">
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Cài đặt"
+            title="Cài đặt AI và thư mục data"
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-neutral-600 transition-colors duration-150 hover:bg-stone-100 active:scale-[0.98] dark:text-neutral-400 dark:hover:bg-neutral-800/70"
+          >
+            <span aria-hidden>⚙</span>
+            <span>Cài đặt</span>
+          </button>
         </div>
         <div
           role="separator"
@@ -139,6 +158,8 @@ export function Shell() {
           </div>
         )}
       </aside>
+
+      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} onSaved={handleSettingsSaved} />}
     </div>
   );
 }
