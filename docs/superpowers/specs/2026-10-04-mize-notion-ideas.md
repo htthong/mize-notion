@@ -75,10 +75,14 @@ pages/tuyen-dung_t5r6/
 ## 7. Stack
 Local-first, Next.js + React, BlockNote, `fs/promises`, zustand, Vercel AI SDK BYOK (OpenAI/Anthropic/OpenRouter), vitest + playwright.
 
-## 8. Kiến trúc code (SOLID, ports-and-adapters)
-- `lib/pages/ports.ts`: interfaces `PageReader, PageWriter, IndexStore, TrashStore, Clock, IdGenerator`.
+## 8. Kiến trúc code (SOLID, ports-and-adapters)- `lib/pages/ports.ts`: interfaces `PageReader, PageWriter, IndexStore, TrashStore, Clock, IdGenerator`.
 - `lib/pages/fs-pages.ts` + `lib/pages/fs-index.ts`: adapter FS duy nhất được chạm `fs/path`.
 - `lib/pages/service.ts`: `PageService` chứa business rules, nhận deps qua constructor, không import `fs` trực tiếp. Boundary duy nhất UI/AI/API được gọi.
 - `lib/media/ports.ts` + `lib/media/fs-media.ts`: tương tự cho `assets/`.
 - Route handlers là composition root (wiring adapter + service). Components/AI tools chỉ depend ports.
 - SOLID: S — mỗi file một lý do đổi; O — thêm backend (SQLite) = thêm adapter, không sửa service/UI/AI; L — mọi impl pass cùng contract test; I — Reader/Writer/Index/Trash tách nhỏ; D — depend interfaces, không depend `fs` cụ thể.
+
+## 9. Cấu hình `settings.json` (gitignored, ở repo root)
+- `{version: 1, ai: {baseUrl, apiKey, model}, dataDir}` — base URL OpenAI-compatible, key, model, thư mục data.
+- Thứ tự ưu tiên: env (`OPENAI_API_KEY/BASE_URL/MODEL`, `MIZE_ROOT`) > settings.json > mặc định.
+- Key không bao giờ ra client (GET chỉ trả boolean); sửa bằng dialog ⚙ trong chat; đổi dataDir cần restart dev.

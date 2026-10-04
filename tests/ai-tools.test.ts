@@ -209,7 +209,7 @@ describe.runIf(!process.env.OPENAI_API_KEY)("ai chat route without key", () => {
       }),
     );
     expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ error: "missing OPENAI_API_KEY" });
+    expect(await res.json()).toEqual({ error: "missing API key — thêm trong Cài đặt (⚙) hoặc OPENAI_API_KEY" });
   });
 
   it("GET reports hasKey:false without a key", async () => {

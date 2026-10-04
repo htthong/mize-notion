@@ -1,8 +1,9 @@
-// app/api/ai/chat/route.ts — streaming AI chat (R-T8-provider).
+// app/api/ai/chat/route.ts — streaming AI chat.
 //
-// BYOK: OpenAI-compatible endpoint via OPENAI_API_KEY (+ optional
-// OPENAI_BASE_URL, OpenRouter-compatible). Without a key the route answers
-// 503 {error:"missing OPENAI_API_KEY"} and the Chat UI shows a guide banner.
+// BYOK: OpenAI-compatible endpoint. Config resolution (high → low):
+// env (OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL) > settings.json
+// (ai.apiKey / ai.baseUrl / ai.model, edited in the Settings dialog).
+// Without a key the route answers 503 and the Chat UI shows a guide banner.
 // Wiring only: all page logic lives in lib/ai/tools.ts (pure, tested without
 // any LLM call). Multi-step tool use via maxSteps.
 
@@ -10,6 +11,7 @@ import { NextResponse } from "next/server";
 import { createOpenAI } from "@ai-sdk/openai";
 import { streamText, tool, type UIMessage } from "ai";
 import { z } from "zod";
+import { resolveAi } from "@/lib/settings";
 import {
   buildSystemPrompt,
   buildTreeSnapshot,
@@ -24,14 +26,17 @@ const DEFAULT_MODEL = "gpt-4o-mini";
 
 // Key status for the Chat UI banner (no LLM involved).
 export async function GET() {
-  return NextResponse.json({ hasKey: Boolean(process.env.OPENAI_API_KEY) });
+  return NextResponse.json({ hasKey: Boolean(resolveAi().apiKey) });
 }
 
 export async function POST(req: Request) {
   try {
-    const apiKey = process.env.OPENAI_API_KEY;
+    const { apiKey, baseUrl, model } = resolveAi();
     if (!apiKey) {
-      return NextResponse.json({ error: "missing OPENAI_API_KEY" }, { status: 503 });
+      return NextResponse.json(
+        { error: "missing API key — thêm trong Cài đặt (⚙) hoặc OPENAI_API_KEY" },
+        { status: 503 }
+      );
     }
     const body: unknown = await req.json().catch(() => null);
     const messages = (body as { messages?: unknown } | null)?.messages;
@@ -56,11 +61,11 @@ export async function POST(req: Request) {
       trashCount: view.trash.length,
     });
 
-    const baseURL = process.env.OPENAI_BASE_URL?.trim();
+    const baseURL = baseUrl || undefined;
     const provider = baseURL
       ? createOpenAI({ apiKey, baseURL, compatibility: "compatible" })
       : createOpenAI({ apiKey });
-    const modelName = process.env.OPENAI_MODEL?.trim() || DEFAULT_MODEL;
+    const modelName = model || DEFAULT_MODEL;
     const tools = createAiTools(getToolDeps());
 
     const result = streamText({

@@ -11,4 +11,6 @@
 *.tsbuildinfo
 # local env files
 .env*.local
+# app settings (holds API keys — never commit)
+/settings.json
 
