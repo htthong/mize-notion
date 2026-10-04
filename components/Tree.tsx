@@ -205,8 +205,10 @@ export function Tree({ onSelect }: TreeProps = {}) {
           aria-expanded={kids.length > 0 ? !isCollapsed : undefined}
           onClick={() => pick(page.id)}
           onKeyDown={(e) => rowKey(e.currentTarget, e, page, kids.length > 0)}
-          className={`group flex w-full items-center gap-1 rounded px-1 py-1 text-sm outline-none focus:bg-neutral-200 dark:focus:bg-neutral-800 ${
-            selected ? "bg-neutral-200 font-medium dark:bg-neutral-800" : "hover:bg-neutral-100 dark:hover:bg-neutral-900"
+          className={`group flex w-full items-center gap-1 rounded-lg px-1.5 py-1 text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-indigo-200 ${
+            selected
+              ? "bg-indigo-50 font-medium text-indigo-950 ring-1 ring-inset ring-indigo-100 dark:bg-indigo-950/40 dark:text-indigo-100 dark:ring-indigo-900"
+              : "hover:bg-stone-100 dark:hover:bg-neutral-800/70"
           }`}
           style={{ paddingLeft: `${depth * 16 + 4}px` }}
         >
@@ -217,9 +219,11 @@ export function Tree({ onSelect }: TreeProps = {}) {
               e.stopPropagation();
               toggle(page.id);
             }}
-            className={`w-4 shrink-0 text-neutral-500 ${kids.length === 0 ? "invisible" : ""}`}
+            className={`w-4 shrink-0 text-neutral-400 transition-transform duration-200 ${kids.length === 0 ? "invisible" : ""} ${
+              isCollapsed ? "" : "rotate-90"
+            }`}
           >
-            {isCollapsed ? "▸" : "▾"}
+            ▸
           </button>
           <span aria-hidden className="shrink-0">
             📄
@@ -251,7 +255,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
               e.stopPropagation();
               void createChild(page.id);
             }}
-            className="shrink-0 rounded px-1 text-neutral-500 hover:bg-neutral-300 dark:hover:bg-neutral-700"
+            className="shrink-0 rounded-lg px-1 text-neutral-500 transition hover:bg-stone-200 active:scale-95 dark:hover:bg-neutral-700"
           >
             +
           </button>
@@ -265,7 +269,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
               e.stopPropagation();
               setMenuOpen((m) => (m === page.id ? null : page.id));
             }}
-            className="shrink-0 rounded px-1 text-neutral-500 hover:bg-neutral-300 dark:hover:bg-neutral-700"
+            className="shrink-0 rounded-lg px-1 text-neutral-500 transition hover:bg-stone-200 active:scale-95 dark:hover:bg-neutral-700"
           >
             …
           </button>
@@ -275,14 +279,14 @@ export function Tree({ onSelect }: TreeProps = {}) {
             <div className="fixed inset-0 z-10" onClick={() => setMenuOpen(null)} />
             <div
               role="menu"
-              className="absolute z-20 ml-8 rounded border bg-white shadow-md dark:bg-neutral-900"
+              className="absolute z-20 ml-8 animate-pop-in overflow-hidden rounded-xl border border-neutral-200/80 bg-white shadow-lift dark:border-neutral-700 dark:bg-neutral-900"
               style={{ marginTop: -4 }}
             >
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => void createChild(page.id)}
-                className="block w-full px-3 py-1.5 text-left text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                className="block w-full px-3 py-1.5 text-left text-sm transition-colors hover:bg-stone-100 dark:hover:bg-neutral-800"
               >
                 Tạo trang con
               </button>
@@ -294,7 +298,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
                   setDraft(page.title);
                   setRenaming(page.id);
                 }}
-                className="block w-full px-3 py-1.5 text-left text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                className="block w-full px-3 py-1.5 text-left text-sm transition-colors hover:bg-stone-100 dark:hover:bg-neutral-800"
               >
                 Đổi tên
               </button>
@@ -302,7 +306,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
                 type="button"
                 role="menuitem"
                 onClick={() => void removePage(page)}
-                className="block w-full px-3 py-1.5 text-left text-sm text-red-600 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                className="block w-full px-3 py-1.5 text-left text-sm text-red-600 transition-colors hover:bg-red-50 dark:hover:bg-red-950/50"
               >
                 Xóa
               </button>
@@ -324,20 +328,20 @@ export function Tree({ onSelect }: TreeProps = {}) {
           onChange={(e) => setQ(e.target.value)}
           placeholder="Tìm kiếm…"
           aria-label="Tìm kiếm trang"
-          className="min-w-0 flex-1 rounded border px-2 py-1 text-sm"
+          className="min-w-0 flex-1 rounded-xl border border-neutral-200 bg-white/80 px-2.5 py-1.5 text-sm outline-none transition placeholder:text-neutral-400 focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100 dark:border-neutral-700 dark:bg-neutral-900"
         />
         <button
           type="button"
           aria-label="Tạo trang gốc"
           title="Tạo trang gốc"
           onClick={() => void createChild("root")}
-          className="shrink-0 rounded border px-2 py-1 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+          className="shrink-0 rounded-xl border border-neutral-200 bg-white/70 px-2 py-1 text-sm shadow-sm transition hover:shadow active:scale-95 dark:border-neutral-700 dark:bg-neutral-800"
         >
           +
         </button>
       </div>
       {banner && (
-        <div role="alert" className="mx-2 mb-1 rounded border border-red-300 bg-red-50 px-2 py-1 text-xs text-red-700">
+        <div role="alert" className="mx-2 mb-1 rounded-xl border border-red-200 bg-red-50/80 px-2.5 py-1.5 text-xs text-red-700 shadow-soft">
           {banner}{" "}
           <button type="button" className="underline" onClick={() => void refresh(debouncedQ)}>
             Thử lại
@@ -348,7 +352,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
         {loading && Object.keys(pages).length === 0 ? (
           <div aria-label="Đang tải" className="space-y-1.5 px-2 pt-1">
             {[0, 1, 2].map((i) => (
-              <div key={i} className="h-6 animate-pulse rounded bg-neutral-200 dark:bg-neutral-800" />
+              <div key={i} className="h-6 animate-pulse rounded-lg bg-neutral-200/70 dark:bg-neutral-800" />
             ))}
           </div>
         ) : searching ? (
@@ -406,7 +410,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
                         aria-label={`Khôi phục ${title}`}
                         title="Khôi phục"
                         onClick={() => void restoreEntry(t.id)}
-                        className="shrink-0 rounded border px-1 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                        className="shrink-0 rounded-lg border border-neutral-200 bg-white/70 px-1.5 text-xs shadow-sm transition hover:shadow active:scale-95 dark:border-neutral-700 dark:bg-neutral-800"
                       >
                         Khôi phục
                       </button>
@@ -415,7 +419,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
                         aria-label={`Xóa hẳn ${title}`}
                         title="Xóa hẳn khỏi đĩa"
                         onClick={() => openEmpty(t)}
-                        className="shrink-0 rounded border px-1 text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
+                        className="shrink-0 rounded-lg border border-red-200 bg-white/70 px-1.5 text-xs text-red-600 shadow-sm transition hover:bg-red-50 hover:shadow active:scale-95 dark:border-red-900 dark:bg-neutral-800 dark:hover:bg-red-950/60"
                       >
                         Xóa hẳn
                       </button>
@@ -482,7 +486,7 @@ function EmptyConfirm({
         onKeyDown={(e) => {
           if (e.key === "Escape") onCancel();
         }}
-        className="mx-4 w-full max-w-sm rounded-lg border bg-white p-4 shadow-lg dark:bg-neutral-900"
+        className="mx-4 w-full max-w-sm animate-pop-in rounded-2xl border border-neutral-200/80 bg-white p-5 shadow-lift dark:border-neutral-700 dark:bg-neutral-900"
       >
         <p className="text-sm font-semibold">Xóa hẳn “{entry.title || entry.id}”?</p>
         <p id="empty-trash-desc" className="mt-1 text-xs text-neutral-600 dark:text-neutral-400">
@@ -505,7 +509,7 @@ function EmptyConfirm({
             type="button"
             autoFocus
             onClick={onCancel}
-            className="rounded border px-3 py-1 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            className="rounded-xl border border-neutral-200 px-3 py-1.5 text-sm shadow-sm transition hover:bg-stone-100 hover:shadow active:scale-95 dark:border-neutral-700 dark:hover:bg-neutral-800"
           >
             Hủy
           </button>
@@ -514,7 +518,7 @@ function EmptyConfirm({
             disabled={!understood}
             onClick={onConfirm}
             aria-label={`Xác nhận xóa hẳn ${entry.id}`}
-            className="rounded border border-red-600 bg-red-600 px-3 py-1 text-sm font-medium text-white disabled:opacity-40"
+            className="rounded-xl border border-red-600 bg-red-500 px-3 py-1.5 text-sm font-medium text-white shadow-soft transition hover:bg-red-600 hover:shadow active:scale-95 disabled:opacity-40"
           >
             Xóa hẳn
           </button>

@@ -47,7 +47,7 @@ function PageCardView({ block }: { block: { id: string; props: { pageId: string;
   return (
     <div
       data-page-card={pageId}
-      className="flex w-full items-center gap-2 rounded border border-neutral-300 bg-neutral-50 px-3 py-2 dark:border-neutral-700 dark:bg-neutral-900"
+      className="flex w-full items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 px-3 py-2 shadow-soft transition-all hover:-translate-y-px hover:shadow-lift dark:border-indigo-900 dark:bg-indigo-950/40"
     >
       <span aria-hidden className="shrink-0">
         📄
@@ -66,7 +66,7 @@ function PageCardView({ block }: { block: { id: string; props: { pageId: string;
         onClick={() => deleteCard(block.id, pageId, title)}
         title="Xóa trang con vào thùng rác"
         aria-label={`Xóa trang ${title}`}
-        className="shrink-0 rounded border px-1.5 py-0.5 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
+        className="shrink-0 rounded-lg border border-red-200 px-1.5 py-0.5 text-xs text-red-600 transition hover:bg-red-50 active:scale-95 dark:border-red-900 dark:hover:bg-red-950/60"
       >
         Xóa
       </button>
@@ -658,7 +658,7 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
             onClick={onOpenAI}
             title="Mở panel AI (Task 8)"
             aria-label="Mở panel AI"
-            className="shrink-0 rounded border px-2 py-0.5 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            className="shrink-0 rounded-lg border px-2 py-0.5 transition hover:bg-stone-100 active:scale-95 dark:hover:bg-neutral-800"
           >
             ✨ AI
           </button>
@@ -678,19 +678,19 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
           }}
           placeholder="Tiêu đề trang"
           aria-label="Tiêu đề trang"
-          className="mt-3 w-full bg-transparent text-2xl font-bold outline-none placeholder:text-neutral-400"
+          className="mt-3 w-full bg-transparent text-[28px] font-bold leading-snug tracking-tight text-neutral-900 outline-none placeholder:text-neutral-400 dark:text-neutral-100"
         />
 
         {orphanParentId && (
           <div
             role="alert"
-            className="mt-3 flex flex-wrap items-center gap-2 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200"
+            className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-sm text-amber-800 shadow-soft dark:bg-amber-950/60 dark:text-amber-200"
           >
             <span>⚠ Trang cha đã bị xóa (cha: {orphanParentId}).</span>
             <button
               type="button"
               onClick={() => void reparentTo("root")}
-              className="shrink-0 rounded border border-amber-500 px-2 py-0.5 font-medium hover:bg-amber-100 dark:hover:bg-amber-900"
+              className="shrink-0 rounded-lg border border-amber-400 px-2 py-0.5 font-medium transition hover:bg-amber-100 active:scale-95 dark:hover:bg-amber-900/60"
             >
               Về root
             </button>
@@ -703,7 +703,7 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
                   if (e.target.value) void reparentTo(e.target.value);
                   e.target.value = "";
                 }}
-                className="rounded border border-amber-500 bg-transparent px-1 py-0.5"
+                className="rounded-lg border border-amber-400 bg-transparent px-1 py-0.5 transition hover:bg-amber-100/60"
               >
                 <option value="">Chọn trang cha…</option>
                 {parentCandidates.map((p) => (
@@ -719,13 +719,13 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
         {titleNotice !== null && (
           <div
             role="status"
-            className="mt-2 flex items-center gap-2 rounded border border-blue-300 bg-blue-50 px-3 py-1.5 text-sm text-blue-800 dark:bg-blue-950 dark:text-blue-200"
+            className="mt-2 flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-sm text-blue-800 shadow-soft dark:bg-blue-950/60 dark:text-blue-200"
           >
             <span>Tiêu đề đã đổi — </span>
             <button
               type="button"
               onClick={applyPendingTitle}
-              className="shrink-0 rounded border border-blue-500 px-2 py-0.5 font-medium hover:bg-blue-100 dark:hover:bg-blue-900"
+              className="shrink-0 rounded-lg border border-blue-400 px-2 py-0.5 font-medium transition hover:bg-blue-100 active:scale-95 dark:hover:bg-blue-900/60"
             >
               Tải lại
             </button>
@@ -733,7 +733,7 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
         )}
 
         {loadError ? (
-          <div role="alert" className="mt-6 rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700">
+          <div role="alert" className="mt-6 rounded-xl border border-red-200 bg-red-50/80 px-3 py-2 text-sm text-red-700 shadow-soft">
             Không tải được trang: {loadError}{" "}
             <button type="button" className="underline" onClick={() => window.location.reload()}>
               Tải lại
@@ -752,13 +752,12 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
             role={toast.kind === "info" ? "status" : "alert"}
             className={
               toast.kind === "error"
-                ? "fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-red-300 bg-red-50 px-4 py-2 text-red-700 shadow-lg dark:bg-red-950"
-                : "fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border bg-white px-4 py-2 shadow-lg dark:bg-neutral-900"
+                ? "fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 animate-fade-up items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-red-700 shadow-lift dark:bg-red-950"
+                : "fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 animate-fade-up items-center gap-3 rounded-xl border border-neutral-200/80 bg-white px-4 py-2 shadow-lift dark:border-neutral-700 dark:bg-neutral-900"
             }
           >
             <span className="text-sm">
               {toast.message}
-              {toast.kind === "unlink" && <span className="text-neutral-500"> (trang con vẫn ở gốc — T9 sẽ polish)</span>}
             </span>
             {toast.kind === "unlink" && (
               <button
@@ -773,7 +772,7 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
               type="button"
               onClick={() => setToast(null)}
               aria-label="Đóng thông báo"
-              className="shrink-0 rounded px-1 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              className="shrink-0 rounded-lg px-1 text-neutral-500 transition hover:bg-stone-100 active:scale-95 dark:hover:bg-neutral-800"
             >
               ✕
             </button>
@@ -788,7 +787,7 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
             onKeyDown={(e) => {
               if (e.key === "Escape") keepMine();
             }}
-            className="fixed bottom-20 left-1/2 z-50 w-full max-w-md -translate-x-1/2 rounded-lg border border-amber-300 bg-white px-4 py-3 shadow-lg dark:bg-neutral-900"
+            className="fixed bottom-20 left-1/2 z-50 w-full max-w-md -translate-x-1/2 animate-fade-up rounded-2xl border border-amber-200 bg-white px-4 py-3 shadow-lift dark:border-amber-900 dark:bg-neutral-900"
           >
             <p className="text-sm font-semibold">AI đã cập nhật nội dung</p>
             <p className="mt-1 text-xs text-neutral-600 dark:text-neutral-400">
@@ -799,14 +798,14 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
                 type="button"
                 autoFocus
                 onClick={keepMine}
-                className="rounded border px-2 py-0.5 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                className="rounded-lg border px-2 py-0.5 text-sm transition hover:bg-stone-100 active:scale-95 dark:hover:bg-neutral-800"
               >
                 Giữ bản của tôi
               </button>
               <button
                 type="button"
                 onClick={applyPendingAi}
-                className="rounded border border-amber-500 bg-amber-500 px-2 py-0.5 text-sm font-medium text-white"
+                className="rounded-lg border border-amber-500 bg-amber-500 px-2.5 py-0.5 text-sm font-medium text-white shadow-soft transition hover:bg-amber-600 hover:shadow active:scale-95"
               >
                 Áp dụng
               </button>
