@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { PublicSettings } from "@/lib/settings";
+import { usePages } from "@/store/usePages";
 
 async function fetchPublic(): Promise<PublicSettings> {
   const r = await fetch("/api/settings");
@@ -26,6 +27,7 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
   const [browseError, setBrowseError] = useState<string | null>(null);
   const [mkdirName, setMkdirName] = useState("");
   const [dirStatus, setDirStatus] = useState<string | null>(null);
+  const [savedDataDir, setSavedDataDir] = useState("");
 
   async function loadBrowse(p: string) {
     setBrowseError(null);
@@ -98,6 +100,7 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
         setModel(s.ai.model);
         setKeyConfigured(s.aiKeyConfigured);
         setDataDir(s.dataDir);
+        setSavedDataDir(s.dataDir);
         setLoaded(true);
       })
       .catch((e) => setError(e instanceof Error ? e.message : "không tải được cài đặt"));
@@ -123,6 +126,16 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
       const d = (await r.json()) as { error?: string };
       if (!r.ok) throw new Error(d.error ?? "lưu thất bại");
       setApiKey("");
+      // dataDir đổi → tải lại cây từ thư mục mới ngay, không cần restart dev.
+      // Trang đang mở không còn thì về màn hình chào (editor unmount, không mất
+      // dữ liệu cũ vì dữ liệu nằm ở thư mục cũ).
+      if (dataDir.trim() !== savedDataDir) {
+        await usePages.getState().refresh();
+        const st = usePages.getState();
+        if (st.error) throw new Error(`đã lưu, nhưng không tải được dữ liệu mới: ${st.error}`);
+        if (st.currentId && !st.pages[st.currentId]) st.select(null);
+        setSavedDataDir(dataDir.trim());
+      }
       onSaved();
       onClose();
     } catch (e) {
@@ -182,7 +195,7 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
             </label>
             <div className="flex flex-col gap-1">
               <span className="text-xs text-neutral-500">
-                Thư mục data (trống = thư mục app; cần restart dev server sau khi đổi)
+                Thư mục data (trống = thư mục app; đổi là dùng ngay, không cần restart)
               </span>
               <div className="flex gap-1.5">
                 <input

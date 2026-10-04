@@ -85,4 +85,4 @@ Local-first, Next.js + React, BlockNote, `fs/promises`, zustand, Vercel AI SDK B
 ## 9. Cấu hình `settings.json` (gitignored, ở repo root)
 - `{version: 1, ai: {baseUrl, apiKey, model}, dataDir}` — base URL OpenAI-compatible, key, model, thư mục data.
 - Thứ tự ưu tiên: env (`OPENAI_API_KEY/BASE_URL/MODEL`, `MIZE_ROOT`) > settings.json > mặc định.
-- Key không bao giờ ra client (GET chỉ trả boolean); sửa bằng dialog ⚙ trong chat; đổi dataDir cần restart dev.
+- Key không bao giờ ra client (GET chỉ trả boolean); sửa bằng dialog ⚙ trong chat; đổi dataDir có hiệu lực ngay (server resolve mỗi request + client tự tải lại cây, không restart).
