@@ -10,8 +10,8 @@ import {
 } from "../lib/ai/tools";
 import { getToolDeps } from "../lib/pages/server";
 
-// R-T8-tests: tool-level tests on a tmp MIZE_ROOT with the REAL service.
-// No LLM call anywhere in this file.
+// R-T8-tests: tool-level tests with the REAL service on explicit tmp roots.
+// No LLM call anywhere in this file. No env is read anywhere in the app.
 
 describe("ai tools (T8, real service on tmp root)", () => {
   let tmp = "";
@@ -198,8 +198,26 @@ describe("ai prompt budget (R-T8-budget)", () => {
 
 // Streaming route needs a live LLM key, so it is NOT tested here.
 // The only key-independent behavior — BYOK 503 without a key — is safe to assert.
-describe.runIf(!process.env.OPENAI_API_KEY)("ai chat route without key", () => {
-  it("POST without OPENAI_API_KEY returns 503", async () => {
+describe("ai chat route without key", () => {
+  // Route handlers resolve settings from process.cwd: run them inside an
+  // empty tmp dir (vitest isolates files in worker processes, so chdir is
+  // file-local). This also keeps a real user key in repo settings.json from
+  // breaking the no-key assertion.
+  let tmp = "";
+  let prevCwd = "";
+
+  beforeEach(async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "mize-t8-route-"));
+    prevCwd = process.cwd();
+    process.chdir(tmp);
+  });
+
+  afterEach(async () => {
+    process.chdir(prevCwd);
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+
+  it("POST without a key returns 503", async () => {
     const { POST } = await import("../app/api/ai/chat/route");
     const res = await POST(
       new Request("http://test/api/ai/chat", {
@@ -209,7 +227,7 @@ describe.runIf(!process.env.OPENAI_API_KEY)("ai chat route without key", () => {
       }),
     );
     expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ error: "missing API key — thêm trong Cài đặt (⚙) hoặc OPENAI_API_KEY" });
+    expect(await res.json()).toEqual({ error: "missing API key — thêm trong Cài đặt (⚙)" });
   });
 
   it("GET reports hasKey:false without a key", async () => {

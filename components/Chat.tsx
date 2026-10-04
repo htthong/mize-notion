@@ -220,8 +220,7 @@ export function Chat() {
       {hasKey === false && (
         <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-xs text-amber-800 shadow-soft">
           Chưa cấu hình API key cho AI. Bấm <code>⚙ Cài đặt</code> ở góc trái bên dưới
-          để nhập key (lưu vào <code>settings.json</code>, không commit), hoặc dùng biến môi trường{" "}
-          <code>OPENAI_API_KEY</code>.
+          để nhập key (lưu vào <code>settings.json</code>, không commit).
         </div>
       )}
 

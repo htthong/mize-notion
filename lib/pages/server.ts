@@ -11,7 +11,7 @@ import type { PageMeta, TrashEntry } from "./types";
 // adapters into PageService. Route handlers call getService()/getIndexView()
 // and never touch fs/* directly.
 //
-// R-T5-root (+ settings.json): ROOT = MIZE_ROOT ?? settings.dataDir ?? cwd.
+// R-T5-root (+ settings.json): ROOT = settings.dataDir ?? cwd.
 // settings.json itself always lives at process.cwd() (repo root), never
 // inside dataDir — so the data folder can move without losing config.
 export function resolveRoot(): string {

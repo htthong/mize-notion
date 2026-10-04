@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DELETE as deletePage, GET as getPage, PATCH as patchPage } from "../app/api/pages/[id]/route";
 import { GET as getIndex, POST as postPages } from "../app/api/pages/route";
 
-// R-T6-test (API half): route-level flow against a MIZE_ROOT tmp dir
-// (routes resolve the root from process.env.MIZE_ROOT).
+// R-T6-test (API half): route-level flow against a tmp cwd
+// (routes resolve the root from process.cwd()).
 // POST child -> PATCH parent body -> GET-by-id shows the link line ->
 // PATCH unlinkChildId -> DELETE child (trash) + client-side strip PATCH.
 
@@ -28,17 +28,17 @@ async function posted(title: string, parentId: string): Promise<{ id: string; ti
 
 describe("pages api flow (T6: get-by-id + unlinkChildId)", () => {
   let tmp = "";
-  let prevRoot: string | undefined;
+  let prevCwd = "";
 
   beforeEach(async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), "mize-t6-"));
-    prevRoot = process.env.MIZE_ROOT;
-    process.env.MIZE_ROOT = tmp;
+    // Route handlers resolve the root from process.cwd(): run them inside tmp.
+    prevCwd = process.cwd();
+    process.chdir(tmp);
   });
 
   afterEach(async () => {
-    if (prevRoot === undefined) delete process.env.MIZE_ROOT;
-    else process.env.MIZE_ROOT = prevRoot;
+    process.chdir(prevCwd);
     await fs.rm(tmp, { recursive: true, force: true });
   });
 

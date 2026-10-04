@@ -3,6 +3,7 @@ import os from "os";
 import path from "path";
 import { promises as fs } from "fs";
 import {
+  DEFAULT_MODEL,
   DEFAULT_SETTINGS,
   loadSettings,
   resolveAi,
@@ -13,10 +14,6 @@ import {
 
 const tmpRoots: string[] = [];
 afterEach(async () => {
-  delete process.env.MIZE_ROOT;
-  delete process.env.OPENAI_API_KEY;
-  delete process.env.OPENAI_BASE_URL;
-  delete process.env.OPENAI_MODEL;
   while (tmpRoots.length) await fs.rm(tmpRoots.pop()!, { recursive: true, force: true });
 });
 
@@ -57,20 +54,10 @@ describe("settings.json", () => {
     expect(s).toEqual(DEFAULT_SETTINGS);
   });
 
-  it("env wins over file (MIZE_ROOT + OPENAI_*)", async () => {
-    const root = await mkroot({
-      "settings.json": JSON.stringify({
-        version: 1,
-        ai: { baseUrl: "https://file", apiKey: "sk-file", model: "file-model" },
-        dataDir: "/file-data",
-      }),
-    });
-    process.env.MIZE_ROOT = "/env-data";
-    process.env.OPENAI_API_KEY = "sk-env";
-    process.env.OPENAI_BASE_URL = "https://env";
-    process.env.OPENAI_MODEL = "env-model";
-    expect(resolveRoot(root)).toBe("/env-data");
-    expect(resolveAi(root)).toEqual({ apiKey: "sk-env", baseUrl: "https://env", model: "env-model" });
+  it("no file → cwd root, empty key (no env is read)", async () => {
+    const root = await mkroot();
+    expect(resolveRoot(root)).toBe(process.cwd());
+    expect(resolveAi(root)).toEqual({ apiKey: "", baseUrl: "", model: DEFAULT_MODEL });
   });
 
   it("file values apply when env is absent", async () => {
