@@ -410,18 +410,18 @@ export function Tree({ onSelect }: TreeProps = {}) {
                         aria-label={`Khôi phục ${title}`}
                         title="Khôi phục"
                         onClick={() => void restoreEntry(t.id)}
-                        className="shrink-0 rounded-lg border border-neutral-200 bg-white/70 px-1.5 text-xs shadow-sm transition hover:shadow active:scale-95 dark:border-neutral-700 dark:bg-neutral-800"
+                        className="shrink-0 rounded-lg border border-neutral-200 bg-white/70 px-1.5 py-0.5 text-xs shadow-sm transition hover:shadow active:scale-95 dark:border-neutral-700 dark:bg-neutral-800"
                       >
-                        Khôi phục
+                        <span aria-hidden>↩</span>
                       </button>
                       <button
                         type="button"
                         aria-label={`Xóa hẳn ${title}`}
                         title="Xóa hẳn khỏi đĩa"
                         onClick={() => openEmpty(t)}
-                        className="shrink-0 rounded-lg border border-red-200 bg-white/70 px-1.5 text-xs text-red-600 shadow-sm transition hover:bg-red-50 hover:shadow active:scale-95 dark:border-red-900 dark:bg-neutral-800 dark:hover:bg-red-950/60"
+                        className="shrink-0 rounded-lg border border-red-200 bg-white/70 px-1.5 py-0.5 text-xs text-red-600 shadow-sm transition hover:bg-red-50 hover:shadow active:scale-95 dark:border-red-900 dark:bg-neutral-800 dark:hover:bg-red-950/60"
                       >
-                        Xóa hẳn
+                        <span aria-hidden>🗑</span>
                       </button>
                     </div>
                   );
