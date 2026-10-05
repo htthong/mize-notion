@@ -1,70 +1,60 @@
 # Mize-Notion
 
-Quản lý ghi chú Markdown kiểu Notion, local-first: mỗi **page** là một folder chứa `main.md`,
-cây page phẳng (flat), editor block, và AI chat chỉnh sửa trực tiếp. Không backend remote,
-không database ngoài file — toàn bộ dữ liệu nằm trong thư mục bạn chọn.
+Ghi chú kiểu Notion, nhưng file của bạn vẫn là file của bạn.
 
-## Chạy nhanh
+Mize-Notion là app quản lý ghi chú local-first: viết thoải mái như Notion —
+block, todo, bảng, ảnh, trang lồng trang — còn bên dưới tất cả chỉ là
+thư mục Markdown gọn gàng trên máy bạn. Mở bằng VS Code, commit lên git,
+copy đi đâu cũng được. Không tài khoản, không cloud, không bị khóa dữ liệu.
+
+## Có gì hay
+
+- **Viết như Notion** — gõ `/` là chèn block: tiêu đề, checklist, toggle,
+  bảng, code, ảnh. Gõ `/page` là đẻ ra một trang con thật.
+- **Trang là thư mục** — mỗi trang là một folder `main.md` + ảnh riêng.
+  Đổi tên, di chuyển không bao giờ gãy liên kết vì mỗi trang có ID ổn định.
+- **Xóa không sợ mất** — trang bị xóa vào Thùng rác, khôi phục một chạm;
+  gỡ liên kết thì trang con chỉ thành mồ côi chứ không mất.
+- **AI cùng viết** — panel chat bên phải đọc trang hiện tại, sửa nội dung,
+  tạo trang con, dọn thùng rác giùm bạn. Việc nguy hiểm (xóa, đổi folder)
+  luôn hỏi xác nhận trước. Dùng key của bạn, model nào cũng được
+  (OpenAI, OpenRouter, gateway tương thích…).
+- **Dữ liệu ở máy bạn** — chọn thư mục data tùy ý, đổi là dùng ngay.
+  Ảnh paste vào editor tự nằm gọn trong trang đó.
+
+## Chạy thử trong 2 phút
 
 ```bash
 npm install
-npm run dev      # mở http://localhost:3000
+npm run dev
 ```
 
-```bash
-npx vitest run          # 117 tests
-node scripts/verify-seed.mjs   # kiểm tra data mẫu
-npm run build && npm start     # chạy production
-```
+Mở http://localhost:3000 — đã có sẵn dữ liệu mẫu (Kế hoạch Q4, Marketing,
+Tuyển dụng…) để bạn vọc ngay: thử gõ `/page`, xóa rồi khôi phục, paste một cái ảnh.
 
-Yêu cầu: Node 20+ (khuyến nghị Node 22 do cảnh báo engine của dependency).
+Muốn dùng AI chat: bấm nút **⚙ Cài đặt** ở góc trái bên dưới, nhập API key
+(lưu vào `settings.json` trên máy bạn, không bao giờ commit).
 
-## Tính năng
-
-- **Cây page 3 cấp hiển thị**: left (cây + tìm kiếm không dấu + thùng rác), main (title + editor),
-  right (AI chat thu gọn được).
-- **Editor kiểu Notion** (BlockNote): heading, list, todo, toggle, table, code, ảnh…;
-  gõ `/page Tên` để tạo trang con (sinh folder + `main.md` con, chèn card liên kết).
-- **Xóa an toàn**: xóa page → vào Thùng rác (khôi phục / xóa hẳn, có confirm 2 bước);
-  xóa dòng liên kết chỉ gỡ liên kết (trang con thành mồ côi ở gốc, có Undo).
-- **Media theo trang**: paste/drag-drop ảnh vào editor → lưu `assets/` cạnh `main.md`,
-  đi theo trang khi xóa/khôi phục.
-- **AI chat** (BYOK, OpenAI-compatible): đọc/sửa nội dung, tạo/đổi tên/xóa/khôi phục trang
-  bằng tool gọi; thao tác phá hủy luôn hỏi xác nhận, AI không bao giờ làm mất liên kết con.
-- **Cài đặt** (nút ⚙ góc trái): base URL, model, API key (lưu `settings.json`, không commit),
-  thư mục data (đổi là dùng ngay, có trình duyệt thư mục + tạo mới).
-
-## Dữ liệu lưu thế nào
+## Dữ liệu trông như thế nào
 
 ```
-pages/<slug>_<shortId>/main.md   # 1 page: frontmatter id/title/parentId/created/updated + body
-pages/<slug>_<shortId>/assets/   # ảnh/file của trang đó
-.mize/index.json                 # read-model: cây + tìm kiếm + thùng rác (rebuild được)
-.trash/<id>_<timestamp>/          # trang đã xóa (khôi phục được)
-settings.json                    # cấu hình (gitignored — chứa API key)
+pages/ke-hoach-q4_a1b2/main.md      ← trang "Kế hoạch Q4"
+pages/tuyen-dung_t5r6/main.md       ← trang con "Tuyển dụng"
+pages/tuyen-dung_t5r6/assets/       ← ảnh của trang đó
+.trash/                             ← trang đã xóa, khôi phục được
+.mize/index.json                    ← file tăng tốc tìm kiếm (tự rebuild)
 ```
 
-- Folder tạo 1 lần, giữ `shortId` ổn định; đổi title không rename folder (trừ khi chọn explicit).
-- Liên kết con lưu dạng `[[page:id|Tiêu đề]]` trong body của trang cha.
-- Kỹ thuật chi tiết: `docs/superpowers/specs/2026-10-04-mize-notion-ideas.md` (kiến trúc,
-  SOLID ports-and-adapters) và `docs/superpowers/specs/2026-10-04-ui-spec.md` (UI).
+Sạch, đọc được bằng mắt thường, sống khỏe không cần app.
 
-## Cấu trúc code
+## Muốn tìm hiểu sâu
 
-```
-app/api/pages|media|ai|settings  # Route Handlers (composition root duy nhất chạm fs)
-lib/pages|media|ai                # ports → FS adapters → PageService/MediaStore/tools
-components/Tree|Editor|Chat|Shell|SettingsDialog.tsx
-store/usePages.ts                 # state zustand (cây + trang đang mở)
-tests/                            # vitest, contract test chạy cả memory-fake lẫn FS thật
-scripts/verify-seed.mjs           # kiểm tra nhất quán data (zero-deps)
-```
+- Kiến trúc và quyết định thiết kế:
+  `docs/superpowers/specs/2026-10-04-mize-notion-ideas.md`
+- Đặc tả giao diện: `docs/superpowers/specs/2026-10-04-ui-spec.md`
+- Chạy kiểm thử: `npx vitest run` · kiểm tra data: `node scripts/verify-seed.mjs`
 
-Quy ước: UI/AI/tools chỉ phụ thuộc interfaces (`ports.ts`), không import `fs` trực tiếp.
+## Dự định
 
-## Ghi chú
-
-- AI cần key: nhập trong dialog Cài đặt, hoặc trỏ base URL về gateway tương thích
-  (OpenRouter…). Không key thì các tính năng còn lại vẫn chạy.
-- Windows: project enforce xuống dòng LF (`.gitattributes`); xóa trang có ảnh khi dev
-  server đang chạy đã có fallback chống lỗi khóa file.
+App desktop đóng gói (Electron), giao diện mobile, đồng bộ nhiều máy —
+mời bạn mở issue hoặc góp ý hướng đi tiếp theo.
