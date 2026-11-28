@@ -1,24 +1,25 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{watch, Mutex, RwLock};
 
 use mize_domain::text::fold_vi;
 use mize_domain::{
-    AppEvent, AppSettings, AssetRef, ChatMessageRecord, CleanupResult, DomainError, EventSink,
-    FullTextHit, IndexCache, IndexView, MediaInput, MediaMaintenance, MediaStore, PageDetail,
-    PageMeta, PageService, PageStore, PublicSettings, RandomIdGenerator, RebuildStats, SecretStore,
-    SettingsPatch, SystemClock, TrashEntry, UnusedAssetItem,
+    AppEvent, AppSettings, AssetRef, BrowseResponse, ChatMessageRecord, CleanupResult, DomainError,
+    EventSink, FullTextHit, IndexCache, IndexView, MediaInput, MediaMaintenance, MediaStore,
+    PageDetail, PageMeta, PageService, PageStore, PublicSettings, RandomIdGenerator, RebuildStats,
+    SecretStore, SettingsPatch, SystemClock, TrashEntry, UnusedAssetItem,
 };
-use mize_storage::{FsMediaStore, FsPageStore, SqliteIndexCache};
+use mize_storage::{browse_dir, make_dir, FsMediaStore, FsPageStore, SqliteIndexCache};
 
 use crate::settings::SettingsManager;
 
-struct WorkspaceRuntime {
-    root: PathBuf,
-    cache: Arc<SqliteIndexCache>,
-    pages: PageService,
-    media: FsMediaStore,
+pub(crate) struct WorkspaceRuntime {
+    pub(crate) root: PathBuf,
+    pub(crate) cache: Arc<SqliteIndexCache>,
+    pub(crate) pages: PageService,
+    pub(crate) media: FsMediaStore,
 }
 
 impl WorkspaceRuntime {
@@ -55,12 +56,13 @@ impl WorkspaceRuntime {
 }
 
 pub struct MizeApp {
-    settings_mgr: SettingsManager,
-    settings: RwLock<AppSettings>,
-    secrets: Arc<dyn SecretStore>,
-    event_sink: Arc<dyn EventSink>,
-    write_lock: Arc<Mutex<()>>,
-    runtime: Arc<RwLock<WorkspaceRuntime>>,
+    pub(crate) settings_mgr: SettingsManager,
+    pub(crate) settings: RwLock<AppSettings>,
+    pub(crate) secrets: Arc<dyn SecretStore>,
+    pub(crate) event_sink: Arc<dyn EventSink>,
+    pub(crate) write_lock: Arc<Mutex<()>>,
+    pub(crate) runtime: Arc<RwLock<WorkspaceRuntime>>,
+    pub(crate) active_chats: StdMutex<HashMap<String, watch::Sender<bool>>>,
 }
 
 impl MizeApp {
@@ -81,6 +83,7 @@ impl MizeApp {
             event_sink,
             write_lock: Arc::new(Mutex::new(())),
             runtime: Arc::new(RwLock::new(rt)),
+            active_chats: StdMutex::new(HashMap::new()),
         })
     }
 
@@ -292,5 +295,13 @@ impl MizeApp {
 
     pub fn settings_dir(&self) -> &Path {
         self.settings_mgr.config_dir()
+    }
+
+    pub async fn browse_dir(&self, path: &str) -> Result<BrowseResponse, DomainError> {
+        browse_dir(path).await
+    }
+
+    pub async fn make_dir(&self, path: &str, name: &str) -> Result<String, DomainError> {
+        make_dir(path, name).await
     }
 }

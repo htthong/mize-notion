@@ -9,8 +9,7 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use mize_app::MizeApp;
-use mize_domain::DomainError;
+use mize_domain::{AiWorkspacePort, DomainError};
 
 use crate::prompt::{
     build_context_block, build_opencode_headers, build_static_system_prompt, build_tree_snapshot,
@@ -277,7 +276,7 @@ fn process_sse_data_line(
 }
 
 pub async fn run_chat_stream<F>(
-    app: &MizeApp,
+    app: &dyn AiWorkspacePort,
     config: &AiRuntimeConfig,
     request: AiChatRequest,
     mut cancel_rx: watch::Receiver<bool>,

@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 async-trait = "0.1"
+mize-ai = { path = "../mize-ai" }
 mize-domain = { path = "../mize-domain" }
 mize-storage = { path = "../mize-storage" }
 serde = { version = "1", features = ["derive"] }

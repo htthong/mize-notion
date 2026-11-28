@@ -7,7 +7,8 @@ use tempfile::TempDir;
 
 use mize_domain::{
     AssetRef, ChatMessageRecord, IndexCache, MatchIn, MediaInput, MediaMaintenance, MediaStore,
-    PageService, PageStore, RandomIdGenerator, SystemClock, TrashStore,
+    PageService, PageStore, RandomIdGenerator, SyncFileRecord, SyncStateStore, SystemClock,
+    TrashStore,
 };
 use mize_storage::{FsMediaStore, FsPageStore, SqliteIndexCache, MEDIA_MAX_BYTES};
 
@@ -307,4 +308,33 @@ async fn chat_history_roundtrip_in_sqlite() {
 
     cache.clear_chat_history("a1b2").await.unwrap();
     assert!(cache.load_chat_history("a1b2").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn sync_state_store_roundtrip_and_clear() {
+    let tmp = TempDir::new().unwrap();
+    let cache = SqliteIndexCache::open(tmp.path()).unwrap();
+
+    assert_eq!(cache.get_meta("repo").await.unwrap(), None);
+    cache.set_meta("repo", "user/notes").await.unwrap();
+    cache.set_meta("branch", "main").await.unwrap();
+    assert_eq!(cache.get_meta("repo").await.unwrap().as_deref(), Some("user/notes"));
+
+    let rec = SyncFileRecord {
+        rel_path: "pages/demo_a1b2/main.md".into(),
+        base_blob_sha: Some("1111111111111111111111111111111111111111".into()),
+        local_blob_sha: Some("2222222222222222222222222222222222222222".into()),
+        last_synced_at: Some("2026-11-29T00:00:00Z".into()),
+    };
+    cache.upsert_file(&rec).await.unwrap();
+    let files = cache.list_files().await.unwrap();
+    assert_eq!(files, vec![rec.clone()]);
+
+    cache.delete_file(&rec.rel_path).await.unwrap();
+    assert!(cache.list_files().await.unwrap().is_empty());
+
+    cache.upsert_file(&rec).await.unwrap();
+    cache.clear_all().await.unwrap();
+    assert_eq!(cache.get_meta("repo").await.unwrap(), None);
+    assert!(cache.list_files().await.unwrap().is_empty());
 }

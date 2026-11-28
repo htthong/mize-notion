@@ -41,6 +41,9 @@ pub enum DomainError {
     SyncConflict(Vec<SyncConflict>),
 
     #[error("{0}")]
+    NonFastForward(String),
+
+    #[error("{0}")]
     AuthRequired(String),
 
     #[error("{0}")]
@@ -62,6 +65,7 @@ impl DomainError {
             Self::NeedsConfirm { .. } => "NEEDS_CONFIRM",
             Self::MediaTooLarge { .. } | Self::UnsupportedMedia(_) => "MEDIA_ERROR",
             Self::SyncConflict(_) => "SYNC_CONFLICT",
+            Self::NonFastForward(_) => "NON_FAST_FORWARD",
             Self::AuthRequired(_) => "AUTH_REQUIRED",
             Self::Network(_) => "NETWORK_ERROR",
             Self::Io(_) => "IO_ERROR",

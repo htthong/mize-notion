@@ -2350,10 +2350,10 @@ dependencies = [
 name = "mize-ai"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "base64 0.22.1",
  "calamine",
  "futures-util",
- "mize-app",
  "mize-domain",
  "pdf-extract",
  "quick-xml 0.37.5",
@@ -2372,6 +2372,7 @@ name = "mize-app"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "mize-ai",
  "mize-domain",
  "mize-storage",
  "serde",
@@ -2387,10 +2388,8 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "keyring",
- "mize-ai",
  "mize-app",
  "mize-domain",
- "mize-storage",
  "serde",
  "serde_json",
  "tauri",

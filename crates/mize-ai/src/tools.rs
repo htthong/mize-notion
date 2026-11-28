@@ -2,9 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
-use mize_app::MizeApp;
 use mize_domain::text::{extract_links, fold_vi, page_folder};
-use mize_domain::PageMeta;
+use mize_domain::{AiWorkspacePort, PageMeta};
 
 fn err_json(msg: impl Into<String>) -> Value {
     json!({ "error": msg.into() })
@@ -182,7 +181,7 @@ pub fn tool_definitions() -> Vec<Value> {
     ]
 }
 
-pub async fn execute_tool(app: &MizeApp, name: &str, args: Value) -> Value {
+pub async fn execute_tool(app: &dyn AiWorkspacePort, name: &str, args: Value) -> Value {
     match name {
         "getPage" => exec_get_page(app, &args).await,
         "searchPages" => exec_search_pages(app, &args).await,
@@ -197,7 +196,7 @@ pub async fn execute_tool(app: &MizeApp, name: &str, args: Value) -> Value {
     }
 }
 
-async fn exec_get_page(app: &MizeApp, args: &Value) -> Value {
+async fn exec_get_page(app: &dyn AiWorkspacePort, args: &Value) -> Value {
     let Some(id) = req_str(args, "id") else {
         return err_json("getPage: id is required");
     };
@@ -208,7 +207,7 @@ async fn exec_get_page(app: &MizeApp, args: &Value) -> Value {
     }
 }
 
-async fn exec_search_pages(app: &MizeApp, args: &Value) -> Value {
+async fn exec_search_pages(app: &dyn AiWorkspacePort, args: &Value) -> Value {
     let q = args.get("q").and_then(Value::as_str).unwrap_or("");
     let fq = fold_vi(q).trim().to_string();
     if fq.is_empty() {
@@ -220,7 +219,7 @@ async fn exec_search_pages(app: &MizeApp, args: &Value) -> Value {
     }
 }
 
-async fn exec_search_content(app: &MizeApp, args: &Value) -> Value {
+async fn exec_search_content(app: &dyn AiWorkspacePort, args: &Value) -> Value {
     let q = args.get("q").and_then(Value::as_str).unwrap_or("");
     if q.trim().is_empty() {
         return json!([]);
@@ -231,7 +230,7 @@ async fn exec_search_content(app: &MizeApp, args: &Value) -> Value {
     }
 }
 
-async fn exec_update_content(app: &MizeApp, args: &Value) -> Value {
+async fn exec_update_content(app: &dyn AiWorkspacePort, args: &Value) -> Value {
     let Some(page_id) = req_str(args, "pageId") else {
         return err_json("updateContent: pageId is required");
     };
@@ -292,7 +291,7 @@ async fn exec_update_content(app: &MizeApp, args: &Value) -> Value {
     }
 }
 
-async fn exec_create_sub_page(app: &MizeApp, args: &Value) -> Value {
+async fn exec_create_sub_page(app: &dyn AiWorkspacePort, args: &Value) -> Value {
     let Some(parent_id) = req_str(args, "parentId") else {
         return err_json("createSubPage: parentId is required");
     };
@@ -314,7 +313,7 @@ async fn exec_create_sub_page(app: &MizeApp, args: &Value) -> Value {
     }
 }
 
-async fn exec_rename_page(app: &MizeApp, args: &Value) -> Value {
+async fn exec_rename_page(app: &dyn AiWorkspacePort, args: &Value) -> Value {
     let Some(id) = req_str(args, "id") else {
         return err_json("renamePage: id is required");
     };
@@ -357,7 +356,7 @@ async fn exec_rename_page(app: &MizeApp, args: &Value) -> Value {
     }
 }
 
-async fn exec_move_page(app: &MizeApp, args: &Value) -> Value {
+async fn exec_move_page(app: &dyn AiWorkspacePort, args: &Value) -> Value {
     let Some(id) = req_str(args, "id") else {
         return err_json("movePage: id is required");
     };
@@ -414,7 +413,7 @@ async fn exec_move_page(app: &MizeApp, args: &Value) -> Value {
     }
 }
 
-async fn exec_move_to_trash(app: &MizeApp, args: &Value) -> Value {
+async fn exec_move_to_trash(app: &dyn AiWorkspacePort, args: &Value) -> Value {
     let Some(id) = req_str(args, "id") else {
         return err_json("moveToTrash: id is required");
     };
@@ -448,7 +447,7 @@ async fn exec_move_to_trash(app: &MizeApp, args: &Value) -> Value {
     }
 }
 
-async fn exec_restore_page(app: &MizeApp, args: &Value) -> Value {
+async fn exec_restore_page(app: &dyn AiWorkspacePort, args: &Value) -> Value {
     let Some(id) = req_str(args, "id") else {
         return err_json("restorePage: id is required");
     };
