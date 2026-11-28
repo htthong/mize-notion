@@ -16,23 +16,12 @@ import {
   X,
 } from "lucide-react";
 import { usePages } from "@/store/usePages";
+import { getMizeClient } from "@/src/client";
 import { canReparent, treeChildren, validParentCandidates } from "@/lib/pages/selectors";
 import type { IndexShape, PageMeta, TrashEntry } from "@/lib/pages/types";
 
 interface TreeProps {
   onSelect?: (id: string) => void;
-}
-
-async function api<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
-  });
-  if (!res.ok) {
-    const data = (await res.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(data?.error ?? `${init?.method ?? "GET"} ${url} failed: ${res.status}`);
-  }
-  return (await res.json()) as T;
 }
 
 export function Tree({ onSelect }: TreeProps = {}) {
@@ -112,10 +101,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
     setOpError(null);
     setMenuOpen(null);
     try {
-      const meta = await api<PageMeta>("/api/pages", {
-        method: "POST",
-        body: JSON.stringify({ title: "Trang mới", parentId }),
-      });
+      const meta = await getMizeClient().createPage("Trang mới", parentId);
       await refresh(debouncedQ);
       pick(meta.id);
       setRenameFolder(false);
@@ -134,9 +120,9 @@ export function Tree({ onSelect }: TreeProps = {}) {
     if (!title || (!withFolder && title === pages[id]?.title)) return;
     setOpError(null);
     try {
-      await api<PageMeta>(`/api/pages/${id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ title, ...(withFolder ? { renameFolder: true } : {}) }),
+      await getMizeClient().updatePage(id, {
+        title,
+        ...(withFolder ? { renameFolder: true } : {}),
       });
       await refresh(debouncedQ);
     } catch (e) {
@@ -150,7 +136,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
     setSoftDeleteTarget(null);
     setOpError(null);
     try {
-      await api(`/api/pages/${page.id}`, { method: "DELETE" });
+      await getMizeClient().deletePage(page.id);
       if (currentId === page.id) select(null);
       await refresh(debouncedQ);
     } catch (e) {
@@ -173,10 +159,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
     if (pages[id]?.parentId === targetParentId) return;
     setOpError(null);
     try {
-      await api<PageMeta>(`/api/pages/${id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ parentId: targetParentId }),
-      });
+      await getMizeClient().updatePage(id, { parentId: targetParentId });
       await refresh(debouncedQ);
       setNotice(
         targetParentId === "root"
@@ -198,7 +181,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
   const restoreEntry = async (id: string) => {
     setOpError(null);
     try {
-      const meta = await api<PageMeta>(`/api/pages/${id}/restore`, { method: "POST" });
+      const meta = await getMizeClient().restorePage(id);
       await refresh(debouncedQ);
       pick(meta.id);
     } catch (e) {
@@ -220,7 +203,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
     setUnderstood(false);
     setOpError(null);
     try {
-      await api(`/api/pages/${id}?permanent=true`, { method: "DELETE" });
+      await getMizeClient().deletePage(id, true);
       await refresh(debouncedQ);
     } catch (e) {
       setOpError((e as Error).message);
@@ -526,7 +509,8 @@ export function Tree({ onSelect }: TreeProps = {}) {
             type="button"
             className="underline"
             onClick={() => {
-              void api("/api/pages/rebuild", { method: "POST" })
+              void getMizeClient()
+                .rebuildIndex()
                 .then(() => {
                   setOpError(null);
                   return refresh(debouncedQ);

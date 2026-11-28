@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { FileText, Moon, Plus, Search, Settings, Sparkles } from "lucide-react";
 import type { FullTextHit } from "@/lib/pages/search";
+import { getMizeClient } from "@/src/client";
 import { usePages } from "@/store/usePages";
 
 interface CommandPaletteProps {
@@ -65,9 +66,9 @@ export function CommandPalette({
     let cancelled = false;
     setSearching(true);
     const t = setTimeout(() => {
-      void fetch(`/api/pages/search?q=${encodeURIComponent(trimmed)}`)
-        .then((r) => (r.ok ? r.json() : { hits: [] }))
-        .then((d: { hits?: FullTextHit[] }) => {
+      void getMizeClient()
+        .searchContent(trimmed)
+        .then((d) => {
           if (!cancelled) {
             setHits(d.hits ?? []);
             setSearching(false);
