@@ -7,8 +7,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use mize_domain::{
-    DomainError, GithubRepoSummary, GithubVerifyResult, PendingFileChange, RemoteBranchHead,
-    RemoteTreeEntry, RemoteTreeSnapshot, SyncRemote,
+    DomainError, GithubRepoSummary, GithubUserProfile, GithubVerifyResult, PendingFileChange,
+    RemoteBranchHead, RemoteTreeEntry, RemoteTreeSnapshot, SyncRemote,
 };
 
 use crate::blob::{is_synced_rel_path, normalize_for_hash, DEFAULT_GITIGNORE};
@@ -215,6 +215,68 @@ impl GithubApiClient {
 
 #[async_trait]
 impl SyncRemote for GithubApiClient {
+    async fn get_current_user(&self) -> Result<GithubUserProfile, DomainError> {
+        let resp = self.send_get("/user").await?;
+        if !resp.status().is_success() {
+            let (st, msg) = Self::read_error_message(resp).await;
+            return Err(Self::map_http_error(st, msg));
+        }
+        let user: GhUserResp = resp
+            .json()
+            .await
+            .map_err(|e| DomainError::Network(format!("JSON user GitHub lỗi: {e}")))?;
+        Ok(GithubUserProfile {
+            login: user.login,
+            name: user.name,
+            avatar_url: user.avatar_url,
+        })
+    }
+
+    async fn create_repo(
+        &self,
+        name: &str,
+        private: bool,
+    ) -> Result<GithubRepoSummary, DomainError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty()
+            || !trimmed
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return Err(DomainError::Validation(
+                "Tên repo chỉ được gồm chữ, số, '-', '_' hoặc '.'".to_string(),
+            ));
+        }
+        let auth = self.auth_header()?;
+        let resp = self
+            .client
+            .post(self.url("/user/repos"))
+            .header(AUTHORIZATION, auth)
+            .json(&json!({
+                "name": trimmed,
+                "private": private,
+                "auto_init": false,
+                "description": "Mize-Notion notes vault",
+            }))
+            .send()
+            .await
+            .map_err(|e| DomainError::Network(format!("Lỗi tạo repo GitHub: {e}")))?;
+        if !resp.status().is_success() {
+            let (st, msg) = Self::read_error_message(resp).await;
+            return Err(Self::map_http_error(st, msg));
+        }
+        let created: GhRepoResp = resp
+            .json()
+            .await
+            .map_err(|e| DomainError::Network(format!("JSON create repo lỗi: {e}")))?;
+        Ok(GithubRepoSummary {
+            full_name: created.full_name,
+            private: created.private,
+            default_branch: created.default_branch,
+            permissions_push: true,
+        })
+    }
+
     async fn list_user_repos(&self) -> Result<Vec<GithubRepoSummary>, DomainError> {
         let resp = self
             .send_get("/user/repos?affiliation=owner,collaborator,organization_member&sort=updated&per_page=100")
@@ -471,6 +533,13 @@ impl SyncRemote for GithubApiClient {
 #[derive(Deserialize)]
 struct GhErrBody {
     message: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GhUserResp {
+    login: String,
+    name: Option<String>,
+    avatar_url: Option<String>,
 }
 
 #[derive(Deserialize)]

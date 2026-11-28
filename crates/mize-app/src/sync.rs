@@ -4,10 +4,13 @@ use std::time::Duration;
 use tokio::sync::RwLockReadGuard;
 
 use mize_domain::{
-    AppEvent, AppSettings, ConflictDiffView, DomainError, GithubRepoSummary, GithubVerifyResult,
-    IndexCache, SyncConflictResolution, SyncRemote, SyncState, SyncStatus,
+    AppEvent, AppSettings, ConflictDiffView, DeviceFlowPollResult, DeviceFlowStart, DomainError,
+    GithubRepoSummary, GithubUserProfile, GithubVerifyResult, IndexCache, SettingsPatch,
+    SyncConflictResolution, SyncRemote, SyncSettingsPatch, SyncState, SyncStatus,
 };
-use mize_sync_github::{GithubApiClient, SyncEngine};
+use mize_sync_github::{
+    poll_device_token, start_device_flow, GithubApiClient, RawDevicePoll, SyncEngine,
+};
 
 use crate::app::{MizeApp, WorkspaceRuntime};
 use crate::secrets::SECRET_GITHUB_TOKEN;
@@ -175,6 +178,124 @@ impl MizeApp {
         let token = self.resolve_github_token(token_override).await?;
         let client = GithubApiClient::new(token);
         client.verify_repo(repo, branch).await
+    }
+
+    pub async fn github_get_user(&self) -> Result<Option<GithubUserProfile>, DomainError> {
+        let Some(token) = self
+            .secrets
+            .get(SECRET_GITHUB_TOKEN)
+            .await?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(None);
+        };
+        let client = GithubApiClient::new(token);
+        let user = client.get_current_user().await?;
+        Ok(Some(user))
+    }
+
+    pub async fn github_login_with_token(
+        &self,
+        token: &str,
+    ) -> Result<GithubUserProfile, DomainError> {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return Err(DomainError::Validation(
+                "Vui lòng nhập GitHub token".to_string(),
+            ));
+        }
+        let client = GithubApiClient::new(trimmed);
+        let user = client.get_current_user().await?;
+        self.secrets.set(SECRET_GITHUB_TOKEN, trimmed).await?;
+        let settings = self.settings.read().await.clone();
+        self.refresh_sync_state_from_settings(&settings).await;
+        Ok(user)
+    }
+
+    pub async fn github_logout(&self) -> Result<(), DomainError> {
+        self.save_settings(SettingsPatch {
+            sync: Some(SyncSettingsPatch {
+                enabled: Some(false),
+                github_token: Some(String::new()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await?;
+        Ok(())
+    }
+
+    pub async fn github_create_repo(
+        &self,
+        name: &str,
+        private: bool,
+    ) -> Result<GithubRepoSummary, DomainError> {
+        let token = self.resolve_github_token(None).await?;
+        let client = GithubApiClient::new(token);
+        client.create_repo(name, private).await
+    }
+
+    async fn resolve_oauth_client_id(
+        &self,
+        override_id: Option<&str>,
+    ) -> Result<String, DomainError> {
+        if let Some(cid) = override_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let cur = self.settings.read().await.sync.oauth_client_id.clone();
+            if cur != cid {
+                let _ = self
+                    .save_settings(SettingsPatch {
+                        sync: Some(SyncSettingsPatch {
+                            oauth_client_id: Some(cid.to_string()),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    })
+                    .await;
+            }
+            return Ok(cid.to_string());
+        }
+        let stored = self.settings.read().await.sync.oauth_client_id.clone();
+        if !stored.trim().is_empty() {
+            return Ok(stored.trim().to_string());
+        }
+        if let Some(built_in) = option_env!("MIZE_GITHUB_CLIENT_ID")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(built_in.to_string());
+        }
+        Err(DomainError::Validation(
+            "Chưa có GitHub OAuth Client ID — nhập Client ID để dùng đăng nhập trình duyệt hoặc dùng Đăng nhập nhanh bằng Token bên dưới.".to_string(),
+        ))
+    }
+
+    pub async fn github_device_flow_start(
+        &self,
+        client_id_override: Option<&str>,
+    ) -> Result<DeviceFlowStart, DomainError> {
+        let cid = self.resolve_oauth_client_id(client_id_override).await?;
+        start_device_flow(&cid).await
+    }
+
+    pub async fn github_device_flow_poll(
+        &self,
+        client_id_override: Option<&str>,
+        device_code: &str,
+        interval: u64,
+    ) -> Result<DeviceFlowPollResult, DomainError> {
+        let cid = self.resolve_oauth_client_id(client_id_override).await?;
+        match poll_device_token(&cid, device_code, interval).await? {
+            RawDevicePoll::Pending => Ok(DeviceFlowPollResult::Pending),
+            RawDevicePoll::SlowDown(next) => Ok(DeviceFlowPollResult::SlowDown { interval: next }),
+            RawDevicePoll::Expired => Ok(DeviceFlowPollResult::Expired),
+            RawDevicePoll::Denied => Ok(DeviceFlowPollResult::Denied),
+            RawDevicePoll::Error(message) => Ok(DeviceFlowPollResult::Error { message }),
+            RawDevicePoll::AccessToken(tok) => {
+                let user = self.github_login_with_token(&tok).await?;
+                Ok(DeviceFlowPollResult::Authorized { user })
+            }
+        }
     }
 
     pub async fn sync_now(&self) -> Result<SyncState, DomainError> {

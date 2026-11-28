@@ -170,6 +170,8 @@ pub struct SyncSettings {
     pub branch: String,
     #[serde(default = "default_auto_sync_sec")]
     pub auto_sync_sec: u64,
+    #[serde(default)]
+    pub oauth_client_id: String,
 }
 
 fn default_branch() -> String {
@@ -187,6 +189,7 @@ impl Default for SyncSettings {
             repo: String::new(),
             branch: default_branch(),
             auto_sync_sec: default_auto_sync_sec(),
+            oauth_client_id: String::new(),
         }
     }
 }
@@ -233,6 +236,7 @@ pub struct PublicSyncSettings {
     pub repo: String,
     pub branch: String,
     pub auto_sync_sec: u64,
+    pub oauth_client_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,6 +265,7 @@ pub struct SyncSettingsPatch {
     pub repo: Option<String>,
     pub branch: Option<String>,
     pub auto_sync_sec: Option<u64>,
+    pub oauth_client_id: Option<String>,
     pub github_token: Option<String>,
 }
 
@@ -429,4 +434,35 @@ pub struct ConflictDiffView {
     pub remote_text: String,
     pub diff: Vec<DiffLine>,
     pub stats: DiffStats,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubUserProfile {
+    pub login: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceFlowStart {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum DeviceFlowPollResult {
+    Pending,
+    SlowDown { interval: u64 },
+    Authorized { user: GithubUserProfile },
+    Expired,
+    Denied,
+    Error { message: String },
 }

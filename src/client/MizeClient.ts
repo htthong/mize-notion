@@ -143,6 +143,28 @@ export interface GithubVerifyResult {
   isEmpty: boolean;
 }
 
+export interface GithubUserProfile {
+  login: string;
+  name?: string;
+  avatarUrl?: string;
+}
+
+export interface DeviceFlowStart {
+  deviceCode: string;
+  userCode: string;
+  verificationUri: string;
+  expiresIn: number;
+  interval: number;
+}
+
+export type DeviceFlowPollResult =
+  | { status: "pending" }
+  | { status: "slowDown"; interval: number }
+  | { status: "authorized"; user: GithubUserProfile }
+  | { status: "expired" }
+  | { status: "denied" }
+  | { status: "error"; message: string };
+
 export interface DiffLine {
   kind: "same" | "add" | "del";
   text: string;
@@ -189,6 +211,7 @@ export interface SettingsClient {
   browseDir(path: string): Promise<BrowseResponse>;
   makeDir(path: string, name: string): Promise<{ path: string }>;
   pickFolder?: () => Promise<string | null>;
+  openExternalUrl?: (url: string) => Promise<void>;
 }
 
 export interface AiClient {
@@ -211,6 +234,16 @@ export interface SyncClient {
   getConflictDiff?: (path: string) => Promise<ConflictDiffView>;
   listGithubRepos?: (token?: string) => Promise<GithubRepoSummary[]>;
   verifyGithubRepo?: (repo: string, branch: string, token?: string) => Promise<GithubVerifyResult>;
+  getGithubUser?: () => Promise<GithubUserProfile | null>;
+  loginGithubWithToken?: (token: string) => Promise<GithubUserProfile>;
+  logoutGithub?: () => Promise<void>;
+  createGithubRepo?: (name: string, privateRepo: boolean) => Promise<GithubRepoSummary>;
+  startGithubDeviceFlow?: (clientId?: string) => Promise<DeviceFlowStart>;
+  pollGithubDeviceFlow?: (
+    deviceCode: string,
+    interval: number,
+    clientId?: string
+  ) => Promise<DeviceFlowPollResult>;
   subscribeEvents?: (handlers: MizeEventHandlers) => () => void;
 }
 

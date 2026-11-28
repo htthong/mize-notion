@@ -11,8 +11,11 @@ import type {
   BrowseResponse,
   ChatMessageRecord,
   ConflictDiffView,
+  DeviceFlowPollResult,
+  DeviceFlowStart,
   ExtractedDocumentResult,
   GithubRepoSummary,
+  GithubUserProfile,
   GithubVerifyResult,
   IndexView,
   MizeClient,
@@ -110,6 +113,8 @@ export function createTauriClient(): MizeClient {
       return typeof picked === "string" ? picked : null;
     },
 
+    openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
+
     hasAiKey: () => invoke<boolean>("ai_has_key"),
 
     listModels: (input) =>
@@ -178,6 +183,31 @@ export function createTauriClient(): MizeClient {
         repo,
         branch,
         token: token?.trim() || null,
+      }),
+
+    getGithubUser: () => invoke<GithubUserProfile | null>("sync_github_get_user"),
+
+    loginGithubWithToken: (token: string) =>
+      invoke<GithubUserProfile>("sync_github_login_token", { token }),
+
+    logoutGithub: () => invoke<void>("sync_github_logout"),
+
+    createGithubRepo: (name: string, privateRepo: boolean) =>
+      invoke<GithubRepoSummary>("sync_github_create_repo", {
+        name,
+        private: privateRepo,
+      }),
+
+    startGithubDeviceFlow: (clientId?: string) =>
+      invoke<DeviceFlowStart>("sync_github_device_start", {
+        clientId: clientId?.trim() || null,
+      }),
+
+    pollGithubDeviceFlow: (deviceCode: string, interval: number, clientId?: string) =>
+      invoke<DeviceFlowPollResult>("sync_github_device_poll", {
+        clientId: clientId?.trim() || null,
+        deviceCode,
+        interval,
       }),
 
     subscribeEvents: (handlers: MizeEventHandlers) => {

@@ -75,6 +75,7 @@ export interface SettingsPatch {
     repo?: unknown;
     branch?: unknown;
     autoSyncSec?: unknown;
+    oauthClientId?: unknown;
     githubToken?: unknown;
   };
 }
@@ -149,6 +150,7 @@ export interface PublicSyncSettings {
   repo: string;
   branch: string;
   autoSyncSec: number;
+  oauthClientId?: string;
 }
 
 export interface PublicSettings {
