@@ -209,4 +209,22 @@ describe("T9 routes (tmp cwd)", () => {
     expect(res.headers.get("x-content-type-options")).toBe("nosniff");
     expect(res.headers.get("content-disposition")).toBe("inline");
   });
+
+  it("POST /api/pages/rebuild picks up external main.md edits", async () => {
+    const svc = getService();
+    const p = await svc.createPage("Ban đầu", "root");
+    const mainPath = path.join(tmp, "pages", p.folder, "main.md");
+    const raw = await fs.readFile(mainPath, "utf8");
+    await fs.writeFile(mainPath, raw.replace("Ban đầu", "Sửa từ VS Code"), "utf8");
+
+    const { POST: rebuildPost } = await import("../app/api/pages/rebuild/route");
+    const res = await rebuildPost();
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { count: number };
+    expect(body.count).toBe(1);
+    const idx = JSON.parse(await fs.readFile(path.join(tmp, ".mize", "index.json"), "utf8")) as {
+      pages: Record<string, { title: string }>;
+    };
+    expect(idx.pages[p.id]?.title).toBe("Sửa từ VS Code");
+  });
 });

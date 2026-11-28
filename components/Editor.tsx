@@ -1,6 +1,20 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Check,
+  ChevronRight,
+  FileText,
+  Link2,
+  List,
+  PanelLeft,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   BlockNoteSchema,
   defaultBlockSpecs,
@@ -17,8 +31,19 @@ import {
 } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/mantine";
 import { usePages } from "@/store/usePages";
+import { useTheme } from "@/lib/theme";
 import { decideBodyApply, decideTitleApply } from "@/lib/pages/editor-sync";
-import { diffRemovedCards, formatPageLinkLine, sanitizeCardTitle, splitBody, stripFirstLinkLine } from "@/lib/pages/pagecard";
+import { backlinksOf, searchPages, validParentCandidates } from "@/lib/pages/selectors";
+import { extractToc, type TocItem } from "@/lib/pages/toc";
+import type { PageMeta } from "@/lib/pages/types";
+import {
+  diffRemovedCards,
+  formatPageLinkLine,
+  resolveCardDisplay,
+  sanitizeCardTitle,
+  splitBody,
+  stripFirstLinkLine,
+} from "@/lib/pages/pagecard";
 import {
   MEDIA_MAX_BYTES,
   isMediaExtAllowed,
@@ -34,41 +59,112 @@ import {
 interface PageCardActions {
   openCard: (id: string) => void;
   deleteCard: (blockId: string, childId: string, title: string) => void;
+  restoreCard: (childId: string) => void;
+  removeBrokenCard: (blockId: string, childId: string) => void;
 }
 
 const PageCardActionsCtx = createContext<PageCardActions>({
   openCard: () => {},
   deleteCard: () => {},
+  restoreCard: () => {},
+  removeBrokenCard: () => {},
 });
 
 function PageCardView({ block }: { block: { id: string; props: { pageId: string; title: string } } }) {
-  const { openCard, deleteCard } = useContext(PageCardActionsCtx);
+  const { openCard, deleteCard, restoreCard, removeBrokenCard } = useContext(PageCardActionsCtx);
+  const { pages, trash } = usePages();
   const { pageId, title } = block.props;
+  const info = resolveCardDisplay(pageId, title, pages, trash);
+
+  if (info.status === "trashed") {
+    return (
+      <div
+        data-page-card={pageId}
+        className="flex w-full items-center gap-2.5 rounded-lg border border-amber-200/90 bg-amber-50/70 px-3 py-2 transition dark:border-amber-900/60 dark:bg-amber-950/30"
+      >
+        <Trash2 className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" strokeWidth={1.75} />
+        <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-amber-900 dark:text-amber-200">
+          {info.title}
+        </span>
+        <span className="shrink-0 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-900/70 dark:text-amber-200">
+          Trong thùng rác
+        </span>
+        <button
+          type="button"
+          onClick={() => restoreCard(pageId)}
+          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-300 bg-white/70 px-2 py-0.5 text-xs font-medium text-amber-800 transition hover:bg-amber-100 dark:border-amber-800 dark:bg-transparent dark:text-amber-200 dark:hover:bg-amber-900/60"
+        >
+          <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
+          Khôi phục
+        </button>
+        <button
+          type="button"
+          onClick={() => removeBrokenCard(block.id, pageId)}
+          className="shrink-0 rounded-md px-1.5 py-0.5 text-xs text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.08]"
+        >
+          Gỡ thẻ
+        </button>
+      </div>
+    );
+  }
+
+  if (info.status === "missing") {
+    return (
+      <div
+        data-page-card={pageId}
+        className="flex w-full items-center gap-2.5 rounded-lg border border-red-200/90 bg-red-50/60 px-3 py-2 transition dark:border-red-900/60 dark:bg-red-950/30"
+      >
+        <AlertTriangle className="h-4 w-4 shrink-0 text-red-500 dark:text-red-400" strokeWidth={1.75} />
+        <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-red-800 dark:text-red-200">
+          {info.title}
+        </span>
+        <span className="shrink-0 rounded-md bg-red-100 px-1.5 py-0.5 text-[10px] font-medium text-red-700 dark:bg-red-900/70 dark:text-red-200">
+          Không tồn tại
+        </span>
+        <button
+          type="button"
+          onClick={() => removeBrokenCard(block.id, pageId)}
+          className="shrink-0 rounded-md border border-red-200 px-2 py-0.5 text-xs text-red-700 transition hover:bg-red-100 dark:border-red-800 dark:text-red-200 dark:hover:bg-red-900/60"
+        >
+          Gỡ thẻ
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div
       data-page-card={pageId}
-      className="flex w-full items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 px-3 py-2 shadow-soft transition-all hover:-translate-y-px hover:shadow-lift dark:border-indigo-900 dark:bg-indigo-950/40"
+      className="group flex w-full items-center gap-2.5 rounded-lg border border-zinc-200/80 bg-zinc-50/70 px-3 py-2 transition hover:border-zinc-300 hover:bg-zinc-100/80 dark:border-white/[0.08] dark:bg-white/[0.03] dark:hover:border-white/[0.14] dark:hover:bg-white/[0.06]"
     >
-      <span aria-hidden className="shrink-0">
-        📄
+      <span aria-hidden className="flex w-4 shrink-0 items-center justify-center">
+        {info.icon ? (
+          <span className="text-sm leading-none">{info.icon}</span>
+        ) : (
+          <FileText className="h-4 w-4 text-zinc-400 dark:text-zinc-500" strokeWidth={1.75} />
+        )}
       </span>
       <button
         type="button"
         onClick={() => openCard(pageId)}
-        title={`Mở trang ${title}`}
-        className="min-w-0 flex-1 truncate text-left text-sm font-medium text-blue-700 hover:underline dark:text-blue-400"
+        title={`Mở trang ${info.title}`}
+        className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-left text-[13.5px] font-medium text-zinc-800 transition group-hover:text-zinc-950 dark:text-zinc-200 dark:group-hover:text-white"
       >
-        {title || "Trang không tên"}
+        <span className="truncate">{info.title || "Trang không tên"}</span>
+        <ArrowUpRight
+          className="h-3.5 w-3.5 shrink-0 text-zinc-400 opacity-0 transition group-hover:opacity-100"
+          strokeWidth={1.75}
+        />
       </button>
-      <span className="hidden shrink-0 font-mono text-[11px] text-neutral-400 sm:inline">{pageId}</span>
+      <span className="hidden shrink-0 font-mono text-[10.5px] text-zinc-400 sm:inline">{pageId}</span>
       <button
         type="button"
-        onClick={() => deleteCard(block.id, pageId, title)}
+        onClick={() => deleteCard(block.id, pageId, info.title)}
         title="Xóa trang con vào thùng rác"
-        aria-label={`Xóa trang ${title}`}
-        className="shrink-0 rounded-lg border border-red-200 px-1.5 py-0.5 text-xs text-red-600 transition hover:bg-red-50 active:scale-95 dark:border-red-900 dark:hover:bg-red-950/60"
+        aria-label={`Xóa trang ${info.title}`}
+        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-400 opacity-0 transition hover:bg-red-50 hover:text-red-600 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 dark:hover:bg-red-950/60 dark:hover:text-red-400"
       >
-        Xóa
+        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
       </button>
     </div>
   );
@@ -123,6 +219,12 @@ interface Toast {
 
 const AUTOSAVE_MS = 800;
 
+const ICON_PRESETS = [
+  "📄", "📝", "📌", "💡", "🚀", "🎯", "✅", "📅",
+  "📋", "🔍", "📚", "💼", "🎨", "🛠", "🧪", "📊",
+  "🧠", "💬", "⭐", "🔥", "📁", "🗂", "🧭", "🧩",
+];
+
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
@@ -135,14 +237,36 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => void }) {
-  const { pages, refresh, select } = usePages();
+export function Editor({
+  pageId,
+  onOpenAI,
+  leftCollapsed = false,
+  onOpenLeft,
+}: {
+  pageId: string;
+  onOpenAI: () => void;
+  leftCollapsed?: boolean;
+  onOpenLeft?: () => void;
+}) {
+  const { pages, trash, refresh, select } = usePages();
+  const { effective: effectiveTheme } = useTheme();
   const [title, setTitle] = useState("");
+  const [icon, setIcon] = useState<string | undefined>(undefined);
+  const [iconPickerOpen, setIconPickerOpen] = useState(false);
+  const [customIcon, setCustomIcon] = useState("");
+  const [backlinksOpen, setBacklinksOpen] = useState(true);
+  const [tocItems, setTocItems] = useState<TocItem[]>([]);
+  const [tocOpen, setTocOpen] = useState(false);
+  const [diskChange, setDiskChange] = useState<{ title: string; body: string; updated: string; icon?: string } | null>(
+    null
+  );
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("loading");
+  const [savedAt, setSavedAt] = useState<Date | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const [pendingAi, setPendingAi] = useState<string | null>(null);
   const [titleNotice, setTitleNotice] = useState<string | null>(null);
+  const [cardDeleteTarget, setCardDeleteTarget] = useState<{ blockId: string; childId: string; title: string } | null>(null);
 
   const editor = useCreateBlockNote({
     schema,
@@ -193,7 +317,12 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
   titleRef.current = title;
   const editorRef = useRef<EditorInstance | null>(null);
   editorRef.current = editor;
-  const lastSavedRef = useRef<{ title: string; body: string; cardIds: string[] }>({ title: "", body: "", cardIds: [] });
+  const lastSavedRef = useRef<{ title: string; body: string; cardIds: string[]; updated: string }>({
+    title: "",
+    body: "",
+    cardIds: [],
+    updated: "",
+  });
   const dirtyRef = useRef(false);
   const suppressChangeRef = useRef(false);
   const pendingAiRef = useRef<string | null>(null);
@@ -282,9 +411,13 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
       if (titleChanged) payload.title = titleRef.current;
       if (bodyChanged) payload.body = body;
       if (payload.title !== undefined || payload.body !== undefined) {
-        await api(`/api/pages/${id}`, { method: "PATCH", body: JSON.stringify(payload) });
+        const savedMeta = await api<{ updated?: string }>(`/api/pages/${id}`, {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        });
         prev.title = titleRef.current;
         prev.body = body;
+        if (savedMeta?.updated) prev.updated = savedMeta.updated;
         if (titleChanged) void refresh();
       }
       // R-T6-unlink-api: Backspace-removed cards -> PATCH unlinkChildId.
@@ -302,6 +435,7 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
       }
       prev.cardIds = cardIds;
       dirtyRef.current = false;
+      setSavedAt(new Date());
       setSaveStatus("saved");
     } catch (e) {
       setSaveStatus("error");
@@ -311,6 +445,12 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
 
   const saveRef = useRef(saveNow);
   saveRef.current = saveNow;
+
+  useEffect(() => {
+    const onSaveNow = () => void saveRef.current();
+    window.addEventListener("mize:save-now", onSaveNow);
+    return () => window.removeEventListener("mize:save-now", onSaveNow);
+  }, []);
 
   const scheduleSave = useCallback(() => {
     dirtyRef.current = true;
@@ -333,10 +473,13 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
     setTitleNotice(null);
     void (async () => {
       try {
-        const detail = await api<{ meta: { title: string }; body: string }>(`/api/pages/${pageId}`);
+        const detail = await api<{ meta: { title: string; icon?: string; updated?: string }; body: string }>(
+          `/api/pages/${pageId}`
+        );
         if (cancelled || seq !== seqRef.current) return;
         titleRef.current = detail.meta.title;
         setTitle(detail.meta.title);
+        setIcon(detail.meta.icon);
         const blocks = blocksFromBody(editor, toDisplayBody(detail.body, pageId));
         // The programmatic replace must not count as a user edit — otherwise
         // every page open would rewrite (normalize) the body on the server.
@@ -344,8 +487,15 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
         if (blocks.length > 0) editor.replaceBlocks(editor.document, blocks);
         const cards: string[] = [];
         for (const s of splitBody(detail.body)) if (s.kind === "card") cards.push(s.id);
-        lastSavedRef.current = { title: detail.meta.title, body: detail.body, cardIds: cards };
+        lastSavedRef.current = {
+          title: detail.meta.title,
+          body: detail.body,
+          cardIds: cards,
+          updated: detail.meta.updated ?? "",
+        };
+        setDiskChange(null);
         dirtyRef.current = false;
+        setTocItems(extractToc(editor.document as unknown as Parameters<typeof extractToc>[0]));
         setSaveStatus("saved");
       } catch (e) {
         if (!cancelled) {
@@ -372,6 +522,7 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
 
   useEffect(() => {
     const off = editor.onChange(() => {
+      setTocItems(extractToc(editor.document as unknown as Parameters<typeof extractToc>[0]));
       if (suppressChangeRef.current) {
         suppressChangeRef.current = false;
         return;
@@ -380,6 +531,54 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
     });
     return () => off();
   }, [editor, scheduleSave]);
+
+  useEffect(() => {
+    const checkDisk = () => {
+      if (document.visibilityState !== "visible") return;
+      const id = pageIdRef.current;
+      if (!id || !lastSavedRef.current.updated) return;
+      void api<{ meta: { title: string; icon?: string; updated: string }; body: string }>(`/api/pages/${id}`)
+        .then((detail) => {
+          if (pageIdRef.current !== id) return;
+          if (
+            detail.meta.updated &&
+            detail.meta.updated !== lastSavedRef.current.updated &&
+            (detail.body !== lastSavedRef.current.body || detail.meta.title !== lastSavedRef.current.title)
+          ) {
+            setDiskChange({
+              title: detail.meta.title,
+              body: detail.body,
+              updated: detail.meta.updated,
+              icon: detail.meta.icon,
+            });
+          }
+        })
+        .catch(() => {
+          /* ignore transient disk check failures */
+        });
+    };
+    document.addEventListener("visibilitychange", checkDisk);
+    return () => document.removeEventListener("visibilitychange", checkDisk);
+  }, []);
+
+  const reloadFromDisk = useCallback(() => {
+    if (!diskChange) return;
+    const d = diskChange;
+    setDiskChange(null);
+    titleRef.current = d.title;
+    setTitle(d.title);
+    setIcon(d.icon);
+    const blocks = blocksFromBody(editor, toDisplayBody(d.body, pageIdRef.current));
+    suppressChangeRef.current = true;
+    if (blocks.length > 0) editor.replaceBlocks(editor.document, blocks);
+    const cards: string[] = [];
+    for (const s of splitBody(d.body)) if (s.kind === "card") cards.push(s.id);
+    lastSavedRef.current = { title: d.title, body: d.body, cardIds: cards, updated: d.updated };
+    dirtyRef.current = false;
+    setTocItems(extractToc(editor.document as unknown as Parameters<typeof extractToc>[0]));
+    setSaveStatus("saved");
+    void refresh();
+  }, [diskChange, editor, blocksFromBody, refresh]);
 
   // R-T6-editor-shell: remote-body entry point (T8 AI apply). Keeps the
   // caret across the replace when the position is still valid.
@@ -475,32 +674,66 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
   // R-T6-delete-card: card menu Delete = DELETE child (trash) FIRST, then
   // PATCH parent with the body minus exactly one line (client strips only
   // after DELETE 200; no server cascade).
-  const deleteCard = useCallback(
-    async (blockId: string, childId: string, childTitle: string) => {
-      if (!window.confirm(`Xóa “${childTitle}” vào thùng rác? Liên kết trong trang này sẽ bị gỡ.`)) return;
+  const deleteCard = useCallback((blockId: string, childId: string, childTitle: string) => {
+    setCardDeleteTarget({ blockId, childId, title: childTitle });
+  }, []);
+
+  const confirmDeleteCard = useCallback(async () => {
+    if (!cardDeleteTarget) return;
+    const { blockId, childId } = cardDeleteTarget;
+    setCardDeleteTarget(null);
+    try {
+      await api(`/api/pages/${childId}`, { method: "DELETE" });
+      const current = serializeDoc(editor);
+      const stripped = stripFirstLinkLine(toStoredBody(current.body, pageIdRef.current), childId);
+      const savedMeta = await api<{ updated?: string }>(`/api/pages/${pageIdRef.current}`, {
+        method: "PATCH",
+        body: JSON.stringify({ body: stripped }),
+      });
       try {
-        await api(`/api/pages/${childId}`, { method: "DELETE" });
-        const current = serializeDoc(editor);
-        const stripped = stripFirstLinkLine(toStoredBody(current.body, pageIdRef.current), childId);
-        await api(`/api/pages/${pageIdRef.current}`, { method: "PATCH", body: JSON.stringify({ body: stripped }) });
-        try {
-          editor.removeBlocks([blockId]);
-        } catch {
-          /* block already gone — next save converges from the doc */
-        }
-        lastSavedRef.current = {
-          title: titleRef.current,
-          body: stripped,
-          cardIds: current.cardIds.filter((c) => c !== childId),
-        };
-        dirtyRef.current = false;
-        setSaveStatus("saved");
-        void refresh();
+        editor.removeBlocks([blockId]);
+      } catch {
+        /* block already gone — next save converges from the doc */
+      }
+      lastSavedRef.current = {
+        title: titleRef.current,
+        body: stripped,
+        cardIds: current.cardIds.filter((c) => c !== childId),
+        updated: savedMeta?.updated ?? lastSavedRef.current.updated,
+      };
+      dirtyRef.current = false;
+      setSavedAt(new Date());
+      setSaveStatus("saved");
+      void refresh();
+    } catch (e) {
+      showInfo((e as Error).message);
+    }
+  }, [cardDeleteTarget, editor, refresh, serializeDoc, showInfo]);
+
+  const restoreCard = useCallback(
+    async (childId: string) => {
+      try {
+        await api(`/api/pages/${childId}/restore`, { method: "POST" });
+        await refresh();
+        showInfo("Đã khôi phục trang con từ thùng rác.");
       } catch (e) {
         showInfo((e as Error).message);
       }
     },
-    [editor, refresh, serializeDoc, showInfo]
+    [refresh, showInfo]
+  );
+
+  const removeBrokenCard = useCallback(
+    (blockId: string, childId: string) => {
+      try {
+        editor.removeBlocks([blockId]);
+        lastSavedRef.current.cardIds = lastSavedRef.current.cardIds.filter((c) => c !== childId);
+        scheduleSave();
+      } catch (e) {
+        showInfo((e as Error).message);
+      }
+    },
+    [editor, scheduleSave, showInfo]
   );
 
   // R-T6-create-card: slash "/page Name" -> POST child, insert card at the
@@ -529,47 +762,122 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
     [editor, refresh, showInfo]
   );
 
+  const insertExistingPageCard = useCallback(
+    (target: PageMeta) => {
+      insertOrUpdateBlockForSlashMenu(editor, {
+        type: "pageCard",
+        props: { pageId: target.id, title: target.title },
+      });
+    },
+    [editor]
+  );
+
+  const linkCandidates = useCallback(
+    (q: string): DefaultReactSuggestionItem[] => {
+      const idx = { version: 1 as const, updatedAt: "", pages, trash };
+      const trimmed = q.trim();
+      const matched = trimmed
+        ? searchPages(idx, trimmed)
+        : Object.values(pages).sort((a, b) => a.title.localeCompare(b.title, "vi"));
+      return matched
+        .filter((p) => p.id !== pageIdRef.current)
+        .slice(0, 8)
+        .map((p) => ({
+          title: `${p.icon || "📄"} ${p.title}`,
+          subtext: `Liên kết tới trang (${p.id})`,
+          aliases: ["link", "wiki"],
+          group: "Liên kết trang",
+          onItemClick: () => insertExistingPageCard(p),
+        }));
+    },
+    [pages, trash, insertExistingPageCard]
+  );
+
   const getSlashItems = useCallback(
     async (query: string): Promise<DefaultReactSuggestionItem[]> => {
       const defaults = getDefaultReactSlashMenuItems(editor);
-      const m = query.match(/^page(?:\s+(.*))?$/i);
-      if (!m) return filterSuggestionItems(defaults, query);
-      const label = (m[1] ?? "").trim() || "Trang mới";
-      return [
+      const pageMatch = query.match(/^page(?:\s+(.*))?$/i);
+      if (pageMatch) {
+        const label = (pageMatch[1] ?? "").trim() || "Trang mới";
+        return [
+          {
+            title: `Tạo trang con “${label}”`,
+            subtext: "Tạo folder con + thẻ page tại đây",
+            aliases: ["page", "trang con", "subpage"],
+            group: "Trang",
+            onItemClick: () => {
+              void createChildPage(label);
+            },
+          },
+        ];
+      }
+      const linkMatch = query.match(/^link(?:\s+(.*))?$/i);
+      if (linkMatch) {
+        const list = linkCandidates(linkMatch[1] ?? "");
+        return list.length > 0
+          ? list
+          : [
+              {
+                title: "Không tìm thấy trang phù hợp",
+                subtext: "Thử từ khóa khác hoặc dùng /page để tạo trang mới",
+                group: "Liên kết trang",
+                onItemClick: () => {},
+              },
+            ];
+      }
+      const customItems: DefaultReactSuggestionItem[] = [
         {
-          title: `Tạo trang con “${label}”`,
+          title: "Tạo trang con mới (/page)",
           subtext: "Tạo folder con + thẻ page tại đây",
           aliases: ["page", "trang con", "subpage"],
           group: "Trang",
           onItemClick: () => {
-            void createChildPage(label);
+            void createChildPage("Trang mới");
           },
         },
+        ...linkCandidates("").slice(0, 3).map((item) => ({ ...item, group: "Trang" })),
       ];
+      return filterSuggestionItems([...customItems, ...defaults], query);
     },
-    [editor, createChildPage]
+    [editor, createChildPage, linkCandidates]
+  );
+
+  const getWikiLinkItems = useCallback(
+    async (query: string): Promise<DefaultReactSuggestionItem[]> => {
+      return linkCandidates(query);
+    },
+    [linkCandidates]
   );
 
   const undoUnlink = useCallback(() => {
     const t = toast;
     if (!t || t.kind !== "unlink" || !t.childId) return;
+    const childId = t.childId;
+    const parentId = pageIdRef.current;
     setToast(null);
-    // Restore the card locally; the pending autosave re-persists the link
-    // line. LIMIT: the child's parentId stays "root" (unlink orphaned it and
-    // no set-parent API exists) — the link itself is what undo restores.
     const last = editor.document[editor.document.length - 1];
     try {
       if (last) {
         editor.insertBlocks(
-          [{ type: "pageCard", props: { pageId: t.childId, title: t.childTitle ?? "Trang" } }],
+          [{ type: "pageCard", props: { pageId: childId, title: t.childTitle ?? "Trang" } }],
           last,
           "after"
         );
       }
+      if (parentId) {
+        void api(`/api/pages/${childId}`, {
+          method: "PATCH",
+          body: JSON.stringify({ parentId }),
+        })
+          .then(() => refresh())
+          .catch(() => {
+            /* child may have been trashed separately; card restore still succeeded */
+          });
+      }
     } catch (e) {
       showInfo((e as Error).message);
     }
-  }, [toast, editor, showInfo]);
+  }, [toast, editor, refresh, showInfo]);
 
   // ---- header data -----------------------------------------------------------
 
@@ -580,21 +888,30 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
     return m.parentId;
   })();
 
-  const parentCandidates = (() => {
-    const isBelow = (candId: string): boolean => {
-      let cur: string | undefined = pages[candId]?.parentId;
-      const seen = new Set<string>();
-      while (cur && cur !== "root" && !seen.has(cur)) {
-        if (cur === pageId) return true;
-        seen.add(cur);
-        cur = pages[cur]?.parentId;
+  const parentCandidates = useMemo(() => validParentCandidates(pages, pageId), [pages, pageId]);
+
+  const backlinks = useMemo(
+    () => backlinksOf({ version: 1, updatedAt: "", pages, trash }, pageId),
+    [pages, trash, pageId]
+  );
+
+  const applyIcon = useCallback(
+    async (nextIcon: string | null) => {
+      setIconPickerOpen(false);
+      setCustomIcon("");
+      try {
+        const updatedMeta = await api<PageMeta>(`/api/pages/${pageIdRef.current}`, {
+          method: "PATCH",
+          body: JSON.stringify({ icon: nextIcon }),
+        });
+        setIcon(updatedMeta.icon);
+        await refresh();
+      } catch (e) {
+        showInfo((e as Error).message);
       }
-      return false;
-    };
-    return Object.values(pages)
-      .filter((p) => p.id !== pageId && !isBelow(p.id))
-      .sort((a, b) => a.title.localeCompare(b.title, "vi"));
-  })();
+    },
+    [refresh, showInfo]
+  );
 
   const reparentTo = useCallback(
     async (newParentId: string) => {
@@ -625,145 +942,356 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
     return chain;
   })();
 
+  const savedTimeText = savedAt
+    ? savedAt.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })
+    : null;
+
   return (
-    <PageCardActionsCtx.Provider value={{ openCard, deleteCard }}>
-      <div className="mx-auto max-w-2xl px-8 py-10">
-        <div className="flex items-center gap-2 text-xs text-neutral-500">
+    <PageCardActionsCtx.Provider value={{ openCard, deleteCard, restoreCard, removeBrokenCard }}>
+      <div className="min-h-full">
+        <header className="sticky top-0 z-10 flex h-11 items-center gap-2 border-b border-zinc-200/60 bg-white/85 px-4 text-xs text-zinc-500 backdrop-blur-md dark:border-white/[0.06] dark:bg-[#141416]/85 dark:text-zinc-400">
+          {leftCollapsed && onOpenLeft && (
+            <button
+              type="button"
+              onClick={onOpenLeft}
+              aria-label="Mở cây trang"
+              title="Mở cây trang (Ctrl/Cmd+B)"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
+            >
+              <PanelLeft className="h-4 w-4" strokeWidth={1.75} />
+            </button>
+          )}
           <nav aria-label="Đường dẫn" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
-            <span className="shrink-0">Mize</span>
+            <span className="shrink-0 font-medium text-zinc-400 dark:text-zinc-500">Mize</span>
             {crumbs.map((c) => (
               <span key={c.id} className="flex min-w-0 items-center gap-1">
-                <span aria-hidden>/</span>
-                <button type="button" onClick={() => select(c.id)} className="truncate hover:underline" title={c.title}>
+                <ChevronRight className="h-3 w-3 shrink-0 text-zinc-300 dark:text-zinc-600" strokeWidth={2} />
+                <button
+                  type="button"
+                  onClick={() => select(c.id)}
+                  className="truncate rounded px-1 py-0.5 text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
+                  title={c.title}
+                >
                   {c.title}
                 </button>
               </span>
             ))}
+            <ChevronRight className="h-3 w-3 shrink-0 text-zinc-300 dark:text-zinc-600" strokeWidth={2} />
+            <span className="truncate font-medium text-zinc-800 dark:text-zinc-200">{title || "Không tên"}</span>
           </nav>
           <span
             role="status"
             aria-label="Trạng thái lưu"
-            className={saveStatus === "error" ? "shrink-0 text-red-600" : "shrink-0"}
+            className={`inline-flex shrink-0 items-center gap-1 text-[11.5px] ${
+              saveStatus === "error" ? "text-red-600 dark:text-red-400" : "text-zinc-400 dark:text-zinc-500"
+            }`}
           >
-            {saveStatus === "loading"
-              ? "Đang tải…"
-              : saveStatus === "saving"
-                ? "Đang lưu…"
-                : saveStatus === "error"
-                  ? "Lỗi lưu"
-                  : "Đã lưu"}
+            {saveStatus === "loading" ? (
+              "Đang tải…"
+            ) : saveStatus === "saving" ? (
+              "Đang lưu…"
+            ) : saveStatus === "error" ? (
+              "Lỗi lưu"
+            ) : (
+              <>
+                <Check className="h-3 w-3 text-emerald-500" strokeWidth={2.25} />
+                <span>{savedTimeText ? `Đã lưu ${savedTimeText}` : "Đã lưu"}</span>
+              </>
+            )}
           </span>
+          {tocItems.length >= 2 && (
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setTocOpen((v) => !v)}
+                aria-expanded={tocOpen}
+                aria-label="Mục lục trang"
+                title="Mục lục trang"
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200/80 bg-white px-2 text-xs font-medium text-zinc-600 transition hover:bg-zinc-50 hover:text-zinc-900 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
+              >
+                <List className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+                <span>Mục lục</span>
+                <span className="font-mono text-[10px] text-zinc-400">{tocItems.length}</span>
+              </button>
+              {tocOpen && (
+                <>
+                  <div className="fixed inset-0 z-10" onClick={() => setTocOpen(false)} />
+                  <div
+                    role="menu"
+                    aria-label="Mục lục"
+                    className="absolute right-0 top-8 z-20 max-h-72 w-64 animate-pop-in overflow-y-auto rounded-xl border border-zinc-200/90 bg-white p-1.5 shadow-popover dark:border-white/[0.1] dark:bg-[#1b1b1f]"
+                  >
+                    <p className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                      Mục lục
+                    </p>
+                    {tocItems.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setTocOpen(false);
+                          const el = document.querySelector(`[data-id="${item.id}"]`);
+                          el?.scrollIntoView({ behavior: "smooth", block: "center" });
+                        }}
+                        style={{ paddingLeft: `${(item.level - 1) * 12 + 8}px` }}
+                        className="block w-full truncate rounded-md py-1.5 pr-2 text-left text-xs text-zinc-700 transition hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+                      >
+                        {item.text}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
           <button
             type="button"
             onClick={onOpenAI}
-            title="Mở panel AI (Task 8)"
+            title="Mở panel AI (Ctrl/Cmd+J)"
             aria-label="Mở panel AI"
-            className="shrink-0 rounded-lg border px-2 py-0.5 transition hover:bg-stone-100 active:scale-95 dark:hover:bg-neutral-800"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-zinc-200/80 bg-white px-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 active:scale-[0.98] dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
           >
-            ✨ AI
+            <Sparkles className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" strokeWidth={1.75} />
+            <span>AI</span>
           </button>
-        </div>
+        </header>
 
-        <input
-          value={title}
-          onChange={(e) => {
-            setTitle(e.target.value);
-            scheduleSave();
-          }}
-          onFocus={() => {
-            titleFocusedRef.current = true;
-          }}
-          onBlur={() => {
-            titleFocusedRef.current = false;
-          }}
-          placeholder="Tiêu đề trang"
-          aria-label="Tiêu đề trang"
-          className="mt-3 w-full bg-transparent text-[28px] font-bold leading-snug tracking-tight text-neutral-900 outline-none placeholder:text-neutral-400 dark:text-neutral-100"
-        />
-
-        {orphanParentId && (
-          <div
-            role="alert"
-            className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-sm text-amber-800 shadow-soft dark:bg-amber-950/60 dark:text-amber-200"
-          >
-            <span>⚠ Trang cha đã bị xóa (cha: {orphanParentId}).</span>
+        <div className="mx-auto max-w-[740px] px-8 pb-28 pt-10 sm:px-14">
+          <div className="relative flex items-center gap-2.5">
             <button
               type="button"
-              onClick={() => void reparentTo("root")}
-              className="shrink-0 rounded-lg border border-amber-400 px-2 py-0.5 font-medium transition hover:bg-amber-100 active:scale-95 dark:hover:bg-amber-900/60"
+              onClick={() => setIconPickerOpen((v) => !v)}
+              aria-label="Đổi biểu tượng trang"
+              title="Đổi biểu tượng trang"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 active:scale-95 dark:text-zinc-500 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
             >
-              Về root
+              {icon || pages[pageId]?.icon ? (
+                <span className="text-[26px] leading-none">{icon || pages[pageId]?.icon}</span>
+              ) : (
+                <FileText className="h-6 w-6" strokeWidth={1.5} />
+              )}
             </button>
-            <label className="flex shrink-0 items-center gap-1">
-              Gán vào…
-              <select
-                aria-label="Gán vào trang cha mới"
-                defaultValue=""
-                onChange={(e) => {
-                  if (e.target.value) void reparentTo(e.target.value);
-                  e.target.value = "";
-                }}
-                className="rounded-lg border border-amber-400 bg-transparent px-1 py-0.5 transition hover:bg-amber-100/60"
+            <input
+              value={title}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                scheduleSave();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  editor.focus();
+                }
+              }}
+              onFocus={() => {
+                titleFocusedRef.current = true;
+              }}
+              onBlur={() => {
+                titleFocusedRef.current = false;
+              }}
+              placeholder="Tiêu đề trang"
+              aria-label="Tiêu đề trang"
+              className="min-w-0 flex-1 bg-transparent text-[32px] font-bold leading-tight tracking-[-0.025em] text-zinc-900 outline-none placeholder:text-zinc-300 dark:text-zinc-50 dark:placeholder:text-zinc-600"
+            />
+            {iconPickerOpen && (
+              <>
+                <div className="fixed inset-0 z-10" onClick={() => setIconPickerOpen(false)} />
+                <div
+                  role="dialog"
+                  aria-label="Chọn biểu tượng"
+                  className="absolute left-0 top-11 z-20 w-64 animate-pop-in rounded-xl border border-zinc-200/90 bg-white p-3 shadow-popover dark:border-white/[0.1] dark:bg-[#1b1b1f]"
+                >
+                  <div className="grid grid-cols-8 gap-1">
+                    {ICON_PRESETS.map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() => void applyIcon(em)}
+                        className="rounded-md p-1 text-lg transition hover:bg-zinc-100 dark:hover:bg-white/[0.08]"
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mt-2.5 flex gap-1">
+                    <input
+                      value={customIcon}
+                      onChange={(e) => setCustomIcon(e.target.value)}
+                      placeholder="Emoji khác…"
+                      aria-label="Emoji tùy chọn"
+                      className="min-w-0 flex-1 rounded-md border border-zinc-200 bg-transparent px-2 py-1 text-xs outline-none focus:border-indigo-400 dark:border-white/[0.1]"
+                    />
+                    <button
+                      type="button"
+                      disabled={!customIcon.trim()}
+                      onClick={() => void applyIcon(customIcon.trim())}
+                      className="rounded-md border border-zinc-200 px-2 py-1 text-xs transition hover:bg-zinc-100 disabled:opacity-40 dark:border-white/[0.1] dark:hover:bg-white/[0.07]"
+                    >
+                      Đặt
+                    </button>
+                    {(icon || pages[pageId]?.icon) && (
+                      <button
+                        type="button"
+                        onClick={() => void applyIcon(null)}
+                        className="rounded-md px-2 py-1 text-xs text-red-600 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
+                      >
+                        Xóa
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+
+          {orphanParentId && (
+            <div
+              role="alert"
+              className="mt-4 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200/90 bg-amber-50/70 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+              <span>Trang cha đã bị xóa (cha: {orphanParentId}).</span>
+              <button
+                type="button"
+                onClick={() => void reparentTo("root")}
+                className="shrink-0 rounded-md border border-amber-300 bg-white/60 px-2 py-0.5 font-medium transition hover:bg-amber-100 dark:border-amber-800 dark:bg-transparent dark:hover:bg-amber-900/60"
               >
-                <option value="">Chọn trang cha…</option>
-                {parentCandidates.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.title}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-        )}
+                Về root
+              </button>
+              <label className="flex shrink-0 items-center gap-1">
+                Gán vào…
+                <select
+                  aria-label="Gán vào trang cha mới"
+                  defaultValue=""
+                  onChange={(e) => {
+                    if (e.target.value) void reparentTo(e.target.value);
+                    e.target.value = "";
+                  }}
+                  className="rounded-md border border-amber-300 bg-transparent px-1.5 py-0.5 dark:border-amber-800"
+                >
+                  <option value="">Chọn trang cha…</option>
+                  {parentCandidates.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
 
-        {titleNotice !== null && (
-          <div
-            role="status"
-            className="mt-2 flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-sm text-blue-800 shadow-soft dark:bg-blue-950/60 dark:text-blue-200"
-          >
-            <span>Tiêu đề đã đổi — </span>
-            <button
-              type="button"
-              onClick={applyPendingTitle}
-              className="shrink-0 rounded-lg border border-blue-400 px-2 py-0.5 font-medium transition hover:bg-blue-100 active:scale-95 dark:hover:bg-blue-900/60"
+          {titleNotice !== null && (
+            <div
+              role="status"
+              className="mt-3 flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-200"
             >
-              Tải lại
-            </button>
-          </div>
-        )}
+              <span>Tiêu đề đã đổi — </span>
+              <button
+                type="button"
+                onClick={applyPendingTitle}
+                className="shrink-0 rounded-md border border-indigo-300 px-2 py-0.5 font-medium transition hover:bg-indigo-100 dark:border-indigo-800 dark:hover:bg-indigo-900/60"
+              >
+                Tải lại
+              </button>
+            </div>
+          )}
 
-        {loadError ? (
-          <div role="alert" className="mt-6 rounded-xl border border-red-200 bg-red-50/80 px-3 py-2 text-sm text-red-700 shadow-soft">
-            Không tải được trang: {loadError}{" "}
-            <button type="button" className="underline" onClick={() => window.location.reload()}>
-              Tải lại
-            </button>
-          </div>
-        ) : (
-          <div className="mt-4" aria-label="Nội dung trang">
-            <BlockNoteView editor={editor} slashMenu={false}>
-              <SuggestionMenuController triggerCharacter="/" getItems={getSlashItems} />
-            </BlockNoteView>
-          </div>
-        )}
+          {diskChange && (
+            <div
+              role="status"
+              className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
+            >
+              <span className="flex-1">File đã thay đổi trên đĩa (bên ngoài app).</span>
+              <button
+                type="button"
+                onClick={reloadFromDisk}
+                className="shrink-0 rounded-md border border-emerald-300 px-2 py-0.5 font-medium transition hover:bg-emerald-100 dark:border-emerald-800 dark:hover:bg-emerald-900/60"
+              >
+                Tải lại
+              </button>
+              <button
+                type="button"
+                onClick={() => setDiskChange(null)}
+                className="shrink-0 rounded-md px-2 py-0.5 text-zinc-500 transition hover:bg-black/[0.05] dark:hover:bg-white/[0.07]"
+              >
+                Bỏ qua
+              </button>
+            </div>
+          )}
+
+          {loadError ? (
+            <div role="alert" className="mt-6 rounded-lg border border-red-200 bg-red-50/80 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+              Không tải được trang: {loadError}{" "}
+              <button type="button" className="underline" onClick={() => window.location.reload()}>
+                Tải lại
+              </button>
+            </div>
+          ) : (
+            <div className="mize-editor mt-4" aria-label="Nội dung trang">
+              <BlockNoteView editor={editor} theme={effectiveTheme} slashMenu={false}>
+                <SuggestionMenuController triggerCharacter="/" getItems={getSlashItems} />
+                <SuggestionMenuController triggerCharacter="[[" getItems={getWikiLinkItems} />
+              </BlockNoteView>
+            </div>
+          )}
+
+          {backlinks.length > 0 && (
+            <section
+              aria-label="Liên kết ngược"
+              className="mt-12 border-t border-zinc-200/70 pt-5 dark:border-white/[0.07]"
+            >
+              <button
+                type="button"
+                onClick={() => setBacklinksOpen((v) => !v)}
+                aria-expanded={backlinksOpen}
+                className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 transition hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-200"
+              >
+                <ChevronRight
+                  className={`h-3 w-3 transition-transform duration-150 ${backlinksOpen ? "rotate-90" : ""}`}
+                  strokeWidth={2}
+                />
+                <Link2 className="h-3 w-3" strokeWidth={1.75} />
+                <span>Được liên kết từ ({backlinks.length})</span>
+              </button>
+              {backlinksOpen && (
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {backlinks.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => select(b.id)}
+                      className="group inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/80 bg-zinc-50/70 px-2.5 py-1 text-xs font-medium text-zinc-700 transition hover:border-zinc-300 hover:bg-zinc-100 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-300 dark:hover:border-white/[0.14] dark:hover:bg-white/[0.06]"
+                    >
+                      {b.icon ? (
+                        <span className="text-xs leading-none">{b.icon}</span>
+                      ) : (
+                        <FileText className="h-3 w-3 text-zinc-400" strokeWidth={1.75} />
+                      )}
+                      <span className="max-w-[200px] truncate">{b.title}</span>
+                      <ArrowUpRight className="h-3 w-3 text-zinc-400 opacity-60 group-hover:opacity-100" strokeWidth={1.75} />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+        </div>
 
         {toast && (
           <div
             role={toast.kind === "info" ? "status" : "alert"}
             className={
               toast.kind === "error"
-                ? "fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 animate-fade-up items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-red-700 shadow-lift dark:bg-red-950"
-                : "fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 animate-fade-up items-center gap-3 rounded-xl border border-neutral-200/80 bg-white px-4 py-2 shadow-lift dark:border-neutral-700 dark:bg-neutral-900"
+                ? "fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 animate-fade-up items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700 shadow-popover dark:border-red-900 dark:bg-red-950 dark:text-red-200"
+                : "fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 animate-fade-up items-center gap-3 rounded-xl border border-zinc-200/90 bg-white px-4 py-2 text-xs text-zinc-800 shadow-popover dark:border-white/[0.1] dark:bg-[#1b1b1f] dark:text-zinc-100"
             }
           >
-            <span className="text-sm">
-              {toast.message}
-            </span>
+            <span>{toast.message}</span>
             {toast.kind === "unlink" && (
               <button
                 type="button"
                 onClick={undoUnlink}
-                className="shrink-0 rounded border px-2 py-0.5 text-sm font-medium hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                className="shrink-0 rounded-md border border-zinc-200 px-2 py-0.5 font-medium transition hover:bg-zinc-100 dark:border-white/[0.1] dark:hover:bg-white/[0.07]"
               >
                 Hoàn tác
               </button>
@@ -772,9 +1300,9 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
               type="button"
               onClick={() => setToast(null)}
               aria-label="Đóng thông báo"
-              className="shrink-0 rounded-lg px-1 text-neutral-500 transition hover:bg-stone-100 active:scale-95 dark:hover:bg-neutral-800"
+              className="shrink-0 rounded-md p-0.5 text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/[0.07] dark:hover:text-zinc-200"
             >
-              ✕
+              <X className="h-3.5 w-3.5" />
             </button>
           </div>
         )}
@@ -787,28 +1315,70 @@ export function Editor({ pageId, onOpenAI }: { pageId: string; onOpenAI: () => v
             onKeyDown={(e) => {
               if (e.key === "Escape") keepMine();
             }}
-            className="fixed bottom-20 left-1/2 z-50 w-full max-w-md -translate-x-1/2 animate-fade-up rounded-2xl border border-amber-200 bg-white px-4 py-3 shadow-lift dark:border-amber-900 dark:bg-neutral-900"
+            className="fixed bottom-20 left-1/2 z-50 w-full max-w-md -translate-x-1/2 animate-fade-up rounded-2xl border border-amber-200 bg-white p-4 shadow-popover dark:border-amber-900/60 dark:bg-[#1a1a1e]"
           >
-            <p className="text-sm font-semibold">AI đã cập nhật nội dung</p>
-            <p className="mt-1 text-xs text-neutral-600 dark:text-neutral-400">
+            <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">AI đã cập nhật nội dung</p>
+            <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
               Bạn có thay đổi chưa lưu. Áp dụng bản AI (thay đổi chưa lưu sẽ mất) hay giữ bản của bạn?
             </p>
-            <div className="mt-2 flex justify-end gap-2">
+            <div className="mt-3 flex justify-end gap-2">
               <button
                 type="button"
                 autoFocus
                 onClick={keepMine}
-                className="rounded-lg border px-2 py-0.5 text-sm transition hover:bg-stone-100 active:scale-95 dark:hover:bg-neutral-800"
+                className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:text-zinc-200 dark:hover:bg-white/[0.06]"
               >
                 Giữ bản của tôi
               </button>
               <button
                 type="button"
                 onClick={applyPendingAi}
-                className="rounded-lg border border-amber-500 bg-amber-500 px-2.5 py-0.5 text-sm font-medium text-white shadow-soft transition hover:bg-amber-600 hover:shadow active:scale-95"
+                className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-amber-600"
               >
                 Áp dụng
               </button>
+            </div>
+          </div>
+        )}
+
+        {cardDeleteTarget && (
+          <div
+            className="fixed inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px]"
+            onClick={() => setCardDeleteTarget(null)}
+          >
+            <div
+              role="alertdialog"
+              aria-modal="true"
+              aria-label={`Xóa trang ${cardDeleteTarget.title}`}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setCardDeleteTarget(null);
+              }}
+              className="mx-4 w-full max-w-sm animate-pop-in rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#1a1a1e]"
+            >
+              <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                Xóa “{cardDeleteTarget.title}” vào thùng rác?
+              </p>
+              <p className="mt-1.5 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                Liên kết trong trang này sẽ bị gỡ và trang con được chuyển vào Thùng rác.
+              </p>
+              <div className="mt-4 flex justify-end gap-2">
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={() => setCardDeleteTarget(null)}
+                  className="rounded-lg border border-zinc-200 px-3 py-1.5 text-[13px] font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:text-zinc-200 dark:hover:bg-white/[0.06]"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void confirmDeleteCard()}
+                  className="rounded-lg bg-red-600 px-3 py-1.5 text-[13px] font-medium text-white transition hover:bg-red-700"
+                >
+                  Vào thùng rác
+                </button>
+              </div>
             </div>
           </div>
         )}

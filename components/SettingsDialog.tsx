@@ -1,8 +1,36 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import {
+  ArrowLeft,
+  ArrowUp,
+  ChevronRight,
+  Folder,
+  FolderPlus,
+  HardDrive,
+  Monitor,
+  Moon,
+  RefreshCw,
+  Settings,
+  Sun,
+  Trash2,
+  X,
+} from "lucide-react";
 import type { PublicSettings } from "@/lib/settings";
+import { useTheme, type ThemePref } from "@/lib/theme";
 import { usePages } from "@/store/usePages";
+
+const AI_PRESETS = [
+  { label: "OpenAI", baseUrl: "", model: "gpt-4o-mini" },
+  { label: "OpenCode Go", baseUrl: "https://opencode.ai/zen/go/v1", model: "deepseek-v4.1-flash" },
+  { label: "OpenCode Zen", baseUrl: "https://opencode.ai/zen/v1", model: "big-pickle" },
+  { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-4" },
+  {
+    label: "Gemini",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/",
+    model: "gemini-2.5-flash",
+  },
+];
 
 async function fetchPublic(): Promise<PublicSettings> {
   const r = await fetch("/api/settings");
@@ -11,6 +39,7 @@ async function fetchPublic(): Promise<PublicSettings> {
 }
 
 export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+  const { pref: themePref, setPref: setThemePref } = useTheme();
   const [baseUrl, setBaseUrl] = useState("");
   const [model, setModel] = useState("");
   const [apiKey, setApiKey] = useState("");
@@ -28,6 +57,19 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
   const [mkdirName, setMkdirName] = useState("");
   const [dirStatus, setDirStatus] = useState<string | null>(null);
   const [savedDataDir, setSavedDataDir] = useState("");
+  const [rebuilding, setRebuilding] = useState(false);
+  const [rebuildMsg, setRebuildMsg] = useState<string | null>(null);
+  const [scanningMedia, setScanningMedia] = useState(false);
+  const [cleaningMedia, setCleaningMedia] = useState(false);
+  const [unusedAssets, setUnusedAssets] = useState<
+    { pageId: string; pageTitle: string; fileName: string; sizeBytes: number }[] | null
+  >(null);
+  const [unusedBytes, setUnusedBytes] = useState(0);
+  const [mediaMsg, setMediaMsg] = useState<string | null>(null);
+  const [confirmMediaDel, setConfirmMediaDel] = useState(false);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [modelsMsg, setModelsMsg] = useState<string | null>(null);
 
   async function loadBrowse(p: string) {
     setBrowseError(null);
@@ -64,9 +106,9 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
         return;
       }
       const has = (d.entries ?? []).some((e) => e.name === "pages" && e.hasPages);
-      setDirStatus(has ? "✓ thư mục có dữ liệu pages" : "✓ thư mục tồn tại (trống — sẽ tạo pages khi dùng)");
+      setDirStatus(has ? "✓ Thư mục có dữ liệu pages" : "✓ Thư mục tồn tại (trống — sẽ tạo pages khi dùng)");
     } catch {
-      setDirStatus("⚠ không kiểm tra được");
+      setDirStatus("⚠ Không kiểm tra được");
     }
   }
 
@@ -90,6 +132,96 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
       }
     } catch (e) {
       setBrowseError(e instanceof Error ? e.message : "tạo thất bại");
+    }
+  }
+
+  async function runRebuild() {
+    setRebuilding(true);
+    setRebuildMsg(null);
+    try {
+      const r = await fetch("/api/pages/rebuild", { method: "POST" });
+      const d = (await r.json()) as { error?: string; count?: number; trashCount?: number };
+      if (!r.ok) throw new Error(d.error ?? "rebuild thất bại");
+      await usePages.getState().refresh();
+      setRebuildMsg(`✓ Đã đồng bộ ${d.count ?? 0} trang (${d.trashCount ?? 0} trong thùng rác)`);
+    } catch (e) {
+      setRebuildMsg(`⚠ ${e instanceof Error ? e.message : "rebuild thất bại"}`);
+    } finally {
+      setRebuilding(false);
+    }
+  }
+
+  async function scanUnusedMedia() {
+    setScanningMedia(true);
+    setMediaMsg(null);
+    setConfirmMediaDel(false);
+    try {
+      const r = await fetch("/api/media/cleanup");
+      const d = (await r.json()) as {
+        error?: string;
+        items?: { pageId: string; pageTitle: string; fileName: string; sizeBytes: number }[];
+        totalBytes?: number;
+      };
+      if (!r.ok) throw new Error(d.error ?? "quét thất bại");
+      const list = d.items ?? [];
+      setUnusedAssets(list);
+      setUnusedBytes(d.totalBytes ?? 0);
+      if (list.length === 0) setMediaMsg("✓ Không có ảnh thừa nào.");
+    } catch (e) {
+      setMediaMsg(`⚠ ${e instanceof Error ? e.message : "quét thất bại"}`);
+    } finally {
+      setScanningMedia(false);
+    }
+  }
+
+  async function deleteUnusedMedia() {
+    if (!unusedAssets || unusedAssets.length === 0) return;
+    setCleaningMedia(true);
+    setMediaMsg(null);
+    try {
+      const r = await fetch("/api/media/cleanup", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          items: unusedAssets.map((a) => ({ pageId: a.pageId, fileName: a.fileName })),
+        }),
+      });
+      const d = (await r.json()) as { error?: string; deletedCount?: number; freedBytes?: number };
+      if (!r.ok) throw new Error(d.error ?? "xóa thất bại");
+      setUnusedAssets([]);
+      setUnusedBytes(0);
+      setConfirmMediaDel(false);
+      setMediaMsg(
+        `✓ Đã xóa ${d.deletedCount ?? 0} ảnh (${Math.max(1, Math.round((d.freedBytes ?? 0) / 1024))} KB)`
+      );
+    } catch (e) {
+      setMediaMsg(`⚠ ${e instanceof Error ? e.message : "xóa thất bại"}`);
+    } finally {
+      setCleaningMedia(false);
+    }
+  }
+
+  async function loadModelsList() {
+    setLoadingModels(true);
+    setModelsMsg(null);
+    try {
+      const r = await fetch("/api/settings/models", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          baseUrl,
+          ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+        }),
+      });
+      const d = (await r.json()) as { error?: string; models?: string[] };
+      if (!r.ok) throw new Error(d.error ?? "không tải được model");
+      const list = d.models ?? [];
+      setAvailableModels(list);
+      setModelsMsg(list.length > 0 ? `✓ Đã tải ${list.length} model` : "Endpoint không trả về model nào");
+    } catch (e) {
+      setModelsMsg(`⚠ ${e instanceof Error ? e.message : "không tải được model"}`);
+    } finally {
+      setLoadingModels(false);
     }
   }
 
@@ -117,7 +249,6 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
           ai: {
             baseUrl,
             model,
-            // Empty key field = keep existing (placeholder), unless clearing explicitly.
             ...(clearKey ? { apiKey: "" } : apiKey ? { apiKey } : {}),
           },
           dataDir,
@@ -126,9 +257,6 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
       const d = (await r.json()) as { error?: string };
       if (!r.ok) throw new Error(d.error ?? "lưu thất bại");
       setApiKey("");
-      // dataDir đổi → tải lại cây từ thư mục mới ngay, không cần restart dev.
-      // Trang đang mở không còn thì về màn hình chào (editor unmount, không mất
-      // dữ liệu cũ vì dữ liệu nằm ở thư mục cũ).
       if (dataDir.trim() !== savedDataDir) {
         await usePages.getState().refresh();
         const st = usePages.getState();
@@ -145,8 +273,14 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
     }
   }
 
+  const inputCls =
+    "rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 text-[13px] text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/15 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-indigo-500/60";
+
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/30" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px]"
+      onClick={onClose}
+    >
       <div
         role="dialog"
         aria-modal="true"
@@ -155,38 +289,53 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
         onKeyDown={(e) => {
           if (e.key === "Escape") onClose();
         }}
-        className="mx-4 flex max-h-[85vh] w-full max-w-md animate-pop-in flex-col rounded-2xl border border-neutral-200/80 bg-white p-5 shadow-lift dark:border-neutral-700 dark:bg-neutral-900"
+        className="mx-4 flex max-h-[85vh] w-full max-w-md animate-pop-in flex-col rounded-2xl border border-zinc-200/90 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#18181b]"
       >
-        {browsing ? (
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setBrowsing(false)}
-              aria-label="Quay lại cài đặt"
-              className="shrink-0 rounded-lg px-1.5 py-0.5 transition hover:bg-stone-100 active:scale-95 dark:hover:bg-neutral-800"
-            >
-              ←
-            </button>
-            <h2 className="text-sm font-semibold">Chọn thư mục data</h2>
-          </div>
-        ) : (
-          <h2 className="text-sm font-semibold">Cài đặt</h2>
-        )}
+        <div className="flex items-center justify-between border-b border-zinc-100 pb-3 dark:border-white/[0.07]">
+          {browsing ? (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setBrowsing(false)}
+                aria-label="Quay lại cài đặt"
+                className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:hover:bg-white/[0.07] dark:hover:text-zinc-100"
+              >
+                <ArrowLeft className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+              <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Chọn thư mục data</h2>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <Settings className="h-4 w-4 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />
+              <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Cài đặt</h2>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/[0.07] dark:hover:text-zinc-200"
+          >
+            <X className="h-4 w-4" strokeWidth={1.75} />
+          </button>
+        </div>
+
         {!loaded && !error ? (
-          <p className="mt-3 text-xs text-neutral-500">Đang tải…</p>
+          <p className="mt-4 text-xs text-zinc-500">Đang tải…</p>
         ) : browsing ? (
-          <div className="mt-3 flex min-h-0 flex-col gap-2 text-sm">
-            <div className="flex items-center gap-1.5 rounded-xl bg-stone-100/70 px-2.5 py-1.5 dark:bg-neutral-800/70">
+          <div className="mt-3 flex min-h-0 flex-col gap-2.5 text-sm">
+            <div className="flex items-center gap-1.5 rounded-lg border border-zinc-200/80 bg-zinc-50 px-2.5 py-1.5 dark:border-white/[0.08] dark:bg-white/[0.03]">
               {browseParent !== null && browsePath ? (
                 <button
                   type="button"
                   onClick={() => void loadBrowse(browseParent ?? "")}
-                  className="shrink-0 rounded-lg px-1.5 py-0.5 text-xs transition hover:bg-stone-200 active:scale-95 dark:hover:bg-neutral-700"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-zinc-600 transition hover:bg-zinc-200/70 dark:text-zinc-300 dark:hover:bg-white/[0.08]"
                 >
-                  ↑ Lên
+                  <ArrowUp className="h-3 w-3" />
+                  Lên
                 </button>
               ) : null}
-              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={browsePath || "Máy tính"}>
+              <span className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-700 dark:text-zinc-300" title={browsePath || "Máy tính"}>
                 {browsePath || "Máy tính"}
               </span>
             </div>
@@ -198,16 +347,14 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
                       key={d}
                       type="button"
                       onClick={() => void loadBrowse(d)}
-                      className="flex flex-col items-center gap-1 rounded-xl border border-neutral-200 bg-white px-2 py-3 shadow-sm transition hover:shadow active:scale-95 dark:border-neutral-700 dark:bg-neutral-800"
+                      className="flex flex-col items-center gap-1.5 rounded-xl border border-zinc-200/80 bg-white px-2 py-3 transition hover:border-zinc-300 hover:bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.03] dark:hover:bg-white/[0.06]"
                     >
-                      <span aria-hidden className="text-xl">
-                        💽
-                      </span>
-                      <span className="font-mono text-xs">{d}</span>
+                      <HardDrive className="h-5 w-5 text-zinc-500 dark:text-zinc-400" strokeWidth={1.6} />
+                      <span className="font-mono text-xs text-zinc-700 dark:text-zinc-200">{d}</span>
                     </button>
                   ))}
                   {browseDrives.length === 0 && (
-                    <p className="col-span-3 text-xs text-neutral-400">Không tìm thấy ổ đĩa.</p>
+                    <p className="col-span-3 text-xs text-zinc-400">Không tìm thấy ổ đĩa.</p>
                   )}
                 </div>
               ) : (
@@ -220,30 +367,28 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
                         <button
                           type="button"
                           onClick={() => void loadBrowse(next)}
-                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-sm transition hover:bg-stone-100 active:scale-[0.99] dark:hover:bg-neutral-800/70"
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] transition hover:bg-zinc-100 dark:hover:bg-white/[0.06]"
                         >
-                          <span aria-hidden>📁</span>
-                          <span className="min-w-0 flex-1 truncate">{e.name}</span>
+                          <Folder className="h-4 w-4 shrink-0 text-zinc-400" strokeWidth={1.75} />
+                          <span className="min-w-0 flex-1 truncate text-zinc-800 dark:text-zinc-200">{e.name}</span>
                           {e.hasPages ? (
-                            <span className="shrink-0 rounded-full bg-indigo-100 px-1.5 text-[10px] font-medium text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200">
+                            <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
                               pages
                             </span>
                           ) : null}
-                          <span aria-hidden className="shrink-0 text-neutral-300 dark:text-neutral-600">
-                            ›
-                          </span>
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-300 dark:text-zinc-600" />
                         </button>
                       </li>
                     );
                   })}
                   {browseEntries.length === 0 && (
-                    <li className="px-2 py-3 text-center text-xs text-neutral-400">Thư mục trống.</li>
+                    <li className="px-2 py-4 text-center text-xs text-zinc-400">Thư mục trống.</li>
                   )}
                 </ul>
               )}
             </div>
             {browseError && (
-              <p role="alert" className="text-xs text-red-600">
+              <p role="alert" className="text-xs text-red-600 dark:text-red-400">
                 {browseError}
               </p>
             )}
@@ -257,14 +402,15 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
                   }}
                   placeholder="Tên thư mục mới…"
                   aria-label="Tên thư mục mới"
-                  className="min-w-0 flex-1 rounded-xl border border-neutral-200 bg-white/80 px-2.5 py-1.5 text-sm outline-none transition focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100 dark:border-neutral-700 dark:bg-neutral-900"
+                  className={`min-w-0 flex-1 ${inputCls}`}
                 />
                 <button
                   type="button"
                   onClick={() => void makeDir()}
                   disabled={!mkdirName.trim()}
-                  className="shrink-0 rounded-xl border border-neutral-200 bg-white px-2.5 py-1.5 text-sm shadow-sm transition hover:shadow active:scale-95 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-800"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-40 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200"
                 >
+                  <FolderPlus className="h-3.5 w-3.5" strokeWidth={1.75} />
                   Tạo mới
                 </button>
               </div>
@@ -273,7 +419,7 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
               <button
                 type="button"
                 onClick={() => setBrowsing(false)}
-                className="rounded-xl border border-neutral-200 px-3 py-1.5 text-sm shadow-sm transition hover:shadow active:scale-95 dark:border-neutral-700"
+                className="rounded-lg border border-zinc-200 px-3 py-1.5 text-[13px] font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:text-zinc-200 dark:hover:bg-white/[0.06]"
               >
                 Hủy
               </button>
@@ -285,58 +431,139 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
                   void checkDir(browsePath);
                   setBrowsing(false);
                 }}
-                className="rounded-xl bg-indigo-500 px-3 py-1.5 text-sm font-medium text-white shadow-soft transition hover:bg-indigo-600 hover:shadow active:scale-95 disabled:opacity-50"
+                className="rounded-lg bg-zinc-900 px-3 py-1.5 text-[13px] font-medium text-white transition hover:bg-zinc-800 disabled:opacity-40 dark:bg-indigo-500 dark:hover:bg-indigo-400"
               >
                 Chọn thư mục này
               </button>
             </div>
           </div>
         ) : (
-          <div className="mt-3 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-0.5 text-sm">
-            <label className="flex flex-col gap-1">
-              <span className="text-xs text-neutral-500">Base URL (OpenAI-compatible, trống = mặc định OpenAI)</span>
-              <input
-                value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
-                placeholder="https://…"
-                className="rounded-xl border border-neutral-200 bg-white/80 px-2.5 py-1.5 outline-none transition focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100 dark:border-neutral-700 dark:bg-neutral-900"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-xs text-neutral-500">Model</span>
-              <input
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                placeholder="gpt-4o-mini"
-                className="rounded-xl border border-neutral-200 bg-white/80 px-2.5 py-1.5 outline-none transition focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100 dark:border-neutral-700 dark:bg-neutral-900"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-xs text-neutral-500">
-                API key {keyConfigured ? "(đã lưu — để trống để giữ nguyên)" : "(chưa có)"}
-              </span>
-              <input
-                type="password"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder={keyConfigured ? "••••••••" : "sk-…"}
-                autoComplete="off"
-                className="rounded-xl border border-neutral-200 bg-white/80 px-2.5 py-1.5 outline-none transition focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100 dark:border-neutral-700 dark:bg-neutral-900"
-              />
-            </label>
-            <div className="flex flex-col gap-1">
-              <span className="text-xs text-neutral-500">
-                Thư mục data (trống = thư mục app; đổi là dùng ngay, không cần restart)
+          <div className="mt-3 flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto pr-0.5 text-sm">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <p className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">Trợ lý AI</p>
+              </div>
+              <div className="flex flex-wrap gap-1" role="group" aria-label="Chọn nhanh provider">
+                {AI_PRESETS.map((preset) => {
+                  const active = baseUrl.trim() === preset.baseUrl;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setBaseUrl(preset.baseUrl);
+                        setModel(preset.model);
+                        setAvailableModels([]);
+                        setModelsMsg(null);
+                      }}
+                      className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+                        active
+                          ? "border-indigo-400 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200"
+                          : "border-zinc-200/90 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <label className="flex flex-col gap-1">
+                <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                  Base URL (OpenAI-compatible, trống = mặc định OpenAI)
+                </span>
+                <input
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder="https://…"
+                  className={inputCls}
+                />
+              </label>
+              {/opencode\.ai\/zen\/go(?:\/|$)/i.test(baseUrl.trim()) && (
+                <p className="rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                  Lưu ý: Gói OpenCode Go được thiết kế cho coding agent (không phải API đa dụng). Hãy kiểm tra điều
+                  khoản tại{" "}
+                  <a
+                    href="https://opencode.ai/v2/docs/console/go/#where-can-i-use-it"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline underline-offset-2 hover:text-amber-950 dark:hover:text-amber-100"
+                  >
+                    opencode.ai/v2/docs/console/go
+                  </a>{" "}
+                  hoặc chọn <strong>OpenCode Zen</strong> để dùng theo token không giới hạn client.
+                </p>
+              )}
+              <div className="flex flex-col gap-1">
+                <span className="text-xs text-zinc-500 dark:text-zinc-400">Model</span>
+                <div className="flex gap-1.5">
+                  <input
+                    value={model}
+                    list="mize-models-list"
+                    onChange={(e) => setModel(e.target.value)}
+                    placeholder="gpt-4o-mini"
+                    aria-label="Model"
+                    className={`min-w-0 flex-1 ${inputCls}`}
+                  />
+                  <button
+                    type="button"
+                    disabled={loadingModels}
+                    onClick={() => void loadModelsList()}
+                    className="shrink-0 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+                  >
+                    {loadingModels ? "Đang tải…" : "Tải model"}
+                  </button>
+                </div>
+                <datalist id="mize-models-list">
+                  {availableModels.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+                {availableModels.length > 0 && (
+                  <select
+                    aria-label="Chọn nhanh từ danh sách model đã tải"
+                    value={availableModels.includes(model) ? model : ""}
+                    onChange={(e) => {
+                      if (e.target.value) setModel(e.target.value);
+                    }}
+                    className={inputCls}
+                  >
+                    <option value="">Chọn từ {availableModels.length} model đã tải…</option>
+                    {availableModels.map((m) => (
+                      <option key={m} value={m} className="dark:bg-zinc-900">
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {modelsMsg && <span className="text-xs text-zinc-500 dark:text-zinc-400">{modelsMsg}</span>}
+              </div>
+              <label className="flex flex-col gap-1">
+                <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                  API key {keyConfigured ? "(đã lưu — để trống để giữ nguyên)" : "(chưa có)"}
+                </span>
+                <input
+                  type="password"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder={keyConfigured ? "••••••••" : "sk-…"}
+                  autoComplete="off"
+                  className={inputCls}
+                />
+              </label>
+            </div>
+
+            <div className="space-y-1.5 border-t border-zinc-100 pt-3 dark:border-white/[0.07]">
+              <p className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">Lưu trữ</p>
+              <span className="block text-xs text-zinc-500 dark:text-zinc-400">
+                Thư mục data (trống = thư mục app; đổi là dùng ngay)
               </span>
               <div className="flex gap-1.5">
                 <input
                   value={dataDir}
-                  onChange={(e) => {
-                    setDataDir(e.target.value);
-                  }}
+                  onChange={(e) => setDataDir(e.target.value)}
                   onBlur={(e) => void checkDir(e.target.value)}
                   placeholder="(mặc định)"
-                  className="min-w-0 flex-1 rounded-xl border border-neutral-200 bg-white/80 px-2.5 py-1.5 outline-none transition focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100 dark:border-neutral-700 dark:bg-neutral-900"
+                  className={`min-w-0 flex-1 ${inputCls}`}
                 />
                 <button
                   type="button"
@@ -344,25 +571,132 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
                     setBrowsing(true);
                     void loadBrowse(dataDir.trim());
                   }}
-                  className="shrink-0 rounded-xl border border-neutral-200 px-2.5 py-1.5 text-sm shadow-sm transition hover:shadow active:scale-95 dark:border-neutral-700"
+                  className="shrink-0 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
                 >
                   Duyệt…
                 </button>
               </div>
-              {dirStatus && <span className="text-xs text-neutral-500">{dirStatus}</span>}
+              {dirStatus && <span className="block text-xs text-zinc-500 dark:text-zinc-400">{dirStatus}</span>}
             </div>
+
+            <div className="space-y-1.5 border-t border-zinc-100 pt-3 dark:border-white/[0.07]">
+              <p className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">Giao diện</p>
+              <div
+                className="grid grid-cols-3 gap-1 rounded-xl border border-zinc-200/80 bg-zinc-100/70 p-1 dark:border-white/[0.08] dark:bg-white/[0.03]"
+                role="group"
+                aria-label="Chọn giao diện"
+              >
+                {(
+                  [
+                    { id: "system", label: "Hệ thống", Icon: Monitor },
+                    { id: "light", label: "Sáng", Icon: Sun },
+                    { id: "dark", label: "Tối", Icon: Moon },
+                  ] as { id: ThemePref; label: string; Icon: typeof Sun }[]
+                ).map(({ id, label, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={themePref === id}
+                    onClick={() => setThemePref(id)}
+                    className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition ${
+                      themePref === id
+                        ? "bg-white text-zinc-900 shadow-soft dark:bg-white/[0.1] dark:text-zinc-100"
+                        : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
+              <span className="block text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
+                Bảo trì dữ liệu
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  disabled={rebuilding}
+                  onClick={() => void runRebuild()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+                >
+                  <RefreshCw className={`h-3 w-3 ${rebuilding ? "animate-spin" : ""}`} strokeWidth={1.75} />
+                  {rebuilding ? "Đang đồng bộ…" : "Đồng bộ / Rebuild index"}
+                </button>
+                <button
+                  type="button"
+                  disabled={scanningMedia}
+                  onClick={() => void scanUnusedMedia()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+                >
+                  <Trash2 className="h-3 w-3" strokeWidth={1.75} />
+                  {scanningMedia ? "Đang quét…" : "Quét ảnh không dùng"}
+                </button>
+              </div>
+              {rebuildMsg && <p className="text-xs text-zinc-600 dark:text-zinc-300">{rebuildMsg}</p>}
+              {mediaMsg && <p className="text-xs text-zinc-600 dark:text-zinc-300">{mediaMsg}</p>}
+              {unusedAssets && unusedAssets.length > 0 && (
+                <div className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-xs dark:border-amber-900/60 dark:bg-amber-950/30">
+                  <p className="font-medium text-amber-900 dark:text-amber-200">
+                    Tìm thấy {unusedAssets.length} file không còn dùng (
+                    {unusedBytes >= 1024 * 1024
+                      ? `${(unusedBytes / (1024 * 1024)).toFixed(2)} MB`
+                      : `${Math.max(1, Math.round(unusedBytes / 1024))} KB`}
+                    ):
+                  </p>
+                  <ul className="max-h-24 space-y-0.5 overflow-y-auto font-mono text-[11px] text-zinc-600 dark:text-zinc-400">
+                    {unusedAssets.map((a) => (
+                      <li key={`${a.pageId}-${a.fileName}`} className="truncate">
+                        {a.pageTitle}: {a.fileName}
+                      </li>
+                    ))}
+                  </ul>
+                  {!confirmMediaDel ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmMediaDel(true)}
+                      className="rounded-md border border-red-300 bg-white px-2 py-0.5 text-xs text-red-600 transition hover:bg-red-50 dark:border-red-800 dark:bg-transparent dark:text-red-300 dark:hover:bg-red-950/60"
+                    >
+                      Xóa {unusedAssets.length} ảnh thừa…
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={cleaningMedia}
+                        onClick={() => void deleteUnusedMedia()}
+                        className="rounded-md bg-red-600 px-2.5 py-0.5 text-xs font-medium text-white transition hover:bg-red-700 disabled:opacity-50"
+                      >
+                        {cleaningMedia ? "Đang xóa…" : "Xác nhận xóa vĩnh viễn"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmMediaDel(false)}
+                        className="rounded-md border border-zinc-200 px-2 py-0.5 text-xs dark:border-white/[0.1]"
+                      >
+                        Hủy
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             {error && (
-              <p role="alert" className="rounded-xl border border-red-200 bg-red-50/80 px-2.5 py-1.5 text-xs text-red-700">
+              <p role="alert" className="rounded-lg border border-red-200 bg-red-50/80 px-2.5 py-1.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
                 {error}
               </p>
             )}
-            <div className="flex shrink-0 justify-end gap-2 pt-1">
+
+            <div className="flex shrink-0 justify-end gap-2 border-t border-zinc-100 pt-3 dark:border-white/[0.07]">
               {keyConfigured && (
                 <button
                   type="button"
                   disabled={saving}
                   onClick={() => void save(true)}
-                  className="rounded-xl px-3 py-1.5 text-xs text-red-600 transition hover:bg-red-50 active:scale-95 disabled:opacity-50"
+                  className="mr-auto rounded-lg px-2.5 py-1.5 text-xs text-red-600 transition hover:bg-red-50 disabled:opacity-50 dark:text-red-400 dark:hover:bg-red-950/50"
                 >
                   Xóa key
                 </button>
@@ -370,7 +704,7 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-xl border border-neutral-200 px-3 py-1.5 text-sm shadow-sm transition hover:shadow active:scale-95 dark:border-neutral-700"
+                className="rounded-lg border border-zinc-200 px-3 py-1.5 text-[13px] font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:text-zinc-200 dark:hover:bg-white/[0.06]"
               >
                 Hủy
               </button>
@@ -378,7 +712,7 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
                 type="button"
                 disabled={saving}
                 onClick={() => void save(false)}
-                className="rounded-xl bg-indigo-500 px-3 py-1.5 text-sm font-medium text-white shadow-soft transition hover:bg-indigo-600 hover:shadow active:scale-95 disabled:opacity-50"
+                className="rounded-lg bg-zinc-900 px-3.5 py-1.5 text-[13px] font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-indigo-500 dark:hover:bg-indigo-400"
               >
                 {saving ? "Đang lưu…" : "Lưu"}
               </button>

@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { loadSettingsSync, saveSettings, toPublicSettings } from "@/lib/settings";
 
+export const dynamic = "force-dynamic";
+
 // settings.json lives at the repo root (process.cwd()), never inside dataDir.
 // GET returns the client-safe view (key value never leaves the server).
 export async function GET() {

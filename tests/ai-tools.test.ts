@@ -3,9 +3,16 @@ import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  buildContextBlock,
+  buildOpenCodeHeaders,
+  buildStaticSystemPrompt,
   buildSystemPrompt,
   buildTreeSnapshot,
+  CLIENT_USER_AGENT,
   createAiTools,
+  injectContextIntoMessages,
+  isOpenCodeBaseUrl,
+  resolveSessionHeader,
   truncateBody,
 } from "../lib/ai/tools";
 import { getToolDeps } from "../lib/pages/server";
@@ -152,6 +159,40 @@ describe("ai tools (T8, real service on tmp root)", () => {
     const t = tools();
     await expect(t.getPage({ id: "nope00" })).rejects.toMatchObject({ status: 404 });
   });
+
+  it("searchContent matches inside body accent-insensitively", async () => {
+    const t = tools();
+    const p = await t.createSubPage({ parentId: "root", title: "Ghi chú ngẫu nhiên" });
+    const meta = (await t.getPage({ id: p.id })).meta;
+    await t.updateContent({
+      pageId: p.id,
+      newBody: "Danh sách thiết bị triển khai hệ thống mới.",
+      baseUpdated: meta.updated,
+    });
+    const hits = await t.searchContent({ q: "trien khai" });
+    expect(hits.map((h) => h.id)).toContain(p.id);
+    expect(hits[0].snippet.toLowerCase()).toContain("triển khai");
+  });
+
+  it("movePage requires confirm and rejects cycles", async () => {
+    const t = tools();
+    const a = await t.createSubPage({ parentId: "root", title: "Nhánh A" });
+    const b = await t.createSubPage({ parentId: a.id, title: "Con B" });
+    const c = await t.createSubPage({ parentId: "root", title: "Nhánh C" });
+
+    const preview = await t.movePage({ id: b.id, newParentId: c.id });
+    expect(preview).toMatchObject({ needsConfirm: true });
+    expect((await t.getPage({ id: b.id })).meta.parentId).toBe(a.id);
+
+    const moved = await t.movePage({ id: b.id, newParentId: c.id, confirm: true });
+    if (!("needsConfirm" in moved)) {
+      expect(moved.parentId).toBe(c.id);
+    } else {
+      throw new Error("confirmed movePage must execute");
+    }
+
+    await expect(t.movePage({ id: c.id, newParentId: b.id, confirm: true })).rejects.toMatchObject({ status: 400 });
+  });
 });
 
 describe("ai prompt budget (R-T8-budget)", () => {
@@ -193,6 +234,59 @@ describe("ai prompt budget (R-T8-budget)", () => {
     expect(sys).toContain("Tuyển dụng");
     expect(sys).toContain("confirm");
     expect(sys).toContain("2");
+  });
+
+  it("separates static system prompt from dynamic context and injects context into last user message only", () => {
+    const stat = buildStaticSystemPrompt();
+    const ctx = buildContextBlock({
+      tree: buildTreeSnapshot([]),
+      current: {
+        meta: { id: "abc1", title: "Tuyển dụng", parentId: "root", created: "c", updated: "u1" },
+        body: truncateBody("nội dung cũ"),
+      },
+      trashCount: 1,
+    });
+    expect(stat).toContain("QUY TẮC BẮT BUỘC");
+    expect(stat).not.toContain("Tuyển dụng");
+    expect(ctx).toContain("Tuyển dụng");
+    expect(ctx).toContain("u1");
+
+    const orig = [
+      { role: "user", content: "câu 1" },
+      { role: "assistant", content: "trả lời 1" },
+      { role: "user", content: "câu 2", parts: [{ type: "text", text: "câu 2" }] },
+    ];
+    const injected = injectContextIntoMessages(orig, ctx);
+    expect(injected[0]).toEqual(orig[0]);
+    expect(injected[1]).toEqual(orig[1]);
+    expect(injected[2].content).toContain("[NGỮ CẢNH HIỆN TẠI]");
+    expect(injected[2].content).toContain("câu 2");
+    expect((injected[2].parts as { type: string; text: string }[])[0].text).toContain("[NGỮ CẢNH HIỆN TẠI]");
+    expect(orig[2].content).toBe("câu 2");
+  });
+
+  it("detects OpenCode endpoints and resolves session header safely", () => {
+    expect(isOpenCodeBaseUrl("https://opencode.ai/zen/go/v1")).toBe(true);
+    expect(isOpenCodeBaseUrl("https://opencode.ai/zen/v1")).toBe(true);
+    expect(isOpenCodeBaseUrl("https://api.openai.com/v1")).toBe(false);
+    expect(isOpenCodeBaseUrl("")).toBe(false);
+    expect(resolveSessionHeader("  my-session-1  ", "p1")).toBe("my-session-1");
+    expect(resolveSessionHeader("", "p1")).toBe("mize-p1");
+    expect(resolveSessionHeader(null, null)).toBe("mize-global");
+  });
+
+  it("builds OpenCode headers with x-opencode-session and honest User-Agent only for OpenCode URLs", () => {
+    expect(buildOpenCodeHeaders("https://opencode.ai/zen/go/v1", "s-1", "p1")).toEqual({
+      "x-opencode-session": "s-1",
+      "User-Agent": CLIENT_USER_AGENT,
+    });
+    expect(buildOpenCodeHeaders("https://opencode.ai/zen/v1", null, "p2")).toEqual({
+      "x-opencode-session": "mize-p2",
+      "User-Agent": CLIENT_USER_AGENT,
+    });
+    expect(buildOpenCodeHeaders(undefined, "s-1", "p1")).toBeUndefined();
+    expect(buildOpenCodeHeaders("", "s-1", "p1")).toBeUndefined();
+    expect(buildOpenCodeHeaders("https://api.openai.com/v1", "s-1", "p1")).toBeUndefined();
   });
 });
 

@@ -1,4 +1,4 @@
-export interface PageMeta { id: string; title: string; folder: string; parentId: string; updated: string; linksOut: string[]; }
+export interface PageMeta { id: string; title: string; folder: string; parentId: string; updated: string; linksOut: string[]; icon?: string; }
 export interface TrashEntry { id: string; title: string; deletedFrom: string; deletedAt: string; }
 export interface IndexShape { version: 1; updatedAt: string; pages: Record<string, PageMeta>; trash: TrashEntry[]; }
 export function slugify(s: string): string {

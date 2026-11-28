@@ -1,13 +1,23 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronRight,
+  Copy,
+  FileText,
+  FolderInput,
+  FolderPen,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
 import { usePages } from "@/store/usePages";
-import { treeChildren } from "@/lib/pages/selectors";
+import { canReparent, treeChildren, validParentCandidates } from "@/lib/pages/selectors";
 import type { IndexShape, PageMeta, TrashEntry } from "@/lib/pages/types";
-
-// Left navigation tree. Store-driven (reads usePages, fetches via refresh);
-// onSelect is an optional extra callback on top of store.select().
-// Pure hierarchy helpers come from lib/pages/selectors (client-safe).
 
 interface TreeProps {
   onSelect?: (id: string) => void;
@@ -32,9 +42,15 @@ export function Tree({ onSelect }: TreeProps = {}) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [menuOpen, setMenuOpen] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [renameFolder, setRenameFolder] = useState(false);
   const [draft, setDraft] = useState("");
   const [trashOpen, setTrashOpen] = useState(false);
   const [opError, setOpError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [softDeleteTarget, setSoftDeleteTarget] = useState<PageMeta | null>(null);
+  const [moveTarget, setMoveTarget] = useState<PageMeta | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [emptyTarget, setEmptyTarget] = useState<TrashEntry | null>(null);
   const [understood, setUnderstood] = useState(false);
   const firstQ = useRef(true);
@@ -102,6 +118,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
       });
       await refresh(debouncedQ);
       pick(meta.id);
+      setRenameFolder(false);
       setDraft(meta.title);
       setRenaming(meta.id);
     } catch (e) {
@@ -111,13 +128,15 @@ export function Tree({ onSelect }: TreeProps = {}) {
 
   const commitRename = async (id: string) => {
     const title = draft.trim();
+    const withFolder = renameFolder;
     setRenaming(null);
-    if (!title || title === pages[id]?.title) return;
+    setRenameFolder(false);
+    if (!title || (!withFolder && title === pages[id]?.title)) return;
     setOpError(null);
     try {
       await api<PageMeta>(`/api/pages/${id}`, {
         method: "PATCH",
-        body: JSON.stringify({ title }),
+        body: JSON.stringify({ title, ...(withFolder ? { renameFolder: true } : {}) }),
       });
       await refresh(debouncedQ);
     } catch (e) {
@@ -125,9 +144,10 @@ export function Tree({ onSelect }: TreeProps = {}) {
     }
   };
 
-  const removePage = async (page: PageMeta) => {
-    setMenuOpen(null);
-    if (!window.confirm(`Xóa "${page.title}" vào thùng rác?`)) return;
+  const confirmSoftDelete = async () => {
+    if (!softDeleteTarget) return;
+    const page = softDeleteTarget;
+    setSoftDeleteTarget(null);
     setOpError(null);
     try {
       await api(`/api/pages/${page.id}`, { method: "DELETE" });
@@ -137,6 +157,42 @@ export function Tree({ onSelect }: TreeProps = {}) {
       setOpError((e as Error).message);
     }
   };
+
+  const copyId = async (page: PageMeta) => {
+    setMenuOpen(null);
+    try {
+      await navigator.clipboard?.writeText(page.id);
+      setNotice(`Đã sao chép ID: ${page.id}`);
+    } catch {
+      setNotice(`ID trang: ${page.id}`);
+    }
+  };
+
+  const movePageTo = async (id: string, targetParentId: string) => {
+    if (!canReparent(pages, id, targetParentId)) return;
+    if (pages[id]?.parentId === targetParentId) return;
+    setOpError(null);
+    try {
+      await api<PageMeta>(`/api/pages/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ parentId: targetParentId }),
+      });
+      await refresh(debouncedQ);
+      setNotice(
+        targetParentId === "root"
+          ? `Đã chuyển “${pages[id]?.title ?? id}” về gốc`
+          : `Đã chuyển “${pages[id]?.title ?? id}” vào “${pages[targetParentId]?.title ?? targetParentId}”`
+      );
+    } catch (e) {
+      setOpError((e as Error).message);
+    }
+  };
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 2500);
+    return () => clearTimeout(t);
+  }, [notice]);
 
   // R-T9-apis: restore one trash entry (missing parent -> root + Orphan).
   const restoreEntry = async (id: string) => {
@@ -179,6 +235,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
   };
 
   const rowKey = (el: HTMLElement | null, e: React.KeyboardEvent, page: PageMeta, hasKids: boolean) => {
+    if (renaming === page.id) return;
     if (e.key === "Enter") pick(page.id);
     else if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -188,6 +245,18 @@ export function Tree({ onSelect }: TreeProps = {}) {
       focusRow(el, -1);
     } else if (e.key === "ArrowRight" && hasKids && collapsed.has(page.id)) toggle(page.id);
     else if (e.key === "ArrowLeft" && hasKids && !collapsed.has(page.id)) toggle(page.id);
+    else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      void createChild(page.id);
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "r") {
+      e.preventDefault();
+      setRenameFolder(false);
+      setDraft(page.title);
+      setRenaming(page.id);
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault();
+      setSoftDeleteTarget(page);
+    }
   };
 
   const renderRow = (page: PageMeta, depth: number) => {
@@ -196,21 +265,53 @@ export function Tree({ onSelect }: TreeProps = {}) {
     const isCollapsed = collapsed.has(page.id);
     const selected = currentId === page.id;
     return (
-      <div key={page.id}>
+      <div key={page.id} className="relative">
         <div
           data-tree-row
           tabIndex={0}
           role="treeitem"
           aria-selected={selected}
           aria-expanded={kids.length > 0 ? !isCollapsed : undefined}
+          draggable={!searching && renaming !== page.id}
+          onDragStart={(e) => {
+            e.stopPropagation();
+            setDraggingId(page.id);
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", page.id);
+          }}
+          onDragEnd={() => {
+            setDraggingId(null);
+            setDragOverId(null);
+          }}
+          onDragOver={(e) => {
+            if (!draggingId || !canReparent(pages, draggingId, page.id) || pages[draggingId]?.parentId === page.id) {
+              return;
+            }
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "move";
+            if (dragOverId !== page.id) setDragOverId(page.id);
+          }}
+          onDragLeave={() => {
+            if (dragOverId === page.id) setDragOverId(null);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const src = draggingId || e.dataTransfer.getData("text/plain");
+            setDraggingId(null);
+            setDragOverId(null);
+            if (src && canReparent(pages, src, page.id)) void movePageTo(src, page.id);
+          }}
           onClick={() => pick(page.id)}
           onKeyDown={(e) => rowKey(e.currentTarget, e, page, kids.length > 0)}
-          className={`group flex w-full items-center gap-1 rounded-lg px-1.5 py-1 text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-indigo-200 ${
-            selected
-              ? "bg-indigo-50 font-medium text-indigo-950 ring-1 ring-inset ring-indigo-100 dark:bg-indigo-950/40 dark:text-indigo-100 dark:ring-indigo-900"
-              : "hover:bg-stone-100 dark:hover:bg-neutral-800/70"
+          className={`group flex h-[30px] w-full cursor-pointer items-center gap-1 rounded-md pr-1 text-[13px] outline-none transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-indigo-400/50 ${
+            dragOverId === page.id
+              ? "bg-indigo-500/15 ring-1 ring-indigo-500"
+              : selected
+                ? "bg-black/[0.06] font-medium text-zinc-900 dark:bg-white/[0.08] dark:text-zinc-50"
+                : "text-zinc-600 hover:bg-black/[0.04] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.05] dark:hover:text-zinc-100"
           }`}
-          style={{ paddingLeft: `${depth * 16 + 4}px` }}
+          style={{ paddingLeft: `${depth * 14 + 6}px` }}
         >
           <button
             type="button"
@@ -219,14 +320,21 @@ export function Tree({ onSelect }: TreeProps = {}) {
               e.stopPropagation();
               toggle(page.id);
             }}
-            className={`w-4 shrink-0 text-neutral-400 transition-transform duration-200 ${kids.length === 0 ? "invisible" : ""} ${
-              isCollapsed ? "" : "rotate-90"
-            }`}
+            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded text-zinc-400 transition-transform duration-150 hover:text-zinc-700 dark:hover:text-zinc-200 ${
+              kids.length === 0 ? "invisible" : ""
+            } ${isCollapsed ? "" : "rotate-90"}`}
           >
-            ▸
+            <ChevronRight className="h-3 w-3" strokeWidth={2} />
           </button>
-          <span aria-hidden className="shrink-0">
-            📄
+          <span aria-hidden className="flex w-4 shrink-0 items-center justify-center">
+            {page.icon ? (
+              <span className="text-[13px] leading-none">{page.icon}</span>
+            ) : (
+              <FileText
+                className={`h-3.5 w-3.5 ${selected ? "text-zinc-700 dark:text-zinc-200" : "text-zinc-400 dark:text-zinc-500"}`}
+                strokeWidth={1.75}
+              />
+            )}
           </span>
           {renaming === page.id ? (
             <input
@@ -237,57 +345,68 @@ export function Tree({ onSelect }: TreeProps = {}) {
               onKeyDown={(e) => {
                 e.stopPropagation();
                 if (e.key === "Enter") void commitRename(page.id);
-                else if (e.key === "Escape") setRenaming(null);
+                else if (e.key === "Escape") {
+                  setRenaming(null);
+                  setRenameFolder(false);
+                }
               }}
               onBlur={() => void commitRename(page.id)}
-              className="min-w-0 flex-1 rounded border px-1 text-sm"
+              className="min-w-0 flex-1 rounded border border-indigo-400 bg-white px-1.5 py-0.5 text-[13px] text-zinc-900 outline-none dark:bg-zinc-900 dark:text-zinc-100"
             />
           ) : (
             <span className="min-w-0 flex-1 truncate" title={page.title}>
               {page.title}
             </span>
           )}
-          <button
-            type="button"
-            aria-label={`Tạo trang con của ${page.title}`}
-            title="Tạo trang con"
-            onClick={(e) => {
-              e.stopPropagation();
-              void createChild(page.id);
-            }}
-            className="shrink-0 rounded-lg px-1 text-neutral-500 transition hover:bg-stone-200 active:scale-95 dark:hover:bg-neutral-700"
+          <div
+            className={`flex shrink-0 items-center gap-0.5 transition-opacity duration-100 ${
+              menuOpen === page.id
+                ? "opacity-100"
+                : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+            }`}
           >
-            +
-          </button>
-          <button
-            type="button"
-            aria-label={`Tùy chọn cho ${page.title}`}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen === page.id}
-            title="Tùy chọn"
-            onClick={(e) => {
-              e.stopPropagation();
-              setMenuOpen((m) => (m === page.id ? null : page.id));
-            }}
-            className="shrink-0 rounded-lg px-1 text-neutral-500 transition hover:bg-stone-200 active:scale-95 dark:hover:bg-neutral-700"
-          >
-            …
-          </button>
+            <button
+              type="button"
+              aria-label={`Tạo trang con của ${page.title}`}
+              title="Tạo trang con"
+              onClick={(e) => {
+                e.stopPropagation();
+                void createChild(page.id);
+              }}
+              className="flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.06] hover:text-zinc-800 dark:hover:bg-white/[0.1] dark:hover:text-zinc-100"
+            >
+              <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              aria-label={`Tùy chọn cho ${page.title}`}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen === page.id}
+              title="Tùy chọn"
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenuOpen((m) => (m === page.id ? null : page.id));
+              }}
+              className="flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.06] hover:text-zinc-800 dark:hover:bg-white/[0.1] dark:hover:text-zinc-100"
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+          </div>
         </div>
         {menuOpen === page.id && (
           <>
             <div className="fixed inset-0 z-10" onClick={() => setMenuOpen(null)} />
             <div
               role="menu"
-              className="absolute z-20 ml-8 animate-pop-in overflow-hidden rounded-xl border border-neutral-200/80 bg-white shadow-lift dark:border-neutral-700 dark:bg-neutral-900"
-              style={{ marginTop: -4 }}
+              className="absolute right-2 z-20 mt-1 w-48 animate-pop-in overflow-hidden rounded-xl border border-zinc-200/90 bg-white p-1 shadow-popover dark:border-white/[0.1] dark:bg-[#1b1b1f]"
             >
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => void createChild(page.id)}
-                className="block w-full px-3 py-1.5 text-left text-sm transition-colors hover:bg-stone-100 dark:hover:bg-neutral-800"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
               >
+                <Plus className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
                 Tạo trang con
               </button>
               <button
@@ -295,19 +414,62 @@ export function Tree({ onSelect }: TreeProps = {}) {
                 role="menuitem"
                 onClick={() => {
                   setMenuOpen(null);
+                  setRenameFolder(false);
                   setDraft(page.title);
                   setRenaming(page.id);
                 }}
-                className="block w-full px-3 py-1.5 text-left text-sm transition-colors hover:bg-stone-100 dark:hover:bg-neutral-800"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
               >
+                <Pencil className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
                 Đổi tên
               </button>
               <button
                 type="button"
                 role="menuitem"
-                onClick={() => void removePage(page)}
-                className="block w-full px-3 py-1.5 text-left text-sm text-red-600 transition-colors hover:bg-red-50 dark:hover:bg-red-950/50"
+                onClick={() => {
+                  setMenuOpen(null);
+                  setRenameFolder(true);
+                  setDraft(page.title);
+                  setRenaming(page.id);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
               >
+                <FolderPen className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+                Đổi tên kèm folder
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(null);
+                  setMoveTarget(page);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+              >
+                <FolderInput className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+                Di chuyển tới…
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void copyId(page)}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+              >
+                <Copy className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+                <span>Copy ID</span>
+                <span className="ml-auto font-mono text-[10px] text-zinc-400">{page.id}</span>
+              </button>
+              <div className="my-1 border-t border-zinc-100 dark:border-white/[0.06]" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(null);
+                  setSoftDeleteTarget(page);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-red-600 transition-colors hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
+              >
+                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
                 Xóa
               </button>
             </div>
@@ -322,56 +484,125 @@ export function Tree({ onSelect }: TreeProps = {}) {
 
   return (
     <div className="flex h-full flex-col" role="tree" aria-label="Cây trang">
-      <div className="flex items-center gap-1 px-2 pb-1">
-        <input
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Tìm kiếm…"
-          aria-label="Tìm kiếm trang"
-          className="min-w-0 flex-1 rounded-xl border border-neutral-200 bg-white/80 px-2.5 py-1.5 text-sm outline-none transition placeholder:text-neutral-400 focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100 dark:border-neutral-700 dark:bg-neutral-900"
-        />
+      <div className="flex items-center gap-1.5 px-2.5 pb-2">
+        <div className="relative flex min-w-0 flex-1 items-center">
+          <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+          <input
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Tìm trang…"
+            aria-label="Tìm kiếm trang"
+            className="h-8 w-full rounded-lg border border-zinc-200/90 bg-white/80 pl-8 pr-7 text-[13px] text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-500/15 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-indigo-500/60 dark:focus:bg-white/[0.06]"
+          />
+          {q && (
+            <button
+              type="button"
+              onClick={() => setQ("")}
+              aria-label="Xóa tìm kiếm"
+              className="absolute right-1.5 flex h-5 w-5 items-center justify-center rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
         <button
           type="button"
           aria-label="Tạo trang gốc"
           title="Tạo trang gốc"
           onClick={() => void createChild("root")}
-          className="shrink-0 rounded-xl border border-neutral-200 bg-white/70 px-2 py-1 text-sm shadow-sm transition hover:shadow active:scale-95 dark:border-neutral-700 dark:bg-neutral-800"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200/90 bg-white/80 text-zinc-600 shadow-soft transition hover:border-zinc-300 hover:bg-white hover:text-zinc-900 active:scale-95 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
         >
-          +
+          <Plus className="h-4 w-4" strokeWidth={1.75} />
         </button>
       </div>
       {banner && (
-        <div role="alert" className="mx-2 mb-1 rounded-xl border border-red-200 bg-red-50/80 px-2.5 py-1.5 text-xs text-red-700 shadow-soft">
+        <div role="alert" className="mx-2.5 mb-2 rounded-lg border border-red-200 bg-red-50/80 px-2.5 py-1.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
           {banner}{" "}
           <button type="button" className="underline" onClick={() => void refresh(debouncedQ)}>
             Thử lại
           </button>
+          {" · "}
+          <button
+            type="button"
+            className="underline"
+            onClick={() => {
+              void api("/api/pages/rebuild", { method: "POST" })
+                .then(() => {
+                  setOpError(null);
+                  return refresh(debouncedQ);
+                })
+                .catch((e) => setOpError((e as Error).message));
+            }}
+          >
+            Rebuild index
+          </button>
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
+      {notice && (
+        <div role="status" className="mx-2.5 mb-2 rounded-lg border border-indigo-200/80 bg-indigo-50/80 px-2.5 py-1 text-xs text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-200">
+          {notice}
+        </div>
+      )}
+      <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-3">
+        {draggingId && pages[draggingId]?.parentId !== "root" && (
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              if (dragOverId !== "__root__") setDragOverId("__root__");
+            }}
+            onDragLeave={() => {
+              if (dragOverId === "__root__") setDragOverId(null);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              const src = draggingId || e.dataTransfer.getData("text/plain");
+              setDraggingId(null);
+              setDragOverId(null);
+              if (src) void movePageTo(src, "root");
+            }}
+            className={`mx-1 mb-1.5 rounded-md border border-dashed px-2 py-1 text-xs transition ${
+              dragOverId === "__root__"
+                ? "border-indigo-500 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300"
+                : "border-zinc-300 text-zinc-500 dark:border-zinc-700"
+            }`}
+          >
+            Thả vào đây để chuyển về Gốc (Root)
+          </div>
+        )}
         {loading && Object.keys(pages).length === 0 ? (
           <div aria-label="Đang tải" className="space-y-1.5 px-2 pt-1">
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="h-6 animate-pulse rounded-lg bg-neutral-200/70 dark:bg-neutral-800" />
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="h-6 animate-pulse rounded-md bg-zinc-200/70 dark:bg-white/[0.06]" />
             ))}
           </div>
         ) : searching ? (
           flatResults.length === 0 ? (
-            <p className="px-2 pt-1 text-sm text-neutral-500">Không tìm thấy trang nào.</p>
+            <p className="px-2.5 pt-2 text-xs text-zinc-500">Không tìm thấy trang nào.</p>
           ) : (
-            flatResults.map((p) => renderRow(p, 0))
+            <div className="space-y-0.5">
+              <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                Kết quả ({flatResults.length})
+              </div>
+              {flatResults.map((p) => renderRow(p, 0))}
+            </div>
           )
         ) : roots.length === 0 && orphans.length === 0 ? (
-          <p className="px-2 pt-1 text-sm text-neutral-500">Chưa có trang nào. Nhấn + để tạo trang đầu tiên.</p>
+          <p className="px-2.5 pt-2 text-xs leading-relaxed text-zinc-500">
+            Chưa có trang nào. Nhấn <span className="font-semibold">+</span> để tạo trang đầu tiên.
+          </p>
         ) : (
-          <>
+          <div className="space-y-0.5">
+            <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+              Trang
+            </div>
             {roots.map((p) => renderRow(p, 0))}
             {orphans.length > 0 && (
-              <div className="mt-2">
-                <div className="flex items-center gap-1 px-2 text-xs font-semibold uppercase text-amber-600">
+              <div className="mt-3 pt-2">
+                <div className="flex items-center gap-1.5 px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
                   Orphan
                   <span
-                    className="rounded-full bg-amber-100 px-1.5 text-[11px] font-bold text-amber-800 dark:bg-amber-900 dark:text-amber-200"
+                    className="rounded-full bg-amber-100 px-1.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-300"
                     aria-label={`${orphans.length} trang mồ côi`}
                   >
                     {orphans.length}
@@ -380,56 +611,89 @@ export function Tree({ onSelect }: TreeProps = {}) {
                 {orphans.map((p) => renderRow(p, 1))}
               </div>
             )}
-          </>
+          </div>
         )}
         {!searching && (
-          <div className="mt-2 border-t pt-1">
+          <div className="mt-3 border-t border-zinc-200/70 pt-2 dark:border-white/[0.06]">
             <button
               type="button"
               onClick={() => setTrashOpen((v) => !v)}
               aria-expanded={trashOpen}
-              className="flex w-full items-center gap-1 px-2 py-1 text-left text-sm text-neutral-500"
+              className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[12.5px] text-zinc-500 transition hover:bg-black/[0.04] hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.05] dark:hover:text-zinc-200"
             >
-              <span className="w-4">{trashOpen ? "▾" : "▸"}</span>🗑 Thùng rác ({trash.length})
+              <ChevronRight
+                className={`h-3 w-3 shrink-0 transition-transform duration-150 ${trashOpen ? "rotate-90" : ""}`}
+                strokeWidth={2}
+              />
+              <Trash2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+              <span className="flex-1">Thùng rác</span>
+              <span className="rounded bg-black/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 dark:bg-white/[0.07] dark:text-zinc-400">
+                {trash.length}
+              </span>
             </button>
             {trashOpen &&
               (trash.length === 0 ? (
-                <p className="px-6 text-xs text-neutral-400">Thùng rác trống.</p>
+                <p className="px-7 py-1.5 text-xs text-zinc-400">Thùng rác trống.</p>
               ) : (
-                trash.map((t) => {
-                  const title = t.title || t.id;
-                  const from =
-                    t.deletedFrom === "root" ? "gốc" : pages[t.deletedFrom]?.title ?? t.deletedFrom;
-                  return (
-                    <div key={t.id} className="flex items-center gap-1 px-6 py-0.5 text-xs text-neutral-500">
-                      <span className="min-w-0 flex-1 truncate" title={`${title} (từ ${from})`}>
-                        {title} <span className="text-neutral-400">· từ {from}</span>
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`Khôi phục ${title}`}
-                        title="Khôi phục"
-                        onClick={() => void restoreEntry(t.id)}
-                        className="shrink-0 rounded-lg border border-neutral-200 bg-white/70 px-1.5 py-0.5 text-xs shadow-sm transition hover:shadow active:scale-95 dark:border-neutral-700 dark:bg-neutral-800"
+                <div className="mt-1 space-y-0.5">
+                  {trash.map((t) => {
+                    const title = t.title || t.id;
+                    const from =
+                      t.deletedFrom === "root" ? "gốc" : pages[t.deletedFrom]?.title ?? t.deletedFrom;
+                    return (
+                      <div
+                        key={t.id}
+                        className="group flex items-center gap-1 rounded-md py-1 pl-7 pr-1.5 text-xs text-zinc-500 hover:bg-black/[0.03] dark:text-zinc-400 dark:hover:bg-white/[0.04]"
                       >
-                        <span aria-hidden>↩</span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Xóa hẳn ${title}`}
-                        title="Xóa hẳn khỏi đĩa"
-                        onClick={() => openEmpty(t)}
-                        className="shrink-0 rounded-lg border border-red-200 bg-white/70 px-1.5 py-0.5 text-xs text-red-600 shadow-sm transition hover:bg-red-50 hover:shadow active:scale-95 dark:border-red-900 dark:bg-neutral-800 dark:hover:bg-red-950/60"
-                      >
-                        <span aria-hidden>🗑</span>
-                      </button>
-                    </div>
-                  );
-                })
+                        <span className="min-w-0 flex-1 truncate" title={`${title} (từ ${from})`}>
+                          {title} <span className="text-zinc-400 dark:text-zinc-500">· {from}</span>
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Khôi phục ${title}`}
+                          title="Khôi phục"
+                          onClick={() => void restoreEntry(t.id)}
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-zinc-500 transition hover:bg-black/[0.06] hover:text-zinc-900 dark:hover:bg-white/[0.1] dark:hover:text-zinc-100"
+                        >
+                          <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Xóa hẳn ${title}`}
+                          title="Xóa hẳn khỏi đĩa"
+                          onClick={() => openEmpty(t)}
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-red-500 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/60"
+                        >
+                          <Trash2 className="h-3 w-3" strokeWidth={1.75} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
               ))}
           </div>
         )}
       </div>
+      {moveTarget && (
+        <MovePageModal
+          page={moveTarget}
+          candidates={validParentCandidates(pages, moveTarget.id)}
+          onCancel={() => setMoveTarget(null)}
+          onSelect={(newParentId) => {
+            const id = moveTarget.id;
+            setMoveTarget(null);
+            void movePageTo(id, newParentId);
+          }}
+        />
+      )}
+      {softDeleteTarget && (
+        <SoftDeleteConfirm
+          page={softDeleteTarget}
+          affected={countAffected(pages, softDeleteTarget.id)}
+          onCancel={() => setSoftDeleteTarget(null)}
+          onConfirm={() => void confirmSoftDelete()}
+        />
+      )}
       {emptyTarget && (
         <EmptyConfirm
           entry={emptyTarget}
@@ -457,6 +721,126 @@ function countAffected(pages: Record<string, PageMeta>, id: string): number {
   return n;
 }
 
+function MovePageModal({
+  page,
+  candidates,
+  onCancel,
+  onSelect,
+}: {
+  page: PageMeta;
+  candidates: PageMeta[];
+  onCancel: () => void;
+  onSelect: (newParentId: string) => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px]" onClick={onCancel}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Di chuyển ${page.title}`}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") onCancel();
+        }}
+        className="mx-4 flex max-h-[70vh] w-full max-w-sm animate-pop-in flex-col rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#1a1a1e]"
+      >
+        <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Di chuyển “{page.title}” tới:</p>
+        <div className="mt-3 min-h-0 flex-1 space-y-1 overflow-y-auto pr-1 text-[13px]">
+          <button
+            type="button"
+            disabled={page.parentId === "root"}
+            onClick={() => onSelect("root")}
+            className="flex w-full items-center gap-2 rounded-lg border border-zinc-200/80 px-3 py-2 text-left transition hover:bg-zinc-100 disabled:opacity-40 dark:border-white/[0.08] dark:hover:bg-white/[0.06]"
+          >
+            <FolderInput className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+            <span className="flex-1 truncate font-medium">Gốc (Root)</span>
+            {page.parentId === "root" && <span className="text-[11px] text-zinc-400">Hiện tại</span>}
+          </button>
+          {candidates.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              disabled={page.parentId === c.id}
+              onClick={() => onSelect(c.id)}
+              className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left transition hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-white/[0.06]"
+            >
+              {c.icon ? (
+                <span>{c.icon}</span>
+              ) : (
+                <FileText className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+              )}
+              <span className="min-w-0 flex-1 truncate">{c.title}</span>
+              {page.parentId === c.id && <span className="text-[11px] text-zinc-400">Hiện tại</span>}
+            </button>
+          ))}
+        </div>
+        <div className="mt-4 flex justify-end">
+          <button
+            type="button"
+            autoFocus
+            onClick={onCancel}
+            className="rounded-lg border border-zinc-200 px-3 py-1.5 text-[13px] font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:text-zinc-200 dark:hover:bg-white/[0.06]"
+          >
+            Đóng
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SoftDeleteConfirm({
+  page,
+  affected,
+  onCancel,
+  onConfirm,
+}: {
+  page: PageMeta;
+  affected: number;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px]" onClick={onCancel}>
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={`Xóa ${page.title}`}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") onCancel();
+        }}
+        className="mx-4 w-full max-w-sm animate-pop-in rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#1a1a1e]"
+      >
+        <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Chuyển “{page.title}” vào thùng rác?</p>
+        <p className="mt-1.5 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+          Bạn có thể khôi phục lại từ Thùng rác.{" "}
+          {affected > 0
+            ? `${affected} trang con/cháu vẫn giữ nguyên và sẽ hiện ở mục Orphan.`
+            : "Không có trang con nào bị ảnh hưởng."}
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            type="button"
+            autoFocus
+            onClick={onCancel}
+            className="rounded-lg border border-zinc-200 px-3 py-1.5 text-[13px] font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:text-zinc-200 dark:hover:bg-white/[0.06]"
+          >
+            Hủy
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="rounded-lg bg-red-600 px-3 py-1.5 text-[13px] font-medium text-white transition hover:bg-red-700 active:scale-[0.98]"
+          >
+            Vào thùng rác
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // R-T9-empty-confirm: custom 2-step dialog (NOT window.confirm) — names the
 // page, states affected descendants, requires the "Tôi hiểu" checkbox.
 // Closes on Esc (ui-spec §7).
@@ -476,7 +860,7 @@ function EmptyConfirm({
   onConfirm: () => void;
 }) {
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/30" onClick={onCancel}>
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px]" onClick={onCancel}>
       <div
         role="alertdialog"
         aria-modal="true"
@@ -486,16 +870,16 @@ function EmptyConfirm({
         onKeyDown={(e) => {
           if (e.key === "Escape") onCancel();
         }}
-        className="mx-4 w-full max-w-sm animate-pop-in rounded-2xl border border-neutral-200/80 bg-white p-5 shadow-lift dark:border-neutral-700 dark:bg-neutral-900"
+        className="mx-4 w-full max-w-sm animate-pop-in rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#1a1a1e]"
       >
-        <p className="text-sm font-semibold">Xóa hẳn “{entry.title || entry.id}”?</p>
-        <p id="empty-trash-desc" className="mt-1 text-xs text-neutral-600 dark:text-neutral-400">
+        <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Xóa hẳn “{entry.title || entry.id}”?</p>
+        <p id="empty-trash-desc" className="mt-1.5 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
           Trang này sẽ bị xóa khỏi đĩa, không thể khôi phục.{" "}
           {affected > 0
             ? `${affected} trang con/cháu đang mồ côi dưới nó sẽ ở lại gốc.`
             : "Không có trang con/cháu nào bị ảnh hưởng."}
         </p>
-        <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs">
+        <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
           <input
             type="checkbox"
             checked={understood}
@@ -504,12 +888,12 @@ function EmptyConfirm({
           />
           Tôi hiểu, xóa hẳn khỏi đĩa
         </label>
-        <div className="mt-3 flex justify-end gap-2">
+        <div className="mt-4 flex justify-end gap-2">
           <button
             type="button"
             autoFocus
             onClick={onCancel}
-            className="rounded-xl border border-neutral-200 px-3 py-1.5 text-sm shadow-sm transition hover:bg-stone-100 hover:shadow active:scale-95 dark:border-neutral-700 dark:hover:bg-neutral-800"
+            className="rounded-lg border border-zinc-200 px-3 py-1.5 text-[13px] font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:text-zinc-200 dark:hover:bg-white/[0.06]"
           >
             Hủy
           </button>
@@ -518,7 +902,7 @@ function EmptyConfirm({
             disabled={!understood}
             onClick={onConfirm}
             aria-label={`Xác nhận xóa hẳn ${entry.id}`}
-            className="rounded-xl border border-red-600 bg-red-500 px-3 py-1.5 text-sm font-medium text-white shadow-soft transition hover:bg-red-600 hover:shadow active:scale-95 disabled:opacity-40"
+            className="rounded-lg bg-red-600 px-3 py-1.5 text-[13px] font-medium text-white transition hover:bg-red-700 disabled:opacity-40"
           >
             Xóa hẳn
           </button>

@@ -27,7 +27,7 @@ export function memoryAdapters(opts: MemoryAdaptersOptions = {}): PageServiceDep
       for (const [folder, raw] of Array.from(files.entries())) {
         // R-T9-fixwave: mirror of the fs rebuild guard — the fake shares
         // the parse path (parseMain throws on bad YAML), so skip per-file.
-        let meta: { id: string; title: string; parentId: string; created: string; updated: string };
+        let meta: { id: string; title: string; parentId: string; created: string; updated: string; icon?: string };
         let body: string;
         try {
           ({ meta, body } = parseMain(raw));
@@ -43,6 +43,7 @@ export function memoryAdapters(opts: MemoryAdaptersOptions = {}): PageServiceDep
           parentId: meta.parentId,
           updated: meta.updated,
           linksOut: extractLinks(body).map((l) => l.id),
+          ...(meta.icon ? { icon: meta.icon } : {}),
         };
       }
       const next: IndexShape = { version: 1, updatedAt: new Date().toISOString(), pages, trash: stored?.trash ?? [] };

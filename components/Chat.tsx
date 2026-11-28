@@ -1,20 +1,101 @@
 "use client";
 
-// Real AI chat for the Shell right slot (R-T8-chat-ui). Keeps the T5
-// collapse/expand + localStorage behavior (owned by Shell); this component is
-// the panel content: context bar, threaded messages, confirm cards,
-// streaming + stop, error + retry with draft kept.
-//
-// Threads are per-pageId in memory (Map, survives page switches, NOT reload
-// in v1). AI writes already happened server-side via PageService (same path
-// as the autosave PATCH); on tool success the client only converges the open
-// editor through the T6 editorRemote.setBody caret-preserve hook (+ refresh).
-
 import { useEffect, useRef, useState } from "react";
 import { useChat } from "@ai-sdk/react";
 import type { UIMessage } from "ai";
+import {
+  AlertTriangle,
+  ArrowUp,
+  ArrowUpRight,
+  CheckSquare,
+  FileCode,
+  FileSpreadsheet,
+  FileText,
+  GitBranch,
+  Image as ImageIcon,
+  KeyRound,
+  Loader2,
+  Paperclip,
+  RotateCcw,
+  Sparkles,
+  Square,
+  Upload,
+  Wand2,
+  X,
+} from "lucide-react";
 import { usePages } from "@/store/usePages";
+import { computeLineDiff, diffStats } from "@/lib/pages/diff";
 import { formatPageLinkLine } from "@/lib/pages/pagecard";
+import {
+  ACCEPTED_FILE_INPUT,
+  formatFileSize,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  prepareMessagesForStorage,
+  type AttachmentKind,
+  type ChatAttachment,
+} from "@/lib/ai/attachments";
+import { prepareChatFile, type PreparedAttachment } from "@/lib/ai/client-files";
+
+const CHAT_STORAGE_PREFIX = "mize:chat:v1:";
+const CHAT_MAX_MESSAGES = 40;
+
+const QUICK_PROMPTS = [
+  {
+    label: "Tóm tắt trang này",
+    prompt: "Tóm tắt ngắn gọn các ý chính của trang hiện tại.",
+    Icon: FileText,
+  },
+  {
+    label: "Tạo checklist",
+    prompt: "Dựa trên nội dung trang hiện tại, đề xuất và thêm một checklist các việc cần làm cụ thể.",
+    Icon: CheckSquare,
+  },
+  {
+    label: "Chuẩn hóa văn phong",
+    prompt: "Biên tập lại nội dung trang hiện tại cho rõ ràng, mạch lạc hơn nhưng giữ nguyên ý và các thẻ trang con.",
+    Icon: Wand2,
+  },
+  {
+    label: "Tách trang con",
+    prompt: "Đề xuất các phần trong trang hiện tại nên tách thành trang con để dễ quản lý hơn.",
+    Icon: GitBranch,
+  },
+];
+
+function readStoredThread(key: string): UIMessage[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(`${CHAT_STORAGE_PREFIX}${key}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as UIMessage[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredThread(key: string, msgs: UIMessage[]) {
+  if (typeof window === "undefined") return;
+  try {
+    if (msgs.length === 0) {
+      window.localStorage.removeItem(`${CHAT_STORAGE_PREFIX}${key}`);
+      return;
+    }
+    const compact = prepareMessagesForStorage(
+      msgs.slice(-CHAT_MAX_MESSAGES) as (UIMessage & { experimental_attachments?: ChatAttachment[] })[]
+    );
+    window.localStorage.setItem(`${CHAT_STORAGE_PREFIX}${key}`, JSON.stringify(compact));
+  } catch {
+    /* ignore storage quota errors */
+  }
+}
+
+function AttachmentIcon({ kind, className }: { kind: AttachmentKind; className?: string }) {
+  if (kind === "image") return <ImageIcon className={className} strokeWidth={1.75} />;
+  if (kind === "xlsx") return <FileSpreadsheet className={className} strokeWidth={1.75} />;
+  if (kind === "text") return <FileCode className={className} strokeWidth={1.75} />;
+  return <FileText className={className} strokeWidth={1.75} />;
+}
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -55,17 +136,39 @@ export function Chat() {
   }
   const [opError, setOpError] = useState<string | null>(null);
   const [undone, setUndone] = useState<Set<string>>(new Set());
+  const [expandedDiffs, setExpandedDiffs] = useState<Set<string>>(new Set());
+  const [pendingFiles, setPendingFiles] = useState<PreparedAttachment[]>([]);
+  const [processingFiles, setProcessingFiles] = useState(0);
+  const [draggingOver, setDraggingOver] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const dragDepthRef = useRef(0);
+  const pendingFilesRef = useRef<PreparedAttachment[]>([]);
+  pendingFilesRef.current = pendingFiles;
 
-  // Ref mirrors for use inside stable callbacks (onFinish / thread switch).
   const currentIdRef = useRef(currentId);
   currentIdRef.current = currentId;
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
   const includeTreeRef = useRef(includeTree);
   includeTreeRef.current = includeTree;
+  const sessionIdsRef = useRef(new Map<string, string>());
 
-  const chatBody = () => ({ pageId: currentIdRef.current, includeTree: includeTreeRef.current });
+  const getSessionId = (key: string): string => {
+    let sid = sessionIdsRef.current.get(key);
+    if (!sid) {
+      sid = `mize-${key}-${Date.now().toString(36)}`;
+      sessionIdsRef.current.set(key, sid);
+    }
+    return sid;
+  };
+
+  const chatBody = () => ({
+    pageId: currentIdRef.current,
+    includeTree: includeTreeRef.current,
+    sessionId: getSessionId(currentIdRef.current ?? "__none__"),
+  });
 
   const {
     messages,
@@ -114,8 +217,6 @@ export function Chat() {
               typeof r.title === "string" &&
               r.id === currentIdRef.current
             ) {
-              // R-T9-title: AI rename of the open page converges the header
-              // input through setTitleRemote (banner when focused).
               const { editorRemote } = await import("./Editor");
               editorRemote.setTitle?.(r.title);
             }
@@ -141,21 +242,116 @@ export function Chat() {
   const stopRef = useRef(stop);
   stopRef.current = stop;
 
-  // Per-pageId threads (in-memory Map; switching pages keeps each thread).
   const threadsRef = useRef(new Map<string, { messages: UIMessage[]; input: string }>());
-  const curKeyRef = useRef<string>("__none__");
+  const curKeyRef = useRef<string | null>(null);
   const threadKey = currentId ?? "__none__";
   useEffect(() => {
     const prev = curKeyRef.current;
     if (prev === threadKey) return;
-    if (statusRef.current === "streaming" || statusRef.current === "submitted") stopRef.current();
-    threadsRef.current.set(prev, { messages: messagesRef.current, input: inputRef.current });
-    const t = threadsRef.current.get(threadKey);
-    setMessages(t?.messages ?? []);
-    setInput(t?.input ?? "");
+    if (prev !== null) {
+      if (statusRef.current === "streaming" || statusRef.current === "submitted") stopRef.current();
+      threadsRef.current.set(prev, { messages: messagesRef.current, input: inputRef.current });
+      writeStoredThread(prev, messagesRef.current);
+    }
+    let t = threadsRef.current.get(threadKey);
+    if (!t) {
+      const saved = readStoredThread(threadKey);
+      t = { messages: saved, input: "" };
+      threadsRef.current.set(threadKey, t);
+    }
+    setMessages(t.messages);
+    setInput(t.input);
+    setPendingFiles([]);
+    if (textareaRef.current) textareaRef.current.style.height = "";
     curKeyRef.current = threadKey;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadKey]);
+
+  useEffect(() => {
+    if (status === "ready" && curKeyRef.current) {
+      threadsRef.current.set(curKeyRef.current, { messages, input });
+      writeStoredThread(curKeyRef.current, messages);
+    }
+  }, [messages, input, status]);
+
+  const clearCurrentThread = () => {
+    if (status === "streaming" || status === "submitted") stop();
+    setMessages([]);
+    setInput("");
+    setPendingFiles([]);
+    if (textareaRef.current) textareaRef.current.style.height = "";
+    sessionIdsRef.current.set(threadKey, `mize-${threadKey}-${Date.now().toString(36)}`);
+    threadsRef.current.set(threadKey, { messages: [], input: "" });
+    writeStoredThread(threadKey, []);
+  };
+
+  async function addFiles(fileList: FileList | File[]) {
+    const incoming = Array.from(fileList);
+    if (incoming.length === 0) return;
+    const remaining = MAX_ATTACHMENTS_PER_MESSAGE - pendingFilesRef.current.length;
+    if (remaining <= 0) {
+      setOpError(`Tối đa ${MAX_ATTACHMENTS_PER_MESSAGE} tệp đính kèm cho mỗi tin nhắn.`);
+      return;
+    }
+    const batch = incoming.slice(0, remaining);
+    if (incoming.length > remaining) {
+      setOpError(`Chỉ nhận thêm ${remaining} tệp (tối đa ${MAX_ATTACHMENTS_PER_MESSAGE} tệp mỗi tin nhắn).`);
+    }
+
+    setProcessingFiles((n) => n + batch.length);
+    try {
+      const results = await Promise.allSettled(batch.map((f) => prepareChatFile(f)));
+      const ok: PreparedAttachment[] = [];
+      const errors: string[] = [];
+      for (const res of results) {
+        if (res.status === "fulfilled") ok.push(res.value);
+        else errors.push(res.reason instanceof Error ? res.reason.message : "Không thể xử lý tệp.");
+      }
+      if (ok.length > 0) {
+        setPendingFiles((prev) => [...prev, ...ok].slice(0, MAX_ATTACHMENTS_PER_MESSAGE));
+      }
+      if (errors.length > 0) {
+        setOpError(errors[0]);
+      }
+    } finally {
+      setProcessingFiles((n) => Math.max(0, n - batch.length));
+    }
+  }
+
+  function removePendingFile(id: string) {
+    setPendingFiles((prev) => prev.filter((f) => f.id !== id));
+  }
+
+  function submitMessage(e?: React.SyntheticEvent) {
+    if (busy || processingFiles > 0) return;
+    const trimmed = input.trim();
+    const atts = pendingFiles.map((f) => f.attachment);
+    if (!trimmed && atts.length === 0) return;
+
+    setPendingFiles([]);
+    if (textareaRef.current) textareaRef.current.style.height = "";
+
+    const body = chatBody();
+    const experimental_attachments = atts.length > 0 ? atts : undefined;
+
+    if (trimmed) {
+      handleSubmit(e, { body, experimental_attachments });
+    } else if (experimental_attachments) {
+      void append(
+        { role: "user", content: "Hãy xem và phân tích tệp đính kèm." },
+        { body, experimental_attachments }
+      );
+    }
+  }
+
+  const toggleDiff = (id: string) => {
+    setExpandedDiffs((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   useEffect(() => {
     refreshHasKey();
@@ -181,9 +377,6 @@ export function Chat() {
     return () => clearTimeout(t);
   }, [opError]);
 
-  // R-T8-merge: after createSubPage 200 the CLIENT inserts the [[page:]] card
-  // line into the parent (same as the T6 slash-create flow). No-op when the
-  // line is already there (e.g. the model added it itself via updateContent).
   async function insertCardLine(parentId: string, childId: string, childTitle: string) {
     const detail = await api<{ body: string }>(`/api/pages/${parentId}`);
     if (detail.body.includes(`[[page:${childId}|`)) return;
@@ -216,53 +409,192 @@ export function Chat() {
   const current = currentId ? pages[currentId] : undefined;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
+    <div
+      className="relative flex min-h-0 flex-1 flex-col gap-2.5"
+      onDragEnter={(e) => {
+        if (!e.dataTransfer?.types?.includes("Files")) return;
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setDraggingOver(true);
+      }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer?.types?.includes("Files")) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+      }}
+      onDragLeave={(e) => {
+        if (!e.dataTransfer?.types?.includes("Files")) return;
+        e.preventDefault();
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setDraggingOver(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer?.files?.length) return;
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setDraggingOver(false);
+        void addFiles(e.dataTransfer.files);
+      }}
+    >
+      {draggingOver && (
+        <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-indigo-400 bg-indigo-50/90 text-xs font-medium text-indigo-700 backdrop-blur-[1px] dark:border-indigo-500 dark:bg-indigo-950/80 dark:text-indigo-200">
+          <Upload className="h-5 w-5" strokeWidth={1.75} />
+          <span>Thả tệp hoặc ảnh để đính kèm</span>
+        </div>
+      )}
       {hasKey === false && (
-        <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-xs text-amber-800 shadow-soft">
-          Chưa cấu hình API key cho AI. Bấm <code>⚙ Cài đặt</code> ở góc trái bên dưới
-          để nhập key (lưu vào <code>settings.json</code>, không commit).
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-200/90 bg-amber-50/70 p-2.5 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200"
+        >
+          <div className="flex items-start gap-2">
+            <KeyRound className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" strokeWidth={1.75} />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <p className="leading-relaxed">Chưa có API key. Thêm key để dùng trợ lý AI.</p>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new Event("mize:open-settings"))}
+                className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-white/80 px-2 py-0.5 text-[11px] font-medium text-amber-900 transition hover:bg-amber-100 dark:border-amber-800 dark:bg-transparent dark:text-amber-200 dark:hover:bg-amber-900/50"
+              >
+                Mở Cài đặt
+                <ArrowUpRight className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
       <div className="flex items-center gap-1.5 text-xs" aria-label="Ngữ cảnh chat">
-        <select
-          value={currentId ?? ""}
-          onChange={(e) => select(e.target.value || null)}
-          aria-label="Trang ngữ cảnh"
-          title="Trang ngữ cảnh"
-          className="min-w-0 flex-1 rounded border bg-transparent px-1 py-1"
-        >
-          <option value="">(không có trang)</option>
-          {sortedPages.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.title}
+        <div className="relative flex min-w-0 flex-1 items-center rounded-lg border border-zinc-200/80 bg-white/80 px-2 py-1 dark:border-white/[0.08] dark:bg-white/[0.04]">
+          <FileText className="mr-1.5 h-3 w-3 shrink-0 text-zinc-400" strokeWidth={1.75} />
+          <select
+            value={currentId ?? ""}
+            onChange={(e) => select(e.target.value || null)}
+            aria-label="Trang ngữ cảnh"
+            title="Trang ngữ cảnh"
+            className="min-w-0 flex-1 bg-transparent text-xs font-medium text-zinc-700 outline-none dark:text-zinc-200"
+          >
+            <option value="" className="dark:bg-zinc-900">
+              (không có trang)
             </option>
-          ))}
-        </select>
-        <label className="flex shrink-0 items-center gap-1 text-neutral-500" title="Kèm cây trang thu gọn trong prompt">
-          <input type="checkbox" checked={includeTree} onChange={(e) => setIncludeTree(e.target.checked)} />
-          cây
-        </label>
+            {sortedPages.map((p) => (
+              <option key={p.id} value={p.id} className="dark:bg-zinc-900">
+                {p.title}
+              </option>
+            ))}
+          </select>
+        </div>
+        <button
+          type="button"
+          onClick={() => setIncludeTree((v) => !v)}
+          aria-pressed={includeTree}
+          title="Kèm cây trang thu gọn trong prompt"
+          className={`shrink-0 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+            includeTree
+              ? "border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-700/60 dark:bg-indigo-950/50 dark:text-indigo-300"
+              : "border-zinc-200/80 bg-white/60 text-zinc-500 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-400"
+          }`}
+        >
+          Cây
+        </button>
+        {messages.length > 0 && (
+          <button
+            type="button"
+            onClick={clearCurrentThread}
+            title="Cuộc trò chuyện mới"
+            aria-label="Cuộc trò chuyện mới"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-200/80 bg-white/80 text-zinc-500 transition hover:bg-white hover:text-zinc-900 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-400 dark:hover:text-zinc-100"
+          >
+            <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
+          </button>
+        )}
       </div>
 
-      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto text-sm" aria-live="polite" aria-label="Hội thoại">
+      <div
+        ref={listRef}
+        className="min-h-0 flex-1 overflow-y-auto pr-0.5 text-[13px]"
+        aria-live="polite"
+        aria-label="Hội thoại"
+      >
         {messages.length === 0 && (
-          <div className="text-xs text-neutral-500">
-            <p>{current ? `Hỏi về “${current.title}”, hoặc nhờ tạo/sửa/xóa trang.` : "Mở một trang để chat có ngữ cảnh."}</p>
-            <p className="mt-0.5">Lịch sử chat chỉ giữ trong phiên này.</p>
+          <div className="space-y-2.5 pt-2">
+            <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+              {current
+                ? `Hỏi hoặc nhờ AI biên tập “${current.title}”.`
+                : "Mở một trang ở cây bên trái để trò chuyện theo ngữ cảnh."}
+            </p>
+            {current && (
+              <div className="flex flex-col gap-1.5">
+                {QUICK_PROMPTS.map(({ label, prompt, Icon }) => (
+                  <button
+                    key={label}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void append({ role: "user", content: prompt }, { body: chatBody() })}
+                    className="group flex items-center gap-2 rounded-lg border border-zinc-200/80 bg-white/80 px-2.5 py-2 text-left text-xs font-medium text-zinc-700 transition hover:border-zinc-300 hover:bg-white active:scale-[0.99] disabled:opacity-50 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-200 dark:hover:border-white/[0.15] dark:hover:bg-white/[0.06]"
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0 text-zinc-400 group-hover:text-indigo-500 dark:group-hover:text-indigo-400" strokeWidth={1.75} />
+                    <span className="flex-1 truncate">{label}</span>
+                    <ArrowUpRight className="h-3 w-3 text-zinc-300 transition group-hover:text-zinc-500 dark:text-zinc-600" strokeWidth={1.75} />
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
         {messages.map((m) => (
-          <div key={m.id} className="mb-2.5 animate-fade-in">
-            <div className="mb-0.5 text-[11px] font-semibold text-neutral-500">{m.role === "user" ? "Bạn" : "AI"}</div>
+          <div key={m.id} className="mb-3 animate-fade-in">
+            <div className="mb-1 flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+              {m.role === "user" ? "Bạn" : "AI"}
+            </div>
             {m.role === "user" ? (
-              <p className="whitespace-pre-wrap rounded-2xl rounded-br-md border border-indigo-100 bg-indigo-50/70 px-3 py-1.5 shadow-soft dark:border-indigo-900 dark:bg-indigo-950/40">{messageText(m)}</p>
+              <div className="flex flex-col gap-1.5 rounded-xl bg-zinc-900 px-3 py-2 text-[13px] leading-relaxed text-white dark:bg-indigo-600">
+                {Array.isArray(m.experimental_attachments) && m.experimental_attachments.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {m.experimental_attachments.map((att, idx) => {
+                      const isImg =
+                        typeof att.contentType === "string" &&
+                        att.contentType.startsWith("image/") &&
+                        typeof att.url === "string" &&
+                        att.url.startsWith("data:image/");
+                      if (isImg) {
+                        return (
+                          <div key={`${att.name ?? "img"}-${idx}`} className="overflow-hidden rounded-lg border border-white/15 bg-black/20">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={att.url}
+                              alt={att.name ?? "Ảnh đính kèm"}
+                              className="max-h-40 max-w-full object-contain"
+                            />
+                            {att.name && (
+                              <p className="truncate px-1.5 py-0.5 text-[10px] text-white/80">{att.name}</p>
+                            )}
+                          </div>
+                        );
+                      }
+                      return (
+                        <span
+                          key={`${att.name ?? "file"}-${idx}`}
+                          className="inline-flex max-w-full items-center gap-1 rounded-md bg-white/15 px-2 py-0.5 text-[11px] text-white/95"
+                        >
+                          <FileText className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+                          <span className="truncate">{att.name ?? "Tệp đính kèm"}</span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+                {messageText(m) && <p className="whitespace-pre-wrap">{messageText(m)}</p>}
+              </div>
             ) : (
-              <div className="flex flex-col gap-1">
+              <div className="flex flex-col gap-1.5">
                 {(m.parts ?? []).map((part, i) => {
                   if (part.type === "text") {
                     return (
-                      <p key={i} className="whitespace-pre-wrap rounded-2xl rounded-bl-md border border-neutral-200/70 bg-white px-3 py-1.5 shadow-soft dark:border-neutral-700 dark:bg-neutral-900">
+                      <p
+                        key={i}
+                        className="whitespace-pre-wrap rounded-xl border border-zinc-200/80 bg-white px-3 py-2 text-[13px] leading-relaxed text-zinc-800 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-100"
+                      >
                         {part.text}
                       </p>
                     );
@@ -271,8 +603,9 @@ export function Chat() {
                   const inv = part.toolInvocation;
                   if (inv.state === "partial-call" || inv.state === "call") {
                     return (
-                      <p key={i} className="text-xs text-neutral-500">
-                        🔧 {inv.toolName}…
+                      <p key={i} className="flex items-center gap-1.5 text-xs text-zinc-400">
+                        <Sparkles className="h-3 w-3 animate-pulse text-indigo-500" />
+                        Đang chạy {inv.toolName}…
                       </p>
                     );
                   }
@@ -280,7 +613,7 @@ export function Chat() {
                   if (!r) return null;
                   if (typeof r.error === "string") {
                     return (
-                      <p key={i} className="rounded-xl border border-red-200 bg-red-50/80 px-2 py-1 text-xs text-red-700 shadow-soft">
+                      <p key={i} className="rounded-lg border border-red-200 bg-red-50/80 px-2.5 py-1.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
                         Lỗi {inv.toolName}: {String(r.error)}
                         {typeof r.currentBody === "string" ? " (đã rebase — model sẽ thử lại)" : ""}
                       </p>
@@ -291,32 +624,37 @@ export function Chat() {
                     const summary =
                       inv.toolName === "moveToTrash"
                         ? `xóa trang “${String(preview.title ?? preview.id)}”`
-                        : `đổi tên “${String(preview.id)}” kèm folder`;
+                        : inv.toolName === "movePage"
+                          ? `di chuyển trang “${String(preview.title ?? preview.id)}” sang “${String(preview.toParentTitle ?? preview.toParentId)}”`
+                          : `đổi tên “${String(preview.id)}” kèm folder`;
                     return (
                       <div
                         key={i}
-                        className="rounded-xl border border-amber-200 bg-amber-50/70 px-2 py-1 text-xs shadow-soft"
+                        className="rounded-xl border border-amber-200/90 bg-amber-50/70 p-2.5 text-xs dark:border-amber-900/60 dark:bg-amber-950/30"
                         role="group"
                         aria-label="Xác nhận thao tác"
                       >
-                        <p className="font-semibold text-amber-800">Cần xác nhận: {summary}</p>
-                        <ul className="mt-0.5 text-neutral-600">
+                        <div className="flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-200">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                          <span>Cần xác nhận: {summary}</span>
+                        </div>
+                        <ul className="mt-1 space-y-0.5 text-[11px] text-zinc-600 dark:text-zinc-400">
                           {Object.entries(preview).map(([k, v]) => (
-                            <li key={k}>
+                            <li key={k} className="font-mono">
                               {k}: {String(v)}
                             </li>
                           ))}
                         </ul>
-                        <div className="mt-1 flex gap-1">
+                        <div className="mt-2 flex gap-1.5">
                           <button
                             type="button"
                             onClick={() =>
                               void append(
                                 { role: "user", content: `Xác nhận thực hiện: ${summary}.` },
-                                { body: chatBody() },
+                                { body: chatBody() }
                               )
                             }
-                            className="rounded-lg border border-amber-400 px-2 py-0.5 font-medium shadow-sm transition hover:bg-amber-100 hover:shadow active:scale-95"
+                            className="rounded-md bg-amber-500 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-amber-600"
                           >
                             Xác nhận
                           </button>
@@ -325,10 +663,10 @@ export function Chat() {
                             onClick={() =>
                               void append(
                                 { role: "user", content: "Hủy bỏ, không thực hiện thao tác đó." },
-                                { body: chatBody() },
+                                { body: chatBody() }
                               )
                             }
-                            className="rounded-lg border border-neutral-200 px-2 py-0.5 transition hover:bg-white hover:shadow active:scale-95 dark:border-neutral-700"
+                            className="rounded-md border border-zinc-200 bg-white/80 px-2.5 py-1 text-xs text-zinc-700 transition hover:bg-white dark:border-white/[0.1] dark:bg-transparent dark:text-zinc-300"
                           >
                             Hủy
                           </button>
@@ -342,39 +680,91 @@ export function Chat() {
                     if (typeof metaId !== "string") return null;
                     const title = typeof meta?.title === "string" ? meta.title : metaId;
                     const undoneKey = inv.toolCallId;
+                    const hasPrev = typeof r.prevBody === "string";
+                    const diffLines = hasPrev ? computeLineDiff(r.prevBody as string, r.body) : [];
+                    const stats = hasPrev ? diffStats(diffLines) : { added: 0, removed: 0 };
+                    const showDiff = expandedDiffs.has(undoneKey);
                     return (
-                      <div key={i} className="rounded-xl border border-neutral-200/70 bg-white px-2 py-1 text-xs shadow-soft" role="group" aria-label="Kết quả cập nhật">
-                        <p>
-                          Đã cập nhật nội dung “{title}”.
-                          {!undone.has(undoneKey) && typeof r.prevBody === "string" && (
+                      <div
+                        key={i}
+                        className="rounded-xl border border-zinc-200/80 bg-white px-2.5 py-2 text-xs dark:border-white/[0.08] dark:bg-white/[0.04]"
+                        role="group"
+                        aria-label="Kết quả cập nhật"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="min-w-0 flex-1 font-medium text-zinc-800 dark:text-zinc-100">
+                            Đã cập nhật “{title}”
+                          </span>
+                          {hasPrev && (
+                            <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] dark:bg-white/[0.07]">
+                              <span className="text-emerald-600 dark:text-emerald-400">+{stats.added}</span>{" "}
+                              <span className="text-red-600 dark:text-red-400">-{stats.removed}</span>
+                            </span>
+                          )}
+                          {hasPrev && (stats.added > 0 || stats.removed > 0) && (
+                            <button
+                              type="button"
+                              onClick={() => toggleDiff(undoneKey)}
+                              className="font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                            >
+                              {showDiff ? "Ẩn diff" : "Xem diff"}
+                            </button>
+                          )}
+                          {!undone.has(undoneKey) && hasPrev && (
                             <button
                               type="button"
                               onClick={() => void undoUpdate(metaId, r.prevBody as string, undoneKey)}
-                              className="ml-1 underline hover:text-neutral-600"
+                              className="text-zinc-500 underline hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
                             >
                               Hoàn tác
                             </button>
                           )}
-                        </p>
+                        </div>
+                        {showDiff && (
+                          <div className="mt-2 max-h-48 overflow-auto rounded-lg border border-zinc-200/80 bg-zinc-50 p-1.5 font-mono text-[11px] leading-relaxed dark:border-white/[0.08] dark:bg-[#0c0c0e]">
+                            {diffLines
+                              .filter((l) => l.kind !== "same")
+                              .map((l, idx) => (
+                                <div
+                                  key={idx}
+                                  className={
+                                    l.kind === "add"
+                                      ? "bg-emerald-500/15 px-1.5 text-emerald-800 dark:text-emerald-300"
+                                      : "bg-red-500/15 px-1.5 text-red-700 line-through dark:text-red-300"
+                                  }
+                                >
+                                  {l.kind === "add" ? "+ " : "- "}
+                                  {l.text || " "}
+                                </div>
+                              ))}
+                          </div>
+                        )}
                       </div>
+                    );
+                  }
+                  if (inv.toolName === "movePage" && typeof r.title === "string") {
+                    return (
+                      <p key={i} className="text-xs text-zinc-500 dark:text-zinc-400">
+                        Đã di chuyển trang “{r.title}”.
+                      </p>
                     );
                   }
                   if (inv.toolName === "createSubPage" && typeof r.title === "string") {
                     return (
-                      <p key={i} className="text-xs text-neutral-600">
+                      <p key={i} className="text-xs text-zinc-500 dark:text-zinc-400">
                         Đã tạo trang con “{r.title}” (đã chèn thẻ vào trang cha).
                       </p>
                     );
                   }
                   if (inv.toolName === "moveToTrash" && typeof r.id === "string") {
                     return (
-                      <p key={i} className="text-xs text-neutral-600">
+                      <p key={i} className="text-xs text-zinc-500 dark:text-zinc-400">
                         Đã xóa trang {r.id} vào thùng rác.
                       </p>
                     );
                   }
                   return (
-                    <p key={i} className="text-xs text-neutral-600">
+                    <p key={i} className="text-xs text-zinc-500 dark:text-zinc-400">
                       {inv.toolName}: xong.
                     </p>
                   );
@@ -383,16 +773,21 @@ export function Chat() {
             )}
           </div>
         ))}
-        {busy && <p className="text-xs text-neutral-500">AI đang trả lời…</p>}
+        {busy && (
+          <p className="flex items-center gap-1.5 text-xs text-zinc-400">
+            <Sparkles className="h-3 w-3 animate-pulse text-indigo-500" />
+            AI đang trả lời…
+          </p>
+        )}
       </div>
 
       {opError && (
-        <div role="alert" className="rounded-xl border border-red-200 bg-red-50/80 px-2.5 py-1.5 text-xs text-red-700 shadow-soft">
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50/80 px-2.5 py-1.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
           {opError}
         </div>
       )}
       {error && (
-        <div role="alert" className="rounded-xl border border-red-200 bg-red-50/80 px-2.5 py-1.5 text-xs text-red-700 shadow-soft">
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50/80 px-2.5 py-1.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
           Lỗi chat: {error.message}{" "}
           <button
             type="button"
@@ -404,35 +799,140 @@ export function Chat() {
         </div>
       )}
 
+      {(pendingFiles.length > 0 || processingFiles > 0) && (
+        <div className="flex flex-wrap gap-1.5" aria-label="Tệp chờ gửi">
+          {pendingFiles.map((item) =>
+            item.previewUrl ? (
+              <div
+                key={item.id}
+                className="group relative flex items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white p-1 pr-6 shadow-soft dark:border-white/[0.1] dark:bg-white/[0.04]"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={item.previewUrl}
+                  alt={item.name}
+                  className="h-9 w-9 shrink-0 rounded object-cover"
+                />
+                <div className="min-w-0 max-w-[130px]">
+                  <p className="truncate text-[11px] font-medium text-zinc-800 dark:text-zinc-200">{item.name}</p>
+                  <p className="text-[10px] text-zinc-400">
+                    {item.label} · {formatFileSize(item.sizeBytes)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => removePendingFile(item.id)}
+                  aria-label={`Gỡ ${item.name}`}
+                  className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-zinc-100 text-zinc-500 transition hover:bg-zinc-200 hover:text-zinc-800 dark:bg-white/[0.1] dark:text-zinc-300 dark:hover:bg-white/[0.2]"
+                >
+                  <X className="h-2.5 w-2.5" strokeWidth={2} />
+                </button>
+              </div>
+            ) : (
+              <div
+                key={item.id}
+                className="flex max-w-full items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-2 py-1 text-[11px] shadow-soft dark:border-white/[0.1] dark:bg-white/[0.04]"
+              >
+                <AttachmentIcon kind={item.kind} className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                <span className="max-w-[140px] truncate font-medium text-zinc-800 dark:text-zinc-200">{item.name}</span>
+                <span className="shrink-0 text-[10px] text-zinc-400">
+                  {item.label} · {formatFileSize(item.sizeBytes)}
+                  {item.truncated ? " · đã cắt bớt" : ""}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => removePendingFile(item.id)}
+                  aria-label={`Gỡ ${item.name}`}
+                  className="ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/[0.1] dark:hover:text-zinc-200"
+                >
+                  <X className="h-2.5 w-2.5" strokeWidth={2} />
+                </button>
+              </div>
+            )
+          )}
+          {processingFiles > 0 && (
+            <div className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/80 bg-zinc-50 px-2 py-1 text-[11px] text-zinc-500 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-400">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              <span>Đang xử lý {processingFiles} tệp…</span>
+            </div>
+          )}
+        </div>
+      )}
+
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          handleSubmit(e, { body: chatBody() });
+          submitMessage(e);
         }}
-        className="flex gap-1"
+        className="flex items-end gap-1.5 rounded-xl border border-zinc-200/90 bg-white p-1.5 shadow-soft focus-within:border-indigo-400 focus-within:ring-2 focus-within:ring-indigo-500/15 dark:border-white/[0.1] dark:bg-white/[0.04] dark:focus-within:border-indigo-500/60"
       >
         <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept={ACCEPTED_FILE_INPUT}
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files?.length) void addFiles(e.target.files);
+            e.target.value = "";
+          }}
+        />
+        <button
+          type="button"
+          disabled={busy || pendingFiles.length >= MAX_ATTACHMENTS_PER_MESSAGE}
+          onClick={() => fileInputRef.current?.click()}
+          aria-label="Đính kèm tệp hoặc ảnh"
+          title={`Đính kèm tệp hoặc ảnh (tối đa ${MAX_ATTACHMENTS_PER_MESSAGE} tệp)`}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-35 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+        >
+          <Paperclip className="h-3.5 w-3.5" strokeWidth={1.85} />
+        </button>
+        <textarea
+          ref={textareaRef}
+          rows={1}
           value={input}
-          onChange={handleInputChange}
-          placeholder="Nhắn cho AI…"
+          onChange={(e) => {
+            handleInputChange(e);
+            const el = e.currentTarget;
+            el.style.height = "auto";
+            el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              submitMessage(e);
+            }
+          }}
+          onPaste={(e) => {
+            const files = e.clipboardData?.files;
+            if (files && files.length > 0) {
+              e.preventDefault();
+              void addFiles(files);
+            }
+          }}
+          placeholder="Nhắn cho AI hoặc thả tệp, ảnh…"
           aria-label="Nhắn cho AI"
-          className="min-w-0 flex-1 rounded-xl border border-neutral-200 bg-white/80 px-2.5 py-1.5 text-sm outline-none transition placeholder:text-neutral-400 focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100 dark:border-neutral-700 dark:bg-neutral-900"
+          className="max-h-28 min-w-0 flex-1 resize-none bg-transparent px-1 py-1 text-[13px] leading-relaxed text-zinc-900 outline-none placeholder:text-zinc-400 dark:text-zinc-100 dark:placeholder:text-zinc-500"
         />
         {busy ? (
           <button
             type="button"
             onClick={() => stop()}
-            className="shrink-0 rounded-xl border border-neutral-200 px-2.5 py-1.5 text-sm shadow-sm transition hover:shadow active:scale-95 dark:border-neutral-700"
+            aria-label="Dừng"
+            title="Dừng"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-zinc-200 text-zinc-800 transition hover:bg-zinc-300 dark:bg-white/[0.12] dark:text-zinc-100"
           >
-            Dừng
+            <Square className="h-3 w-3 fill-current" />
           </button>
         ) : (
           <button
             type="submit"
-            disabled={!input.trim()}
-            className="shrink-0 rounded-xl border border-neutral-200 bg-white/70 px-2.5 py-1.5 text-sm shadow-sm transition hover:shadow active:scale-95 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-800"
+            disabled={processingFiles > 0 || (!input.trim() && pendingFiles.length === 0)}
+            aria-label="Gửi"
+            title="Gửi"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-white transition hover:bg-zinc-800 active:scale-95 disabled:opacity-30 dark:bg-indigo-500 dark:hover:bg-indigo-400"
           >
-            Gửi
+            <ArrowUp className="h-3.5 w-3.5" strokeWidth={2.25} />
           </button>
         )}
       </form>

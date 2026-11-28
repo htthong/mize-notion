@@ -6,7 +6,7 @@ import type { IndexStore, TrashStore } from "./ports";
 
 // R-T5-selectors: searchPages/treeChildren moved verbatim to selectors.ts
 // (pure, client-safe). Re-exported here so existing call sites keep working.
-export { searchPages, treeChildren } from "./selectors";
+export { backlinksOf, canReparent, searchPages, treeChildren, validParentCandidates } from "./selectors";
 
 export async function saveIndexAtomic(root: string, idx: IndexShape) {
   const dir = path.join(root, ".mize");
@@ -120,7 +120,7 @@ export async function rebuildIndex(root: string): Promise<IndexShape> {
     // R-T9-fixwave: one hand-edited file with unparseable YAML must not
     // abort the whole rebuild (gray-matter throws). Skip it like any
     // other invalid-frontmatter file.
-    let meta: { id: string; title: string; parentId: string; created: string; updated: string };
+    let meta: { id: string; title: string; parentId: string; created: string; updated: string; icon?: string };
     let body: string;
     try {
       ({ meta, body } = parseMain(raw));
@@ -137,6 +137,7 @@ export async function rebuildIndex(root: string): Promise<IndexShape> {
       parentId: meta.parentId,
       updated: meta.updated,
       linksOut: extractLinks(body).map((l) => l.id),
+      ...(meta.icon ? { icon: meta.icon } : {}),
     };
   }
   const idx: IndexShape = { version: 1, updatedAt: new Date().toISOString(), pages, trash: await readCarriedTrash(root) };

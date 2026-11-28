@@ -1,6 +1,7 @@
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import { PageService } from "../lib/pages/service";
 import type { PageServiceDeps } from "../lib/pages/service";
+import { parseMain } from "../lib/pages/frontmatter";
 import { pageFolder } from "../lib/pages/types";
 import { memoryAdapters } from "./fakes/memory-adapters";
 
@@ -158,6 +159,24 @@ export function pagesContract(label: string, make: () => Promise<ContractFixture
       await expect(svc.moveToTrash("nope")).rejects.toThrow();
       await expect(svc.restorePage("nope")).rejects.toThrow();
       await expect(svc.unlinkChild("nope", "nope2")).rejects.toThrow();
+    });
+
+    it("setIcon sets and clears optional icon in frontmatter and index", async () => {
+      const { svc, deps } = fx;
+      const p = await svc.createPage("Icon Page", "root");
+      const m1 = await svc.setIcon(p.id, "🎯");
+      expect(m1.icon).toBe("🎯");
+      expect((await deps.index.load())?.pages[p.id]?.icon).toBe("🎯");
+      const rawWithIcon = await deps.pages.read(p.folder);
+      expect(rawWithIcon).toContain("icon:");
+      expect(parseMain(rawWithIcon!).meta.icon).toBe("🎯");
+      const rebuilt = await deps.index.rebuild();
+      expect(rebuilt.pages[p.id]?.icon).toBe("🎯");
+
+      const m2 = await svc.setIcon(p.id, null);
+      expect(m2.icon).toBeUndefined();
+      expect((await deps.index.load())?.pages[p.id]?.icon).toBeUndefined();
+      expect(await deps.pages.read(p.folder)).not.toContain("icon:");
     });
   });
 }

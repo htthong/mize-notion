@@ -11,14 +11,20 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { streamText, tool, type UIMessage } from "ai";
 import { z } from "zod";
 import { resolveAi } from "@/lib/settings";
+import { sanitizeMessagesAttachments } from "@/lib/ai/attachments";
 import {
-  buildSystemPrompt,
+  buildContextBlock,
+  buildOpenCodeHeaders,
+  buildStaticSystemPrompt,
   buildTreeSnapshot,
   createAiTools,
+  injectContextIntoMessages,
   toModelError,
   truncateBody,
 } from "@/lib/ai/tools";
 import { getIndexView, getPageDetail, getToolDeps } from "@/lib/pages/server";
+
+export const dynamic = "force-dynamic";
 
 const MAX_STEPS = 5;
 const DEFAULT_MODEL = "gpt-4o-mini";
@@ -45,6 +51,7 @@ export async function POST(req: Request) {
     const rawPageId = (body as { pageId?: unknown } | null)?.pageId;
     const pageId = rawPageId === undefined || rawPageId === null ? null : String(rawPageId);
     const includeTree = (body as { includeTree?: unknown } | null)?.includeTree !== false;
+    const sessionId = (body as { sessionId?: unknown } | null)?.sessionId;
 
     const detail = pageId ? await getPageDetail(pageId) : null;
     if (pageId && !detail) {
@@ -52,17 +59,21 @@ export async function POST(req: Request) {
     }
     const view = await getIndexView();
     const tree = buildTreeSnapshot(includeTree ? view.pages : []);
-    const system = buildSystemPrompt({
+    const system = buildStaticSystemPrompt();
+    const contextBlock = buildContextBlock({
       tree,
       current: detail
         ? { meta: detail.meta, body: truncateBody(detail.body) }
         : null,
       trashCount: view.trash.length,
     });
+    const sanitizedMessages = sanitizeMessagesAttachments(messages as UIMessage[]);
+    const promptMessages = injectContextIntoMessages(sanitizedMessages, contextBlock);
 
     const baseURL = baseUrl || undefined;
+    const openCodeHeaders = buildOpenCodeHeaders(baseURL, sessionId, pageId);
     const provider = baseURL
-      ? createOpenAI({ apiKey, baseURL, compatibility: "compatible" })
+      ? createOpenAI({ apiKey, baseURL, compatibility: "compatible", headers: openCodeHeaders })
       : createOpenAI({ apiKey });
     const modelName = model || DEFAULT_MODEL;
     const tools = createAiTools(getToolDeps());
@@ -70,7 +81,7 @@ export async function POST(req: Request) {
     const result = streamText({
       model: provider(modelName),
       system,
-      messages: messages as UIMessage[],
+      messages: promptMessages,
       maxSteps: MAX_STEPS,
       tools: {
         getPage: tool({
@@ -90,6 +101,17 @@ export async function POST(req: Request) {
           execute: async (args) => {
             try {
               return await tools.searchPages(args);
+            } catch (e) {
+              return toModelError(e);
+            }
+          },
+        }),
+        searchContent: tool({
+          description: "Tìm kiếm toàn văn trên cả tiêu đề và nội dung các trang (không phân biệt dấu), trả về đoạn trích snippet.",
+          parameters: z.object({ q: z.string().describe("Từ khóa cần tìm trong nội dung") }),
+          execute: async (args) => {
+            try {
+              return await tools.searchContent(args);
             } catch (e) {
               return toModelError(e);
             }
@@ -142,6 +164,22 @@ export async function POST(req: Request) {
           execute: async (args) => {
             try {
               return await tools.renamePage(args);
+            } catch (e) {
+              return toModelError(e);
+            }
+          },
+        }),
+        movePage: tool({
+          description:
+            "Di chuyển trang sang trang cha mới (hoặc \"root\"). Thay đổi cấu trúc — lần đầu gọi KHÔNG kèm confirm để lấy preview {needsConfirm:true}; chờ user xác nhận rồi gọi lại với confirm:true.",
+          parameters: z.object({
+            id: z.string().describe("ID trang cần di chuyển"),
+            newParentId: z.string().describe('ID trang cha mới hoặc "root"'),
+            confirm: z.boolean().optional(),
+          }),
+          execute: async (args) => {
+            try {
+              return await tools.movePage(args);
             } catch (e) {
               return toModelError(e);
             }

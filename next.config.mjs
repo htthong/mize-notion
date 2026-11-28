@@ -1,5 +1,8 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  experimental: {
+    serverComponentsExternalPackages: ["unpdf", "mammoth"],
+  },
   // Fix EPERM trashing pages WITH assets/ on Windows: the dev watcher held
   // a handle on runtime-created data dirs, which made libuv fs.rename fail.
   // These dirs hold only page data (main.md + assets), never source, so
