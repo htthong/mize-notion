@@ -1,7 +1,6 @@
 "use client";
 
-import dynamic from "next/dynamic";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   Monitor,
   Moon,
@@ -29,11 +28,11 @@ import { CommandPalette } from "./CommandPalette";
 import { SettingsDialog } from "./SettingsDialog";
 import { Tree } from "./Tree";
 
-// BlockNote touches `window` at module init — client-only (also keeps
-// `next build` prerender safe; the loading fallback renders on the server).
-const Editor = dynamic(() => import("./Editor").then((m) => m.Editor), {
-  ssr: false,
-  loading: () => (
+// BlockNote touches `window` at module init — client-only lazy load.
+const LazyEditor = lazy(() => import("./Editor").then((m) => ({ default: m.Editor })));
+
+function EditorSkeleton() {
+  return (
     <div className="mx-auto max-w-[740px] px-8 py-14 sm:px-14">
       <div className="h-8 w-56 animate-pulse rounded-md bg-zinc-200/70 dark:bg-white/[0.06]" />
       <div className="mt-6 space-y-3">
@@ -41,8 +40,8 @@ const Editor = dynamic(() => import("./Editor").then((m) => m.Editor), {
         <div className="h-4 w-4/5 animate-pulse rounded bg-zinc-100 dark:bg-white/[0.04]" />
       </div>
     </div>
-  ),
-});
+  );
+}
 
 type ViewportMode = "desktop" | "tablet" | "mobile";
 type MobileTab = "tree" | "page" | "ai";
@@ -80,9 +79,11 @@ export function Shell() {
   const [rightOpen, setRightOpen] = useState(false);
   const [resizingSide, setResizingSide] = useState<"left" | "right" | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mounted, setMounted] = useState(false);
   const persisted = useRef(false);
 
   useEffect(() => {
+    setMounted(true);
     setLeftW(clampLeftWidth(window.localStorage.getItem("mize:leftW")));
     setRightW(clampRightWidth(window.localStorage.getItem("mize:rightW")));
     setLeftOpen(window.localStorage.getItem("mize:leftOpen") !== "0");
@@ -97,7 +98,13 @@ export function Shell() {
   useEffect(() => {
     const onOpenSettings = () => setSettingsOpen(true);
     window.addEventListener("mize:open-settings", onOpenSettings);
-    return () => window.removeEventListener("mize:open-settings", onOpenSettings);
+    const unsubscribe = getMizeClient().subscribeEvents?.({
+      onPagesChanged: () => void usePages.getState().refresh(),
+    });
+    return () => {
+      window.removeEventListener("mize:open-settings", onOpenSettings);
+      unsubscribe?.();
+    };
   }, []);
 
   const onResizeMove = useCallback(
@@ -282,14 +289,17 @@ export function Shell() {
 
   function renderMainContent() {
     if (current) {
+      if (!mounted) return <EditorSkeleton />;
       return (
-        <Editor
-          key={current.id}
-          pageId={current.id}
-          onOpenAI={openRight}
-          leftCollapsed={viewport === "desktop" && !leftOpen}
-          onOpenLeft={toggleLeft}
-        />
+        <Suspense fallback={<EditorSkeleton />}>
+          <LazyEditor
+            key={current.id}
+            pageId={current.id}
+            onOpenAI={openRight}
+            leftCollapsed={viewport === "desktop" && !leftOpen}
+            onOpenLeft={toggleLeft}
+          />
+        </Suspense>
       );
     }
     return (

@@ -1,5 +1,6 @@
 import type { MizeClient } from "./MizeClient";
 import { createHttpClient, httpClient } from "./httpClient";
+import { createTauriClient, isTauriRuntime } from "./tauriClient";
 
 let activeClient: MizeClient = httpClient;
 
@@ -15,14 +16,16 @@ export function resetMizeClient(): void {
   activeClient = httpClient;
 }
 
-export { createHttpClient, httpClient };
+export { createHttpClient, createTauriClient, httpClient, isTauriRuntime };
 export type {
   BrowseEntry,
   BrowseResponse,
   ExtractedDocumentResult,
   IndexView,
   MizeClient,
+  MizeEventHandlers,
   PageDetail,
   PagePatch,
+  PagesChangedEvent,
   RebuildResult,
 } from "./MizeClient";
