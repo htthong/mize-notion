@@ -336,3 +336,97 @@ pub enum AppEvent {
     #[serde(rename = "sync:conflict")]
     SyncConflict(Vec<SyncConflict>),
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseEntry {
+    pub name: String,
+    pub has_pages: bool,
+    pub has_index: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseResponse {
+    pub path: String,
+    pub parent: Option<String>,
+    pub entries: Vec<BrowseEntry>,
+    pub drives: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncFileRecord {
+    pub rel_path: String,
+    pub base_blob_sha: Option<String>,
+    pub local_blob_sha: Option<String>,
+    pub last_synced_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncConflictResolution {
+    Reload,
+    Overwrite,
+    Duplicate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubRepoSummary {
+    pub full_name: String,
+    pub private: bool,
+    pub default_branch: String,
+    pub permissions_push: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubVerifyResult {
+    pub ok: bool,
+    pub full_name: String,
+    pub private: bool,
+    pub default_branch: String,
+    pub branch_exists: bool,
+    pub is_empty: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteTreeEntry {
+    pub path: String,
+    pub sha: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBranchHead {
+    pub commit_sha: String,
+    pub tree_sha: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteTreeSnapshot {
+    pub head: Option<RemoteBranchHead>,
+    pub entries: Vec<RemoteTreeEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingFileChange {
+    pub path: String,
+    /// `Some(bytes)` creates/updates the blob; `None` deletes the file from the Git tree.
+    pub content: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictDiffView {
+    pub path: String,
+    pub title: String,
+    pub local_text: String,
+    pub remote_text: String,
+    pub diff: Vec<DiffLine>,
+    pub stats: DiffStats,
+}

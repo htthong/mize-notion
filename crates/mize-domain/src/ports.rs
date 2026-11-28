@@ -5,8 +5,9 @@ use chrono::{SecondsFormat, Utc};
 
 use crate::error::DomainError;
 use crate::models::{
-    AppEvent, AssetRef, CleanupResult, FullTextHit, IndexView, MediaInput, PageMeta, RebuildStats,
-    TrashEntry, UnusedAssetItem,
+    AppEvent, AssetRef, CleanupResult, FullTextHit, GithubRepoSummary, GithubVerifyResult,
+    IndexView, MediaInput, PageDetail, PageMeta, PendingFileChange, RebuildStats,
+    RemoteBranchHead, RemoteTreeSnapshot, SyncFileRecord, TrashEntry, UnusedAssetItem,
 };
 use crate::text::new_short_id;
 
@@ -95,4 +96,55 @@ impl IdGenerator for RandomIdGenerator {
     fn next_short_id(&self) -> String {
         new_short_id()
     }
+}
+
+#[async_trait]
+pub trait AiWorkspacePort: Send + Sync {
+    async fn list_pages(&self, q: Option<&str>) -> Result<IndexView, DomainError>;
+    async fn get_page(&self, id: &str) -> Result<Option<PageDetail>, DomainError>;
+    async fn create_page(&self, title: &str, parent_id: &str) -> Result<PageMeta, DomainError>;
+    async fn update_body(&self, id: &str, body: &str) -> Result<PageMeta, DomainError>;
+    async fn rename_page(
+        &self,
+        id: &str,
+        new_title: &str,
+        rename_folder: bool,
+    ) -> Result<PageMeta, DomainError>;
+    async fn reparent(&self, id: &str, new_parent_id: &str) -> Result<PageMeta, DomainError>;
+    async fn unlink_child(&self, parent_id: &str, child_id: &str) -> Result<(), DomainError>;
+    async fn move_to_trash(&self, id: &str) -> Result<TrashEntry, DomainError>;
+    async fn restore_page(&self, id: &str) -> Result<PageMeta, DomainError>;
+    async fn search_content(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<FullTextHit>, DomainError>;
+}
+
+#[async_trait]
+pub trait SyncStateStore: Send + Sync {
+    async fn get_meta(&self, key: &str) -> Result<Option<String>, DomainError>;
+    async fn set_meta(&self, key: &str, value: &str) -> Result<(), DomainError>;
+    async fn list_files(&self) -> Result<Vec<SyncFileRecord>, DomainError>;
+    async fn upsert_file(&self, record: &SyncFileRecord) -> Result<(), DomainError>;
+    async fn delete_file(&self, rel_path: &str) -> Result<(), DomainError>;
+    async fn clear_all(&self) -> Result<(), DomainError>;
+}
+
+#[async_trait]
+pub trait SyncRemote: Send + Sync {
+    async fn list_user_repos(&self) -> Result<Vec<GithubRepoSummary>, DomainError>;
+    async fn verify_repo(&self, repo: &str, branch: &str)
+        -> Result<GithubVerifyResult, DomainError>;
+    async fn fetch_tree(&self, repo: &str, branch: &str)
+        -> Result<RemoteTreeSnapshot, DomainError>;
+    async fn fetch_blob(&self, repo: &str, sha: &str) -> Result<Vec<u8>, DomainError>;
+    async fn push_commit(
+        &self,
+        repo: &str,
+        branch: &str,
+        parent: Option<&RemoteBranchHead>,
+        changes: &[PendingFileChange],
+        message: &str,
+    ) -> Result<RemoteBranchHead, DomainError>;
 }

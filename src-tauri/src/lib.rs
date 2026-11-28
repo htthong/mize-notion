@@ -55,38 +55,38 @@ pub fn run() {
 
             let mize_app = Arc::new(tauri::async_runtime::block_on(MizeApp::open(
                 config_dir,
-                secrets.clone(),
+                secrets,
                 sink,
             ))?);
             let root = tauri::async_runtime::block_on(mize_app.current_root());
-            let state = DesktopState::new(mize_app, secrets);
+            let state = DesktopState::new(mize_app);
             state.restart_watcher(&root);
             app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::pages_list,
-            commands::pages_create,
-            commands::pages_get,
-            commands::pages_update,
-            commands::pages_delete,
-            commands::pages_restore,
-            commands::pages_rebuild,
-            commands::pages_search,
-            commands::media_save,
-            commands::media_scan_unused,
-            commands::media_delete_unused,
-            commands::settings_get,
-            commands::settings_update,
-            commands::fs_browse,
-            commands::fs_mkdir,
-            commands::ai_has_key,
-            commands::ai_list_models,
-            commands::ai_extract_document,
-            commands::ai_chat_stream,
-            commands::ai_chat_abort,
-            commands::chat_history_load,
-            commands::chat_history_save,
+            commands::pages::pages_list,
+            commands::pages::pages_create,
+            commands::pages::pages_get,
+            commands::pages::pages_update,
+            commands::pages::pages_delete,
+            commands::pages::pages_restore,
+            commands::pages::pages_rebuild,
+            commands::pages::pages_search,
+            commands::media::media_save,
+            commands::media::media_scan_unused,
+            commands::media::media_delete_unused,
+            commands::settings::settings_get,
+            commands::settings::settings_update,
+            commands::settings::fs_browse,
+            commands::settings::fs_mkdir,
+            commands::ai::ai_has_key,
+            commands::ai::ai_list_models,
+            commands::ai::ai_extract_document,
+            commands::ai::ai_chat_stream,
+            commands::ai::ai_chat_abort,
+            commands::ai::chat_history_load,
+            commands::ai::chat_history_save,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mize-Notion Desktop");

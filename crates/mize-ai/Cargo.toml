@@ -8,7 +8,6 @@ license.workspace = true
 base64 = "0.22"
 calamine = "0.26"
 futures-util = "0.3"
-mize-app = { path = "../mize-app" }
 mize-domain = { path = "../mize-domain" }
 pdf-extract = "0.7"
 quick-xml = "0.37"
@@ -21,4 +20,5 @@ uuid = { version = "1", features = ["v4"] }
 zip = { version = ">=2.1, <2.3", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+async-trait = "0.1"
 tempfile = "3"

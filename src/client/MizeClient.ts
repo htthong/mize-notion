@@ -96,11 +96,74 @@ export interface PagesChangedEvent {
   touchedIds: string[];
 }
 
-export interface MizeEventHandlers {
-  onPagesChanged?: (payload: PagesChangedEvent) => void;
+export type SyncStatus =
+  | "unconfigured"
+  | "idle"
+  | "syncing"
+  | "dirty"
+  | "conflict"
+  | "offline"
+  | "error";
+
+export interface SyncConflict {
+  pageId?: string;
+  path: string;
+  title: string;
+  localSha: string;
+  remoteSha: string;
+  baseSha?: string;
+  remotePreview?: string;
 }
 
-export interface MizeClient {
+export interface SyncState {
+  status: SyncStatus;
+  repo?: string;
+  branch: string;
+  dirtyCount: number;
+  lastSyncAt?: string;
+  conflicts: SyncConflict[];
+  lastError?: string;
+}
+
+export type SyncConflictResolution = "reload" | "overwrite" | "duplicate";
+
+export interface GithubRepoSummary {
+  fullName: string;
+  private: boolean;
+  defaultBranch: string;
+  permissionsPush: boolean;
+}
+
+export interface GithubVerifyResult {
+  ok: boolean;
+  fullName: string;
+  private: boolean;
+  defaultBranch: string;
+  branchExists: boolean;
+  isEmpty: boolean;
+}
+
+export interface DiffLine {
+  kind: "same" | "add" | "del";
+  text: string;
+}
+
+export interface ConflictDiffView {
+  path: string;
+  title: string;
+  localText: string;
+  remoteText: string;
+  diff: DiffLine[];
+  stats: { added: number; removed: number };
+}
+
+export interface MizeEventHandlers {
+  onPagesChanged?: (payload: PagesChangedEvent) => void;
+  onSyncStatus?: (payload: SyncState) => void;
+  onSyncConflict?: (payload: SyncConflict[]) => void;
+}
+
+export interface PagesClient {
   listPages(q?: string): Promise<IndexView>;
   createPage(title: string, parentId: string): Promise<PageMeta>;
   getPage(id: string): Promise<PageDetail>;
@@ -109,20 +172,26 @@ export interface MizeClient {
   restorePage(id: string): Promise<PageMeta>;
   rebuildIndex(): Promise<RebuildResult>;
   searchContent(q: string): Promise<{ hits: FullTextHit[] }>;
+}
 
+export interface MediaClient {
   saveMedia(input: { pageId: string; filename: string; mime: string; base64: string }): Promise<{ path: string }>;
   scanUnusedMedia(): Promise<{ items: UnusedAssetItem[]; totalBytes: number }>;
   deleteUnusedMedia(items: { pageId: string; fileName: string }[]): Promise<{ deletedCount: number; freedBytes: number }>;
   mediaUrl(pageId: string, assetName: string): string;
   toDisplayBody(body: string, pageId: string): string;
   toStoredBody(body: string, pageId: string): string;
+}
 
+export interface SettingsClient {
   getSettings(): Promise<PublicSettings>;
   saveSettings(patch: SettingsPatch): Promise<PublicSettings>;
   browseDir(path: string): Promise<BrowseResponse>;
   makeDir(path: string, name: string): Promise<{ path: string }>;
   pickFolder?: () => Promise<string | null>;
+}
 
+export interface AiClient {
   hasAiKey(): Promise<boolean>;
   listModels(input?: { baseUrl?: string; apiKey?: string }): Promise<string[]>;
   extractDocument(file: File): Promise<ExtractedDocumentResult>;
@@ -133,5 +202,21 @@ export interface MizeClient {
   ) => Promise<{ abort: () => void; done: Promise<void> }>;
   loadChatHistory?: (pageId: string) => Promise<ChatMessageRecord[]>;
   saveChatHistory?: (pageId: string, messages: ChatMessageRecord[]) => Promise<void>;
+}
+
+export interface SyncClient {
+  getSyncState?: () => Promise<SyncState>;
+  syncNow?: () => Promise<SyncState>;
+  resolveSyncConflict?: (path: string, resolution: SyncConflictResolution) => Promise<SyncState>;
+  getConflictDiff?: (path: string) => Promise<ConflictDiffView>;
+  listGithubRepos?: (token?: string) => Promise<GithubRepoSummary[]>;
+  verifyGithubRepo?: (repo: string, branch: string, token?: string) => Promise<GithubVerifyResult>;
   subscribeEvents?: (handlers: MizeEventHandlers) => () => void;
 }
+
+export interface MizeClient
+  extends PagesClient,
+    MediaClient,
+    SettingsClient,
+    AiClient,
+    SyncClient {}

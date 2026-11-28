@@ -2,8 +2,7 @@ use std::fs;
 
 use tauri::http::{header, Request, Response, StatusCode};
 
-use mize_app::MizeApp;
-use mize_storage::{media_content_type, media_ext_of};
+use mize_app::{media_content_type, media_ext_of, MizeApp};
 
 fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
