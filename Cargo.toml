@@ -4,6 +4,7 @@ members = [
   "crates/mize-domain",
   "crates/mize-storage",
   "crates/mize-app",
+  "crates/mize-ai",
   "src-tauri",
 ]
 

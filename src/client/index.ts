@@ -18,8 +18,13 @@ export function resetMizeClient(): void {
 
 export { createHttpClient, createTauriClient, httpClient, isTauriRuntime };
 export type {
+  AiChatAttachmentInput,
+  AiChatMessageInput,
+  AiChatRequest,
+  AiStreamEvent,
   BrowseEntry,
   BrowseResponse,
+  ChatMessageRecord,
   ExtractedDocumentResult,
   IndexView,
   MizeClient,

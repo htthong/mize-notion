@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 async-trait = "0.1"
 base64 = "0.22"
 keyring = { version = "3", features = ["windows-native"] }
+mize-ai = { path = "../crates/mize-ai" }
 mize-app = { path = "../crates/mize-app" }
 mize-domain = { path = "../crates/mize-domain" }
 mize-storage = { path = "../crates/mize-storage" }

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { UnusedAssetItem } from "@/lib/media/ports";
@@ -6,7 +6,11 @@ import type { FullTextHit } from "@/lib/pages/search";
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
 import type { PublicSettings, SettingsPatch } from "@/lib/settings";
 import type {
+  AiChatRequest,
+  AiStreamEvent,
   BrowseResponse,
+  ChatMessageRecord,
+  ExtractedDocumentResult,
   IndexView,
   MizeClient,
   MizeEventHandlers,
@@ -17,6 +21,20 @@ import type {
 } from "./MizeClient";
 
 const TAURI_MEDIA_ORIGIN = "http://mize-media.localhost";
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const chunk = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunk) {
+    const end = Math.min(i + chunk, bytes.length);
+    const chars: string[] = [];
+    for (let j = i; j < end; j++) {
+      chars.push(String.fromCharCode(bytes[j]));
+    }
+    binary += chars.join("");
+  }
+  return btoa(binary);
+}
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -88,15 +106,51 @@ export function createTauriClient(): MizeClient {
 
     hasAiKey: () => invoke<boolean>("ai_has_key"),
 
-    listModels: async () => {
-      throw new Error("Tính năng tải danh sách model AI trên Desktop sẽ được kích hoạt ở Phase 4.");
-    },
+    listModels: (input) =>
+      invoke<string[]>("ai_list_models", {
+        baseUrl: input?.baseUrl ?? null,
+        apiKey: input?.apiKey?.trim() || null,
+      }),
 
-    extractDocument: async () => {
-      throw new Error("Tính năng trích xuất tài liệu AI trên Desktop sẽ được kích hoạt ở Phase 4.");
+    extractDocument: async (file) => {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const bytesBase64 = bytesToBase64(buf);
+      return invoke<ExtractedDocumentResult>("ai_extract_document", {
+        filename: file.name,
+        mimeType: file.type || null,
+        bytesBase64,
+      });
     },
 
     chatEndpoint: () => "/api/ai/chat",
+
+    startAiChat: async (req: AiChatRequest, onEvent: (ev: AiStreamEvent) => void) => {
+      const runId =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const channel = new Channel<AiStreamEvent>();
+      channel.onmessage = (ev) => {
+        onEvent(ev);
+      };
+      const done = invoke<void>("ai_chat_stream", {
+        runId,
+        request: req,
+        onEvent: channel,
+      });
+      return {
+        abort: () => {
+          void invoke("ai_chat_abort", { runId });
+        },
+        done,
+      };
+    },
+
+    loadChatHistory: (pageId: string) =>
+      invoke<ChatMessageRecord[]>("chat_history_load", { pageId }),
+
+    saveChatHistory: (pageId: string, messages: ChatMessageRecord[]) =>
+      invoke<void>("chat_history_save", { pageId, messages }),
 
     subscribeEvents: (handlers: MizeEventHandlers) => {
       let disposed = false;
