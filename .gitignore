@@ -13,4 +13,8 @@
 .env*.local
 # app settings (holds API keys — never commit)
 /settings.json
+# rust & local sqlite cache
+/target/
+/.mize/cache.db*
+
 
