@@ -115,6 +115,9 @@ export function createTauriClient(): MizeClient {
 
     openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
 
+    setWindowTheme: (theme: "light" | "dark") =>
+      invoke<void>("window_set_theme", { theme }),
+
     hasAiKey: () => invoke<boolean>("ai_has_key"),
 
     listModels: (input) =>

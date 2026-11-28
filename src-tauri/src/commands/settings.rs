@@ -83,3 +83,68 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
 
     Ok(())
 }
+
+#[cfg(target_os = "windows")]
+mod win_dwm {
+    use std::ffi::c_void;
+
+    use tauri::WebviewWindow;
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut c_void,
+            dw_attribute: u32,
+            pv_attribute: *const c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+
+    pub fn set_caption_colors(window: &WebviewWindow, is_dark: bool) {
+        let Ok(hwnd) = window.hwnd() else {
+            return;
+        };
+        let raw_hwnd = hwnd.0;
+        let dark_val: u32 = if is_dark { 1 } else { 0 };
+        // COLORREF uses 0x00BBGGRR: #141416 -> 0x00161414, #FFFFFF -> 0x00FFFFFF.
+        let caption_color: u32 = if is_dark { 0x0016_1414 } else { 0x00FF_FFFF };
+        let text_color: u32 = if is_dark { 0x00F5_F4F4 } else { 0x001B_1818 };
+        unsafe {
+            DwmSetWindowAttribute(
+                raw_hwnd,
+                20,
+                (&dark_val as *const u32).cast::<c_void>(),
+                std::mem::size_of::<u32>() as u32,
+            );
+            DwmSetWindowAttribute(
+                raw_hwnd,
+                35,
+                (&caption_color as *const u32).cast::<c_void>(),
+                std::mem::size_of::<u32>() as u32,
+            );
+            DwmSetWindowAttribute(
+                raw_hwnd,
+                36,
+                (&text_color as *const u32).cast::<c_void>(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+pub fn apply_window_theme(window: &tauri::WebviewWindow, is_dark: bool) {
+    let target = if is_dark {
+        tauri::Theme::Dark
+    } else {
+        tauri::Theme::Light
+    };
+    let _ = window.set_theme(Some(target));
+    #[cfg(target_os = "windows")]
+    win_dwm::set_caption_colors(window, is_dark);
+}
+
+#[tauri::command]
+pub fn window_set_theme(window: tauri::WebviewWindow, theme: String) -> Result<(), String> {
+    apply_window_theme(&window, theme.trim().eq_ignore_ascii_case("dark"));
+    Ok(())
+}

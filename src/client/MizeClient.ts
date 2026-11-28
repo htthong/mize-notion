@@ -212,6 +212,7 @@ export interface SettingsClient {
   makeDir(path: string, name: string): Promise<{ path: string }>;
   pickFolder?: () => Promise<string | null>;
   openExternalUrl?: (url: string) => Promise<void>;
+  setWindowTheme?: (theme: "light" | "dark") => Promise<void>;
 }
 
 export interface AiClient {
