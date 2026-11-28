@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createHttpClient,
+  createTauriClient,
   getMizeClient,
   httpClient,
+  isTauriRuntime,
   resetMizeClient,
   setMizeClient,
   type MizeClient,
@@ -191,5 +193,19 @@ describe("active client registry", () => {
     expect(getMizeClient().chatEndpoint()).toBe("/custom/chat");
     resetMizeClient();
     expect(getMizeClient()).toBe(httpClient);
+  });
+});
+
+describe("tauri client helpers", () => {
+  it("reports non-tauri runtime in Node and rewrites mize-media URLs", () => {
+    expect(isTauriRuntime()).toBe(false);
+    const client = createTauriClient();
+    expect(client.mediaUrl("a1b2", "pic.webp")).toBe("http://mize-media.localhost/a1b2/assets/pic.webp");
+    expect(client.toDisplayBody("![x](./assets/pic.webp)", "a1b2")).toBe(
+      "![x](http://mize-media.localhost/a1b2/assets/pic.webp)"
+    );
+    expect(client.toStoredBody("![x](http://mize-media.localhost/a1b2/assets/pic.webp)", "a1b2")).toBe(
+      "![x](./assets/pic.webp)"
+    );
   });
 });

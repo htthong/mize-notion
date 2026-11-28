@@ -56,6 +56,15 @@ export interface ExtractedDocumentResult {
   sizeBytes?: number;
 }
 
+export interface PagesChangedEvent {
+  reason: string;
+  touchedIds: string[];
+}
+
+export interface MizeEventHandlers {
+  onPagesChanged?: (payload: PagesChangedEvent) => void;
+}
+
 export interface MizeClient {
   listPages(q?: string): Promise<IndexView>;
   createPage(title: string, parentId: string): Promise<PageMeta>;
@@ -83,4 +92,5 @@ export interface MizeClient {
   listModels(input?: { baseUrl?: string; apiKey?: string }): Promise<string[]>;
   extractDocument(file: File): Promise<ExtractedDocumentResult>;
   chatEndpoint(): string;
+  subscribeEvents?: (handlers: MizeEventHandlers) => () => void;
 }

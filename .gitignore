@@ -5,6 +5,7 @@
 # next.js
 /.next/
 /out/
+/dist/
 # testing
 /coverage
 # typescript

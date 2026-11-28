@@ -521,6 +521,16 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
                 <button
                   type="button"
                   onClick={() => {
+                    const pick = getMizeClient().pickFolder;
+                    if (pick) {
+                      void pick().then((picked) => {
+                        if (picked) {
+                          setDataDir(picked);
+                          void checkDir(picked);
+                        }
+                      });
+                      return;
+                    }
                     setBrowsing(true);
                     void loadBrowse(dataDir.trim());
                   }}

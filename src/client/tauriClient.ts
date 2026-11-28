@@ -1,0 +1,119 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
+import type { UnusedAssetItem } from "@/lib/media/ports";
+import type { FullTextHit } from "@/lib/pages/search";
+import type { PageMeta, TrashEntry } from "@/lib/pages/types";
+import type { PublicSettings, SettingsPatch } from "@/lib/settings";
+import type {
+  BrowseResponse,
+  IndexView,
+  MizeClient,
+  MizeEventHandlers,
+  PageDetail,
+  PagePatch,
+  PagesChangedEvent,
+  RebuildResult,
+} from "./MizeClient";
+
+const TAURI_MEDIA_ORIGIN = "http://mize-media.localhost";
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function createTauriClient(): MizeClient {
+  return {
+    listPages: (q = "") =>
+      invoke<IndexView>("pages_list", { q: q.trim() ? q : null }),
+
+    createPage: (title, parentId) =>
+      invoke<PageMeta>("pages_create", { title, parentId }),
+
+    getPage: (id) => invoke<PageDetail>("pages_get", { id }),
+
+    updatePage: (id, patch: PagePatch) =>
+      invoke<PageMeta>("pages_update", { id, patch }),
+
+    deletePage: (id, permanent = false) =>
+      invoke<TrashEntry | { deleted: string }>("pages_delete", {
+        id,
+        permanent: Boolean(permanent),
+      }),
+
+    restorePage: (id) => invoke<PageMeta>("pages_restore", { id }),
+
+    rebuildIndex: () => invoke<RebuildResult>("pages_rebuild"),
+
+    searchContent: async (q) => {
+      const hits = await invoke<FullTextHit[]>("pages_search", { q });
+      return { hits };
+    },
+
+    saveMedia: (input) =>
+      invoke<{ path: string }>("media_save", { input }),
+
+    scanUnusedMedia: () =>
+      invoke<{ items: UnusedAssetItem[]; totalBytes: number }>("media_scan_unused"),
+
+    deleteUnusedMedia: (items) =>
+      invoke<{ deletedCount: number; freedBytes: number }>("media_delete_unused", { items }),
+
+    mediaUrl: (pageId, assetName) =>
+      `${TAURI_MEDIA_ORIGIN}/${pageId}/assets/${assetName}`,
+
+    toDisplayBody: (body, pageId) =>
+      body.split("(./assets/").join(`(${TAURI_MEDIA_ORIGIN}/${pageId}/assets/`),
+
+    toStoredBody: (body, pageId) =>
+      body.split(`(${TAURI_MEDIA_ORIGIN}/${pageId}/assets/`).join("(./assets/"),
+
+    getSettings: () => invoke<PublicSettings>("settings_get"),
+
+    saveSettings: (patch: SettingsPatch) =>
+      invoke<PublicSettings>("settings_update", { patch }),
+
+    browseDir: (path) => invoke<BrowseResponse>("fs_browse", { path }),
+
+    makeDir: (path, name) => invoke<{ path: string }>("fs_mkdir", { path, name }),
+
+    pickFolder: async () => {
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        title: "Chọn thư mục dữ liệu Mize",
+      });
+      return typeof picked === "string" ? picked : null;
+    },
+
+    hasAiKey: () => invoke<boolean>("ai_has_key"),
+
+    listModels: async () => {
+      throw new Error("Tính năng tải danh sách model AI trên Desktop sẽ được kích hoạt ở Phase 4.");
+    },
+
+    extractDocument: async () => {
+      throw new Error("Tính năng trích xuất tài liệu AI trên Desktop sẽ được kích hoạt ở Phase 4.");
+    },
+
+    chatEndpoint: () => "/api/ai/chat",
+
+    subscribeEvents: (handlers: MizeEventHandlers) => {
+      let disposed = false;
+      let unlisten: UnlistenFn | null = null;
+      if (handlers.onPagesChanged) {
+        void listen<PagesChangedEvent>("pages:changed", (ev) => {
+          if (!disposed) handlers.onPagesChanged?.(ev.payload);
+        }).then((fn) => {
+          if (disposed) fn();
+          else unlisten = fn;
+        });
+      }
+      return () => {
+        disposed = true;
+        unlisten?.();
+        unlisten = null;
+      };
+    },
+  };
+}
