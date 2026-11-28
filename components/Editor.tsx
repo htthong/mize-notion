@@ -225,11 +225,13 @@ const ICON_PRESETS = [
 
 export function Editor({
   pageId,
+  aiOpen = false,
   onOpenAI,
   leftCollapsed = false,
   onOpenLeft,
 }: {
   pageId: string;
+  aiOpen?: boolean;
   onOpenAI: () => void;
   leftCollapsed?: boolean;
   onOpenLeft?: () => void;
@@ -914,7 +916,7 @@ export function Editor({
   return (
     <PageCardActionsCtx.Provider value={{ openCard, deleteCard, restoreCard, removeBrokenCard }}>
       <div className="min-h-full">
-        <header className="sticky top-0 z-10 flex h-11 items-center gap-2 border-b border-zinc-200/60 bg-white/85 px-4 text-xs text-zinc-500 backdrop-blur-md dark:border-white/[0.06] dark:bg-[#141416]/85 dark:text-zinc-400">
+        <header className="sticky top-0 z-10 flex h-11 items-center gap-2 border-b border-zinc-200/60 bg-white/95 px-4 text-xs text-zinc-500 backdrop-blur-md dark:border-white/[0.06] dark:bg-[#141416]/95 dark:text-zinc-400">
           {leftCollapsed && onOpenLeft && (
             <button
               type="button"
@@ -1012,9 +1014,14 @@ export function Editor({
           <button
             type="button"
             onClick={onOpenAI}
-            title="Mở panel AI (Ctrl/Cmd+J)"
-            aria-label="Mở panel AI"
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-zinc-200/80 bg-white px-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 active:scale-[0.98] dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+            title={aiOpen ? "Thu gọn panel AI (Ctrl/Cmd+J)" : "Mở panel AI (Ctrl/Cmd+J)"}
+            aria-label={aiOpen ? "Thu gọn panel AI" : "Mở panel AI"}
+            aria-pressed={aiOpen}
+            className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-xs font-medium transition active:scale-[0.98] ${
+              aiOpen
+                ? "border-indigo-300/80 bg-indigo-50/70 text-indigo-700 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-300"
+                : "border-zinc-200/80 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+            }`}
           >
             <Sparkles className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" strokeWidth={1.75} />
             <span>AI</span>

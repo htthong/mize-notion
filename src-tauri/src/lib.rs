@@ -63,6 +63,10 @@ pub fn run() {
             let state = DesktopState::new(mize_app);
             state.restart_watcher(&root);
             app.manage(state);
+            if let Some(win) = app.get_webview_window("main") {
+                let is_dark = matches!(win.theme(), Ok(tauri::Theme::Dark));
+                commands::settings::apply_window_theme(&win, is_dark);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -82,6 +86,7 @@ pub fn run() {
             commands::settings::fs_browse,
             commands::settings::fs_mkdir,
             commands::settings::open_external_url,
+            commands::settings::window_set_theme,
             commands::ai::ai_has_key,
             commands::ai::ai_list_models,
             commands::ai::ai_extract_document,
