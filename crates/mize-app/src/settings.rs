@@ -131,6 +131,9 @@ impl SettingsManager {
             if let Some(sec) = sync.auto_sync_sec {
                 next.sync.auto_sync_sec = sec.max(10);
             }
+            if let Some(cid) = sync.oauth_client_id {
+                next.sync.oauth_client_id = cid.trim().to_string();
+            }
             if let Some(token) = sync.github_token {
                 let trimmed = token.trim();
                 if trimmed.is_empty() {
@@ -174,6 +177,7 @@ impl SettingsManager {
                 repo: settings.sync.repo.clone(),
                 branch: settings.sync.branch.clone(),
                 auto_sync_sec: settings.sync.auto_sync_sec,
+                oauth_client_id: settings.sync.oauth_client_id.clone(),
             },
             github_token_configured,
         })
@@ -212,6 +216,8 @@ fn normalize_raw(val: &Value) -> AppSettings {
             .and_then(|v| v.as_u64())
             .unwrap_or(45)
             .max(10),
+        oauth_client_id: clean_str(sync_obj.and_then(|s| s.get("oauthClientId")))
+            .unwrap_or_default(),
     };
 
     AppSettings {

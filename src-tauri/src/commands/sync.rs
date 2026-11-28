@@ -1,7 +1,8 @@
 use tauri::State;
 
 use mize_domain::{
-    ConflictDiffView, GithubRepoSummary, GithubVerifyResult, SyncConflictResolution, SyncState,
+    ConflictDiffView, DeviceFlowPollResult, DeviceFlowStart, GithubRepoSummary, GithubUserProfile,
+    GithubVerifyResult, SyncConflictResolution, SyncState,
 };
 
 use super::{err_str, DesktopState};
@@ -63,6 +64,69 @@ pub async fn sync_github_verify(
     state
         .app
         .verify_github_repo(&repo, &branch, token.as_deref())
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn sync_github_get_user(
+    state: State<'_, DesktopState>,
+) -> Result<Option<GithubUserProfile>, String> {
+    state.app.github_get_user().await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn sync_github_login_token(
+    state: State<'_, DesktopState>,
+    token: String,
+) -> Result<GithubUserProfile, String> {
+    state
+        .app
+        .github_login_with_token(&token)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn sync_github_logout(state: State<'_, DesktopState>) -> Result<(), String> {
+    state.app.github_logout().await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn sync_github_create_repo(
+    state: State<'_, DesktopState>,
+    name: String,
+    private: bool,
+) -> Result<GithubRepoSummary, String> {
+    state
+        .app
+        .github_create_repo(&name, private)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn sync_github_device_start(
+    state: State<'_, DesktopState>,
+    client_id: Option<String>,
+) -> Result<DeviceFlowStart, String> {
+    state
+        .app
+        .github_device_flow_start(client_id.as_deref())
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn sync_github_device_poll(
+    state: State<'_, DesktopState>,
+    client_id: Option<String>,
+    device_code: String,
+    interval: u64,
+) -> Result<DeviceFlowPollResult, String> {
+    state
+        .app
+        .github_device_flow_poll(client_id.as_deref(), &device_code, interval)
         .await
         .map_err(err_str)
 }

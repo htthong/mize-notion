@@ -30,7 +30,7 @@ import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
 import { Chat } from "./Chat";
 import { CommandPalette } from "./CommandPalette";
-import { SettingsDialog } from "./SettingsDialog";
+import { SettingsDialog, type SettingsTab } from "./SettingsDialog";
 import { SyncConflictModal } from "./SyncConflictModal";
 import { Tree } from "./Tree";
 
@@ -85,8 +85,14 @@ export function Shell() {
   const [rightOpen, setRightOpen] = useState(false);
   const [resizingSide, setResizingSide] = useState<"left" | "right" | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [mounted, setMounted] = useState(false);
   const persisted = useRef(false);
+
+  const openSettings = useCallback((tab: SettingsTab = "general") => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }, []);
 
   useEffect(() => {
     setMounted(true);
@@ -102,7 +108,7 @@ export function Shell() {
   }, []);
 
   useEffect(() => {
-    const onOpenSettings = () => setSettingsOpen(true);
+    const onOpenSettings = () => openSettings("ai");
     window.addEventListener("mize:open-settings", onOpenSettings);
     const client = getMizeClient();
     if (client.getSyncState) {
@@ -245,7 +251,7 @@ export function Shell() {
     let label = "Kết nối GitHub…";
     let dotCls = "bg-zinc-400";
     let Icon = Cloud;
-    let onClick = () => setSettingsOpen(true);
+    let onClick = () => openSettings("github");
     let title = "Cấu hình đồng bộ GitHub trong Cài đặt";
 
     if (status === "syncing") {
@@ -282,7 +288,7 @@ export function Shell() {
       label = "Lỗi sync";
       dotCls = "bg-rose-500";
       Icon = AlertTriangle;
-      onClick = () => setSettingsOpen(true);
+      onClick = () => openSettings("github");
       title = syncState.lastError ?? "Lỗi đồng bộ GitHub — bấm để kiểm tra cài đặt";
     }
 
@@ -346,9 +352,9 @@ export function Shell() {
         <div className="flex items-center gap-1 border-t border-zinc-200/70 px-2 py-1.5 dark:border-white/[0.07]">
           <button
             type="button"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => openSettings("general")}
             aria-label="Cài đặt"
-            title="Cài đặt AI và thư mục data"
+            title="Cài đặt chung, AI và GitHub"
             className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-[13px] font-medium text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
           >
             <Settings className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
@@ -464,7 +470,13 @@ export function Shell() {
   function renderOverlays() {
     return (
       <>
-        {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} onSaved={handleSettingsSaved} />}
+        {settingsOpen && (
+          <SettingsDialog
+            initialTab={settingsTab}
+            onClose={() => setSettingsOpen(false)}
+            onSaved={handleSettingsSaved}
+          />
+        )}
         <SyncConflictModal />
         {paletteOpen && (
           <CommandPalette
@@ -474,9 +486,9 @@ export function Shell() {
               if (viewport === "mobile") setMobileTab("page");
               if (viewport === "tablet") setDrawerOpen(false);
             }}
-            onCreatePage={(t) => void createQuickPage(t)}
-            onOpenSettings={() => setSettingsOpen(true)}
-            onToggleAI={toggleRight}
+              onCreatePage={(t) => void createQuickPage(t)}
+              onOpenSettings={() => openSettings("general")}
+              onToggleAI={toggleRight}
             onCycleTheme={() => setThemePref(nextThemePref(themePref))}
           />
         )}
@@ -503,7 +515,7 @@ export function Shell() {
             </button>
             <button
               type="button"
-              onClick={() => setSettingsOpen(true)}
+              onClick={() => openSettings("general")}
               aria-label="Cài đặt"
               className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-600 dark:text-zinc-300"
             >

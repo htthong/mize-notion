@@ -81,6 +81,7 @@ pub fn run() {
             commands::settings::settings_update,
             commands::settings::fs_browse,
             commands::settings::fs_mkdir,
+            commands::settings::open_external_url,
             commands::ai::ai_has_key,
             commands::ai::ai_list_models,
             commands::ai::ai_extract_document,
@@ -94,6 +95,12 @@ pub fn run() {
             commands::sync::sync_get_conflict_diff,
             commands::sync::sync_github_list_repos,
             commands::sync::sync_github_verify,
+            commands::sync::sync_github_get_user,
+            commands::sync::sync_github_login_token,
+            commands::sync::sync_github_logout,
+            commands::sync::sync_github_create_repo,
+            commands::sync::sync_github_device_start,
+            commands::sync::sync_github_device_poll,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mize-Notion Desktop");

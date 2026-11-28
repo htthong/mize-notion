@@ -5,9 +5,10 @@ use chrono::{SecondsFormat, Utc};
 
 use crate::error::DomainError;
 use crate::models::{
-    AppEvent, AssetRef, CleanupResult, FullTextHit, GithubRepoSummary, GithubVerifyResult,
-    IndexView, MediaInput, PageDetail, PageMeta, PendingFileChange, RebuildStats,
-    RemoteBranchHead, RemoteTreeSnapshot, SyncFileRecord, TrashEntry, UnusedAssetItem,
+    AppEvent, AssetRef, CleanupResult, FullTextHit, GithubRepoSummary, GithubUserProfile,
+    GithubVerifyResult, IndexView, MediaInput, PageDetail, PageMeta, PendingFileChange,
+    RebuildStats, RemoteBranchHead, RemoteTreeSnapshot, SyncFileRecord, TrashEntry,
+    UnusedAssetItem,
 };
 use crate::text::new_short_id;
 
@@ -133,6 +134,12 @@ pub trait SyncStateStore: Send + Sync {
 
 #[async_trait]
 pub trait SyncRemote: Send + Sync {
+    async fn get_current_user(&self) -> Result<GithubUserProfile, DomainError>;
+    async fn create_repo(
+        &self,
+        name: &str,
+        private: bool,
+    ) -> Result<GithubRepoSummary, DomainError>;
     async fn list_user_repos(&self) -> Result<Vec<GithubRepoSummary>, DomainError>;
     async fn verify_repo(&self, repo: &str, branch: &str)
         -> Result<GithubVerifyResult, DomainError>;

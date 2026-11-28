@@ -3,15 +3,17 @@ use std::fs;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use serde_json::json;
 use tempfile::TempDir;
 
 use mize_domain::{
-    DomainError, GithubRepoSummary, GithubVerifyResult, PendingFileChange, RemoteBranchHead,
-    RemoteTreeEntry, RemoteTreeSnapshot, SyncConflictResolution, SyncFileRecord, SyncRemote,
-    SyncStateStore, SyncStatus,
+    DomainError, GithubRepoSummary, GithubUserProfile, GithubVerifyResult, PendingFileChange,
+    RemoteBranchHead, RemoteTreeEntry, RemoteTreeSnapshot, SyncConflictResolution, SyncFileRecord,
+    SyncRemote, SyncStateStore, SyncStatus,
 };
 use mize_sync_github::{
-    git_blob_sha1, is_synced_rel_path, scan_local_workspace, SyncEngine, DEFAULT_GITIGNORE,
+    git_blob_sha1, is_synced_rel_path, parse_device_poll_json, scan_local_workspace, RawDevicePoll,
+    SyncEngine, DEFAULT_GITIGNORE,
 };
 
 #[derive(Default)]
@@ -134,6 +136,27 @@ impl FakeRemote {
 
 #[async_trait]
 impl SyncRemote for FakeRemote {
+    async fn get_current_user(&self) -> Result<GithubUserProfile, DomainError> {
+        Ok(GithubUserProfile {
+            login: "tester".into(),
+            name: Some("Tester".into()),
+            avatar_url: None,
+        })
+    }
+
+    async fn create_repo(
+        &self,
+        name: &str,
+        private: bool,
+    ) -> Result<GithubRepoSummary, DomainError> {
+        Ok(GithubRepoSummary {
+            full_name: format!("tester/{name}"),
+            private,
+            default_branch: "main".into(),
+            permissions_push: true,
+        })
+    }
+
     async fn list_user_repos(&self) -> Result<Vec<GithubRepoSummary>, DomainError> {
         Ok(vec![GithubRepoSummary {
             full_name: "user/mize-notes".into(),
@@ -446,4 +469,35 @@ async fn three_sha_pull_push_and_conflict_resolutions() {
         .await
         .unwrap();
     assert!(!root.join("pages/trang-3_p333/main.md").exists());
+}
+
+#[test]
+fn device_flow_poll_parser_handles_all_states() {
+    assert_eq!(
+        parse_device_poll_json(&json!({ "error": "authorization_pending" }), 5),
+        RawDevicePoll::Pending
+    );
+    assert_eq!(
+        parse_device_poll_json(&json!({ "error": "slow_down", "interval": 10 }), 5),
+        RawDevicePoll::SlowDown(10)
+    );
+    assert_eq!(
+        parse_device_poll_json(&json!({ "error": "expired_token" }), 5),
+        RawDevicePoll::Expired
+    );
+    assert_eq!(
+        parse_device_poll_json(&json!({ "error": "access_denied" }), 5),
+        RawDevicePoll::Denied
+    );
+    assert_eq!(
+        parse_device_poll_json(&json!({ "access_token": "gho_abc123" }), 5),
+        RawDevicePoll::AccessToken("gho_abc123".to_string())
+    );
+    assert_eq!(
+        parse_device_poll_json(
+            &json!({ "error": "bad_client", "error_description": "Invalid client_id" }),
+            5
+        ),
+        RawDevicePoll::Error("Invalid client_id".to_string())
+    );
 }
