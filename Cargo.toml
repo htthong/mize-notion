@@ -5,6 +5,7 @@ members = [
   "crates/mize-storage",
   "crates/mize-app",
   "crates/mize-ai",
+  "crates/mize-sync-github",
   "src-tauri",
 ]
 

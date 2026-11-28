@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Folder,
   FolderPlus,
+  GitBranch,
   HardDrive,
   Monitor,
   Moon,
@@ -19,7 +20,9 @@ import {
 import type { PublicSettings } from "@/lib/settings";
 import { useTheme, type ThemePref } from "@/lib/theme";
 import { getMizeClient } from "@/src/client";
+import type { GithubRepoSummary } from "@/src/client/MizeClient";
 import { usePages } from "@/store/usePages";
+import { useSync } from "@/store/useSync";
 
 const AI_PRESETS = [
   { label: "OpenAI", baseUrl: "", model: "gpt-4o-mini" },
@@ -69,6 +72,18 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
   const [loadingModels, setLoadingModels] = useState(false);
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [modelsMsg, setModelsMsg] = useState<string | null>(null);
+  const [syncSupported] = useState(() => Boolean(getMizeClient().listGithubRepos));
+  const [syncEnabled, setSyncEnabled] = useState(false);
+  const [syncRepo, setSyncRepo] = useState("");
+  const [syncBranch, setSyncBranch] = useState("main");
+  const [syncAutoSec, setSyncAutoSec] = useState("45");
+  const [ghToken, setGhToken] = useState("");
+  const [ghTokenConfigured, setGhTokenConfigured] = useState(false);
+  const [clearGhToken, setClearGhToken] = useState(false);
+  const [ghRepos, setGhRepos] = useState<GithubRepoSummary[]>([]);
+  const [loadingRepos, setLoadingRepos] = useState(false);
+  const [verifyingRepo, setVerifyingRepo] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
 
   async function loadBrowse(p: string) {
     setBrowseError(null);
@@ -184,6 +199,51 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
     }
   }
 
+  async function loadGithubRepos() {
+    const fn = getMizeClient().listGithubRepos;
+    if (!fn) return;
+    setLoadingRepos(true);
+    setSyncMsg(null);
+    try {
+      const repos = await fn(ghToken.trim() || undefined);
+      setGhRepos(repos);
+      if (repos.length === 0) {
+        setSyncMsg("Token hợp lệ nhưng chưa có repo nào (hoặc token chưa được cấp quyền truy cập repo).");
+      } else {
+        setSyncMsg(`✓ Đã tải ${repos.length} repository`);
+      }
+    } catch (e) {
+      setSyncMsg(`⚠ ${e instanceof Error ? e.message : "Không tải được danh sách repo"}`);
+    } finally {
+      setLoadingRepos(false);
+    }
+  }
+
+  async function verifyRepoConnection() {
+    const fn = getMizeClient().verifyGithubRepo;
+    if (!fn) return;
+    if (!syncRepo.trim()) {
+      setSyncMsg("⚠ Hãy nhập hoặc chọn repo dạng owner/repo trước.");
+      return;
+    }
+    setVerifyingRepo(true);
+    setSyncMsg(null);
+    try {
+      const res = await fn(syncRepo.trim(), syncBranch.trim() || "main", ghToken.trim() || undefined);
+      if (res.isEmpty) {
+        setSyncMsg(`✓ ${res.fullName}: Repo trống — sẵn sàng khởi tạo branch "${syncBranch.trim() || res.defaultBranch}" khi sync.`);
+      } else if (!res.branchExists) {
+        setSyncMsg(`✓ ${res.fullName}: Hợp lệ (nhánh "${syncBranch.trim() || res.defaultBranch}" chưa tồn tại, sẽ tự tạo khi push).`);
+      } else {
+        setSyncMsg(`✓ ${res.fullName} (${res.private ? "private" : "public"}) kết nối tốt.`);
+      }
+    } catch (e) {
+      setSyncMsg(`⚠ ${e instanceof Error ? e.message : "Kiểm tra kết nối thất bại"}`);
+    } finally {
+      setVerifyingRepo(false);
+    }
+  }
+
   useEffect(() => {
     fetchPublic()
       .then((s) => {
@@ -192,6 +252,15 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
         setKeyConfigured(s.aiKeyConfigured);
         setDataDir(s.dataDir);
         setSavedDataDir(s.dataDir);
+        if (s.sync) {
+          setSyncEnabled(s.sync.enabled);
+          setSyncRepo(s.sync.repo);
+          setSyncBranch(s.sync.branch || "main");
+          setSyncAutoSec(String(s.sync.autoSyncSec || 45));
+        }
+        if (typeof s.githubTokenConfigured === "boolean") {
+          setGhTokenConfigured(s.githubTokenConfigured);
+        }
         setLoaded(true);
       })
       .catch((e) => setError(e instanceof Error ? e.message : "không tải được cài đặt"));
@@ -201,6 +270,7 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
     setError(null);
     setSaving(true);
     try {
+      const parsedAutoSec = Math.max(10, Number.parseInt(syncAutoSec, 10) || 45);
       await getMizeClient().saveSettings({
         ai: {
           baseUrl,
@@ -208,8 +278,25 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
           ...(clearKey ? { apiKey: "" } : apiKey ? { apiKey } : {}),
         },
         dataDir,
+        ...(syncSupported
+          ? {
+              sync: {
+                enabled: syncEnabled,
+                repo: syncRepo.trim(),
+                branch: syncBranch.trim() || "main",
+                autoSyncSec: parsedAutoSec,
+                ...(clearGhToken
+                  ? { githubToken: "" }
+                  : ghToken.trim()
+                    ? { githubToken: ghToken.trim() }
+                    : {}),
+              },
+            }
+          : {}),
       });
       setApiKey("");
+      setGhToken("");
+      setClearGhToken(false);
       if (dataDir.trim() !== savedDataDir) {
         await usePages.getState().refresh();
         const st = usePages.getState();
@@ -217,6 +304,7 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
         if (st.currentId && !st.pages[st.currentId]) st.select(null);
         setSavedDataDir(dataDir.trim());
       }
+      await useSync.getState().refresh();
       onSaved();
       onClose();
     } catch (e) {
@@ -541,6 +629,141 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
               </div>
               {dirStatus && <span className="block text-xs text-zinc-500 dark:text-zinc-400">{dirStatus}</span>}
             </div>
+
+            {syncSupported && (
+              <div className="space-y-2 border-t border-zinc-100 pt-3 dark:border-white/[0.07]">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <GitBranch className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />
+                    <p className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
+                      Đồng bộ GitHub
+                    </p>
+                  </div>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-300">
+                    <input
+                      type="checkbox"
+                      checked={syncEnabled}
+                      onChange={(e) => setSyncEnabled(e.target.checked)}
+                      className="rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span>Bật sync</span>
+                  </label>
+                </div>
+
+                <label className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                      GitHub Token{" "}
+                      {clearGhToken
+                        ? "(sẽ xóa khi Lưu)"
+                        : ghTokenConfigured
+                          ? "(đã lưu trong Keychain — để trống để giữ)"
+                          : "(Fine-grained PAT: Contents R/W)"}
+                    </span>
+                    {ghTokenConfigured && !clearGhToken && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClearGhToken(true);
+                          setGhToken("");
+                        }}
+                        className="text-[11px] text-rose-600 hover:underline dark:text-rose-400"
+                      >
+                        Xóa token
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    value={ghToken}
+                    onChange={(e) => {
+                      setGhToken(e.target.value);
+                      if (clearGhToken) setClearGhToken(false);
+                    }}
+                    placeholder={ghTokenConfigured && !clearGhToken ? "••••••••" : "github_pat_…"}
+                    autoComplete="off"
+                    className={inputCls}
+                  />
+                </label>
+
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-zinc-500 dark:text-zinc-400">Repository (owner/repo)</span>
+                    <button
+                      type="button"
+                      disabled={loadingRepos}
+                      onClick={() => void loadGithubRepos()}
+                      className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 py-0.5 text-[11.5px] font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${loadingRepos ? "animate-spin" : ""}`} />
+                      {loadingRepos ? "Đang tải…" : "Tải danh sách repo"}
+                    </button>
+                  </div>
+                  <input
+                    value={syncRepo}
+                    onChange={(e) => setSyncRepo(e.target.value)}
+                    placeholder="username/mize-notes"
+                    className={inputCls}
+                  />
+                  {ghRepos.length > 0 && (
+                    <select
+                      aria-label="Chọn repository GitHub"
+                      value={ghRepos.some((r) => r.fullName === syncRepo) ? syncRepo : ""}
+                      onChange={(e) => {
+                        const chosen = ghRepos.find((r) => r.fullName === e.target.value);
+                        if (chosen) {
+                          setSyncRepo(chosen.fullName);
+                          if (chosen.defaultBranch) setSyncBranch(chosen.defaultBranch);
+                        }
+                      }}
+                      className={inputCls}
+                    >
+                      <option value="">Chọn từ {ghRepos.length} repo…</option>
+                      {ghRepos.map((r) => (
+                        <option key={r.fullName} value={r.fullName} className="dark:bg-zinc-900">
+                          {r.fullName} ({r.private ? "private" : "public"}
+                          {r.permissionsPush ? "" : " · chỉ đọc"})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-xs text-zinc-500 dark:text-zinc-400">Branch</span>
+                    <input
+                      value={syncBranch}
+                      onChange={(e) => setSyncBranch(e.target.value)}
+                      placeholder="main"
+                      className={inputCls}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-xs text-zinc-500 dark:text-zinc-400">Auto-sync (giây)</span>
+                    <input
+                      type="number"
+                      min={10}
+                      value={syncAutoSec}
+                      onChange={(e) => setSyncAutoSec(e.target.value)}
+                      className={inputCls}
+                    />
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={verifyingRepo}
+                    onClick={() => void verifyRepoConnection()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+                  >
+                    {verifyingRepo ? "Đang kiểm tra…" : "Kiểm tra kết nối"}
+                  </button>
+                </div>
+                {syncMsg && <p className="text-xs text-zinc-600 dark:text-zinc-300">{syncMsg}</p>}
+              </div>
+            )}
 
             <div className="space-y-1.5 border-t border-zinc-100 pt-3 dark:border-white/[0.07]">
               <p className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">Giao diện</p>

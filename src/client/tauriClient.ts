@@ -10,7 +10,10 @@ import type {
   AiStreamEvent,
   BrowseResponse,
   ChatMessageRecord,
+  ConflictDiffView,
   ExtractedDocumentResult,
+  GithubRepoSummary,
+  GithubVerifyResult,
   IndexView,
   MizeClient,
   MizeEventHandlers,
@@ -18,6 +21,9 @@ import type {
   PagePatch,
   PagesChangedEvent,
   RebuildResult,
+  SyncConflict,
+  SyncConflictResolution,
+  SyncState,
 } from "./MizeClient";
 
 const TAURI_MEDIA_ORIGIN = "http://mize-media.localhost";
@@ -152,21 +158,51 @@ export function createTauriClient(): MizeClient {
     saveChatHistory: (pageId: string, messages: ChatMessageRecord[]) =>
       invoke<void>("chat_history_save", { pageId, messages }),
 
+    getSyncState: () => invoke<SyncState>("sync_get_state"),
+
+    syncNow: () => invoke<SyncState>("sync_now"),
+
+    resolveSyncConflict: (path: string, resolution: SyncConflictResolution) =>
+      invoke<SyncState>("sync_resolve_conflict", { path, resolution }),
+
+    getConflictDiff: (path: string) =>
+      invoke<ConflictDiffView>("sync_get_conflict_diff", { path }),
+
+    listGithubRepos: (token?: string) =>
+      invoke<GithubRepoSummary[]>("sync_github_list_repos", {
+        token: token?.trim() || null,
+      }),
+
+    verifyGithubRepo: (repo: string, branch: string, token?: string) =>
+      invoke<GithubVerifyResult>("sync_github_verify", {
+        repo,
+        branch,
+        token: token?.trim() || null,
+      }),
+
     subscribeEvents: (handlers: MizeEventHandlers) => {
       let disposed = false;
-      let unlisten: UnlistenFn | null = null;
-      if (handlers.onPagesChanged) {
-        void listen<PagesChangedEvent>("pages:changed", (ev) => {
-          if (!disposed) handlers.onPagesChanged?.(ev.payload);
+      const unlisteners: UnlistenFn[] = [];
+
+      const bind = <T>(eventName: string, cb?: (payload: T) => void) => {
+        if (!cb) return;
+        void listen<T>(eventName, (ev) => {
+          if (!disposed) cb(ev.payload);
         }).then((fn) => {
           if (disposed) fn();
-          else unlisten = fn;
+          else unlisteners.push(fn);
         });
-      }
+      };
+
+      bind<PagesChangedEvent>("pages:changed", handlers.onPagesChanged);
+      bind<SyncState>("sync:status", handlers.onSyncStatus);
+      bind<SyncConflict[]>("sync:conflict", handlers.onSyncConflict);
+
       return () => {
         disposed = true;
-        unlisten?.();
-        unlisten = null;
+        while (unlisteners.length > 0) {
+          unlisteners.pop()?.();
+        }
       };
     },
   };

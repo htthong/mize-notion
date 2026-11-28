@@ -2,18 +2,20 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
-use tokio::sync::{watch, Mutex, RwLock};
+use tokio::sync::{watch, Mutex, Notify, RwLock};
 
 use mize_domain::text::fold_vi;
 use mize_domain::{
     AppEvent, AppSettings, AssetRef, BrowseResponse, ChatMessageRecord, CleanupResult, DomainError,
     EventSink, FullTextHit, IndexCache, IndexView, MediaInput, MediaMaintenance, MediaStore,
     PageDetail, PageMeta, PageService, PageStore, PublicSettings, RandomIdGenerator, RebuildStats,
-    SecretStore, SettingsPatch, SystemClock, TrashEntry, UnusedAssetItem,
+    SecretStore, SettingsPatch, SyncState, SystemClock, TrashEntry, UnusedAssetItem,
 };
 use mize_storage::{browse_dir, make_dir, FsMediaStore, FsPageStore, SqliteIndexCache};
 
+use crate::secrets::SECRET_GITHUB_TOKEN;
 use crate::settings::SettingsManager;
+use crate::sync::compute_initial_sync_state;
 
 pub(crate) struct WorkspaceRuntime {
     pub(crate) root: PathBuf,
@@ -63,6 +65,8 @@ pub struct MizeApp {
     pub(crate) write_lock: Arc<Mutex<()>>,
     pub(crate) runtime: Arc<RwLock<WorkspaceRuntime>>,
     pub(crate) active_chats: StdMutex<HashMap<String, watch::Sender<bool>>>,
+    pub(crate) sync_state: Arc<RwLock<SyncState>>,
+    pub(crate) auto_sync_notify: Arc<Notify>,
 }
 
 impl MizeApp {
@@ -75,6 +79,14 @@ impl MizeApp {
         let initial_settings = settings_mgr.load_and_migrate(secrets.as_ref()).await;
         let root = settings_mgr.resolve_root(&initial_settings);
         let rt = WorkspaceRuntime::open(root).await?;
+        let has_gh_token = secrets
+            .get(SECRET_GITHUB_TOKEN)
+            .await
+            .ok()
+            .flatten()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let initial_sync = compute_initial_sync_state(&initial_settings, has_gh_token, &rt).await;
 
         Ok(Self {
             settings_mgr,
@@ -84,6 +96,8 @@ impl MizeApp {
             write_lock: Arc::new(Mutex::new(())),
             runtime: Arc::new(RwLock::new(rt)),
             active_chats: StdMutex::new(HashMap::new()),
+            sync_state: Arc::new(RwLock::new(initial_sync)),
+            auto_sync_notify: Arc::new(Notify::new()),
         })
     }
 
@@ -108,15 +122,23 @@ impl MizeApp {
     }
 
     pub async fn create_page(&self, title: &str, parent_id: &str) -> Result<PageMeta, DomainError> {
-        let _guard = self.write_lock.lock().await;
-        let rt = self.runtime.read().await;
-        rt.pages.create_page(title, parent_id).await
+        let res = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.pages.create_page(title, parent_id).await?
+        };
+        self.notify_workspace_mutated().await;
+        Ok(res)
     }
 
     pub async fn update_body(&self, id: &str, body: &str) -> Result<PageMeta, DomainError> {
-        let _guard = self.write_lock.lock().await;
-        let rt = self.runtime.read().await;
-        rt.pages.update_body(id, body).await
+        let res = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.pages.update_body(id, body).await?
+        };
+        self.notify_workspace_mutated().await;
+        Ok(res)
     }
 
     pub async fn rename_page(
@@ -125,51 +147,83 @@ impl MizeApp {
         new_title: &str,
         rename_folder: bool,
     ) -> Result<PageMeta, DomainError> {
-        let _guard = self.write_lock.lock().await;
-        let rt = self.runtime.read().await;
-        rt.pages.rename_page(id, new_title, rename_folder).await
+        let res = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.pages.rename_page(id, new_title, rename_folder).await?
+        };
+        self.notify_workspace_mutated().await;
+        Ok(res)
     }
 
     pub async fn unlink_child(&self, parent_id: &str, child_id: &str) -> Result<(), DomainError> {
-        let _guard = self.write_lock.lock().await;
-        let rt = self.runtime.read().await;
-        rt.pages.unlink_child(parent_id, child_id).await
+        {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.pages.unlink_child(parent_id, child_id).await?;
+        }
+        self.notify_workspace_mutated().await;
+        Ok(())
     }
 
     pub async fn reparent(&self, id: &str, new_parent_id: &str) -> Result<PageMeta, DomainError> {
-        let _guard = self.write_lock.lock().await;
-        let rt = self.runtime.read().await;
-        rt.pages.reparent(id, new_parent_id).await
+        let res = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.pages.reparent(id, new_parent_id).await?
+        };
+        self.notify_workspace_mutated().await;
+        Ok(res)
     }
 
     pub async fn set_icon(&self, id: &str, icon: Option<String>) -> Result<PageMeta, DomainError> {
-        let _guard = self.write_lock.lock().await;
-        let rt = self.runtime.read().await;
-        rt.pages.set_icon(id, icon).await
+        let res = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.pages.set_icon(id, icon).await?
+        };
+        self.notify_workspace_mutated().await;
+        Ok(res)
     }
 
     pub async fn move_to_trash(&self, id: &str) -> Result<TrashEntry, DomainError> {
-        let _guard = self.write_lock.lock().await;
-        let rt = self.runtime.read().await;
-        rt.pages.move_to_trash(id).await
+        let res = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.pages.move_to_trash(id).await?
+        };
+        self.notify_workspace_mutated().await;
+        Ok(res)
     }
 
     pub async fn restore_page(&self, id: &str) -> Result<PageMeta, DomainError> {
-        let _guard = self.write_lock.lock().await;
-        let rt = self.runtime.read().await;
-        rt.pages.restore_page(id).await
+        let res = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.pages.restore_page(id).await?
+        };
+        self.notify_workspace_mutated().await;
+        Ok(res)
     }
 
     pub async fn delete_permanently(&self, id: &str) -> Result<String, DomainError> {
-        let _guard = self.write_lock.lock().await;
-        let rt = self.runtime.read().await;
-        rt.pages.delete_permanently(id).await
+        let res = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.pages.delete_permanently(id).await?
+        };
+        self.notify_workspace_mutated().await;
+        Ok(res)
     }
 
     pub async fn empty_trash(&self) -> Result<(), DomainError> {
-        let _guard = self.write_lock.lock().await;
-        let rt = self.runtime.read().await;
-        rt.pages.empty_trash().await
+        {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.pages.empty_trash().await?;
+        }
+        self.notify_workspace_mutated().await;
+        Ok(())
     }
 
     pub async fn rebuild_index(&self) -> Result<RebuildStats, DomainError> {
@@ -193,9 +247,13 @@ impl MizeApp {
     }
 
     pub async fn save_media(&self, page_id: &str, file: MediaInput) -> Result<String, DomainError> {
-        let _guard = self.write_lock.lock().await;
-        let rt = self.runtime.read().await;
-        rt.media.save(page_id, file).await
+        let res = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.media.save(page_id, file).await?
+        };
+        self.notify_workspace_mutated().await;
+        Ok(res)
     }
 
     pub async fn resolve_media_asset(
@@ -216,9 +274,13 @@ impl MizeApp {
         &self,
         items: Vec<AssetRef>,
     ) -> Result<CleanupResult, DomainError> {
-        let _guard = self.write_lock.lock().await;
-        let rt = self.runtime.read().await;
-        rt.media.delete_unused(items).await
+        let res = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.media.delete_unused(items).await?
+        };
+        self.notify_workspace_mutated().await;
+        Ok(res)
     }
 
     pub async fn get_settings(&self) -> Result<PublicSettings, DomainError> {
@@ -229,30 +291,34 @@ impl MizeApp {
     }
 
     pub async fn save_settings(&self, patch: SettingsPatch) -> Result<PublicSettings, DomainError> {
-        let _guard = self.write_lock.lock().await;
         let next = {
-            let mut settings = self.settings.write().await;
-            let updated = self
-                .settings_mgr
-                .apply_patch(&settings, patch, self.secrets.as_ref())
-                .await?;
-            *settings = updated.clone();
-            updated
+            let _guard = self.write_lock.lock().await;
+            let next = {
+                let mut settings = self.settings.write().await;
+                let updated = self
+                    .settings_mgr
+                    .apply_patch(&settings, patch, self.secrets.as_ref())
+                    .await?;
+                *settings = updated.clone();
+                updated
+            };
+
+            let next_root = self.settings_mgr.resolve_root(&next);
+            let cur_root = self.runtime.read().await.root.clone();
+            if next_root != cur_root {
+                let new_rt = WorkspaceRuntime::open(next_root).await?;
+                let mut rt_guard = self.runtime.write().await;
+                *rt_guard = new_rt;
+                drop(rt_guard);
+                self.event_sink.emit(AppEvent::PagesChanged {
+                    reason: "dataDir".to_string(),
+                    touched_ids: Vec::new(),
+                });
+            }
+            next
         };
 
-        let next_root = self.settings_mgr.resolve_root(&next);
-        let cur_root = self.runtime.read().await.root.clone();
-        if next_root != cur_root {
-            let new_rt = WorkspaceRuntime::open(next_root).await?;
-            let mut rt_guard = self.runtime.write().await;
-            *rt_guard = new_rt;
-            drop(rt_guard);
-            self.event_sink.emit(AppEvent::PagesChanged {
-                reason: "dataDir".to_string(),
-                touched_ids: Vec::new(),
-            });
-        }
-
+        self.refresh_sync_state_from_settings(&next).await;
         self.settings_mgr
             .to_public(&next, self.secrets.as_ref())
             .await
@@ -283,13 +349,16 @@ impl MizeApp {
     }
 
     pub async fn handle_external_fs_change(&self, _paths: Vec<PathBuf>) -> Result<(), DomainError> {
-        let _guard = self.write_lock.lock().await;
-        let rt = self.runtime.read().await;
-        rt.cache.rebuild().await?;
-        self.event_sink.emit(AppEvent::PagesChanged {
-            reason: "watcher".to_string(),
-            touched_ids: Vec::new(),
-        });
+        {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.cache.rebuild().await?;
+            self.event_sink.emit(AppEvent::PagesChanged {
+                reason: "watcher".to_string(),
+                touched_ids: Vec::new(),
+            });
+        }
+        self.notify_workspace_mutated().await;
         Ok(())
     }
 

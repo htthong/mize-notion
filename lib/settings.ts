@@ -70,6 +70,13 @@ export async function loadSettings(root: string): Promise<AppSettings> {
 export interface SettingsPatch {
   ai?: { baseUrl?: unknown; apiKey?: unknown; model?: unknown };
   dataDir?: unknown;
+  sync?: {
+    enabled?: unknown;
+    repo?: unknown;
+    branch?: unknown;
+    autoSyncSec?: unknown;
+    githubToken?: unknown;
+  };
 }
 
 // Strict save: rejects non-object input and wrong-typed fields instead of
@@ -137,11 +144,20 @@ export function resolveAi(root: string = process.cwd()): ResolvedAi {
   };
 }
 
+export interface PublicSyncSettings {
+  enabled: boolean;
+  repo: string;
+  branch: string;
+  autoSyncSec: number;
+}
+
 export interface PublicSettings {
-  version: 1;
+  version: 1 | 2;
   ai: { baseUrl: string; model: string };
   aiKeyConfigured: boolean;
   dataDir: string;
+  sync?: PublicSyncSettings;
+  githubTokenConfigured?: boolean;
 }
 
 // Client-safe view: the key value NEVER leaves the server (only a boolean).
