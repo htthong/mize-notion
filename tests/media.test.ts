@@ -184,4 +184,46 @@ describe("per-page media assets (T7)", () => {
     const carried = await fs.readFile(path.join(tmp, ".trash", trashNames[0], "assets", file));
     expect(new Uint8Array(carried)).toEqual(pngBytes());
   });
+
+  it("cleanup scans and deletes only unreferenced assets, keeping live and trashed assets", async () => {
+    const svc = getService(tmp);
+    const live = await svc.createPage("Live Media", "root");
+    const used = await store().save(live.id, { name: "used.png", mime: "image/png", data: pngBytes() });
+    const orphan = await store().save(live.id, { name: "orphan.png", mime: "image/png", data: pngBytes() });
+    await svc.updateBody(live.id, `![ok](${used.path})`);
+
+    const trashed = await svc.createPage("Trashed Media", "root");
+    await store().save(trashed.id, { name: "keep-in-trash.png", mime: "image/png", data: pngBytes() });
+    await svc.moveToTrash(trashed.id);
+
+    const { GET: scanCleanup, POST: runCleanup } = await import("../app/api/media/cleanup/route");
+    const scanRes = await scanCleanup();
+    expect(scanRes.status).toBe(200);
+    const scanned = (await scanRes.json()) as {
+      items: { pageId: string; fileName: string; sizeBytes: number }[];
+      totalBytes: number;
+    };
+    const orphanFile = orphan.path.replace("./assets/", "");
+    const usedFile = used.path.replace("./assets/", "");
+    expect(scanned.items).toHaveLength(1);
+    expect(scanned.items[0]).toMatchObject({ pageId: live.id, fileName: orphanFile });
+    expect(scanned.totalBytes).toBe(pngBytes().byteLength);
+
+    const delRes = await runCleanup(
+      req("http://test/api/media/cleanup", "POST", {
+        items: [
+          { pageId: live.id, fileName: orphanFile },
+          { pageId: live.id, fileName: "../main.md" },
+        ],
+      })
+    );
+    expect(delRes.status).toBe(200);
+    const delBody = (await delRes.json()) as { deletedCount: number; freedBytes: number };
+    expect(delBody.deletedCount).toBe(1);
+    expect(delBody.freedBytes).toBe(pngBytes().byteLength);
+
+    await expect(fs.stat(path.join(tmp, "pages", live.folder, "assets", orphanFile))).rejects.toThrow();
+    await expect(fs.stat(path.join(tmp, "pages", live.folder, "assets", usedFile))).resolves.toBeDefined();
+    await expect(fs.stat(path.join(tmp, "pages", live.folder, "main.md"))).resolves.toBeDefined();
+  });
 });

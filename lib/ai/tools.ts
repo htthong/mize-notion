@@ -18,19 +18,22 @@
 //   the UI confirm card. restorePage is a safe undo → no confirm.
 
 import { extractLinks, parseMain } from "@/lib/pages/frontmatter";
-import { searchPages as searchSelector } from "@/lib/pages/selectors";
+import { canReparent, searchPages as searchSelector } from "@/lib/pages/selectors";
+import { searchFullTextWithDeps, type FullTextHit } from "@/lib/pages/search";
 import { pageFolder } from "@/lib/pages/types";
 import type { IndexStore, PageReader } from "@/lib/pages/ports";
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
 import type { PageService } from "@/lib/pages/service";
 
-// Exact tool set (R-T8-tools).
+// Exact tool set (R-T8-tools + v2 extensions).
 export const TOOL_NAMES = [
   "getPage",
   "searchPages",
+  "searchContent",
   "updateContent",
   "createSubPage",
   "renamePage",
+  "movePage",
   "moveToTrash",
   "restorePage",
 ] as const;
@@ -145,6 +148,12 @@ export function createReadTools(deps: ReadToolDeps) {
       const idx = await loadIdx(deps.index);
       return searchSelector(idx, typeof params?.q === "string" ? params.q : "");
     },
+
+    async searchContent(params: { q: string }): Promise<FullTextHit[]> {
+      const q = typeof params?.q === "string" ? params.q : "";
+      if (!q.trim()) return [];
+      return searchFullTextWithDeps(deps, q, 20);
+    },
   };
 }
 
@@ -225,6 +234,37 @@ export function createWriteTools(deps: WriteToolDeps) {
       return guard(deps.service.renamePage(params.id, title, params.renameFolder === true));
     },
 
+    async movePage(params: {
+      id: string;
+      newParentId: string;
+      confirm?: boolean;
+    }): Promise<PageMeta | NeedsConfirm> {
+      if (!nonEmptyString(params?.id)) throw badArg("movePage: id is required");
+      if (!nonEmptyString(params?.newParentId)) throw badArg("movePage: newParentId is required");
+      const idx = await loadIdx(deps.index);
+      const meta = idx.pages[params.id];
+      if (!meta) throw new ToolError(404, { error: `page not found: ${params.id}` });
+      if (params.newParentId !== "root" && !idx.pages[params.newParentId]) {
+        throw new ToolError(404, { error: `parent not found: ${params.newParentId}` });
+      }
+      if (!canReparent(idx.pages, params.id, params.newParentId)) {
+        throw badArg(`invalid parent: cannot move ${params.id} under ${params.newParentId}`);
+      }
+      if (params.confirm !== true) {
+        return {
+          needsConfirm: true,
+          preview: {
+            id: params.id,
+            title: meta.title,
+            fromParentId: meta.parentId,
+            toParentId: params.newParentId,
+            toParentTitle: params.newParentId === "root" ? "root" : idx.pages[params.newParentId].title,
+          },
+        };
+      }
+      return guard(deps.service.reparent(params.id, params.newParentId));
+    },
+
     async moveToTrash(params: { id: string; confirm?: boolean }): Promise<TrashEntry | NeedsConfirm> {
       if (!nonEmptyString(params?.id)) throw badArg("moveToTrash: id is required");
       const idx = await loadIdx(deps.index);
@@ -296,7 +336,21 @@ export interface PromptCurrent {
   body: BodySnapshot;
 }
 
-export function buildSystemPrompt(args: {
+export function buildStaticSystemPrompt(): string {
+  return `Bạn là trợ lý AI của Mize (tiếng Việt), giúp quản lý trang ghi chú dạng cây thư mục local-first.
+
+QUY TẮC BẮT BUỘC:
+1. Thao tác phá hủy/thay đổi cấu trúc cần xác nhận: moveToTrash, movePage, và renamePage khi renameFolder=true, CHỈ gọi với confirm:true sau khi user đồng ý tường minh. Lần gọi đầu (thiếu confirm) sẽ trả về {needsConfirm:true, preview} — hãy trình bày preview cho user và CHỜ họ xác nhận (user bấm "Xác nhận" trong UI rồi nhắn tiếp). Khi user nhắn xác nhận, gọi lại tool với confirm:true.
+2. KHÔNG bao giờ làm mất thẻ trang con: updateContent với newBody thiếu các [[page:id|...]] đang có sẽ bị từ chối (would drop page cards). Chỉ truyền allowDropCards:true khi user yêu cầu rõ ràng việc gỡ/xóa thẻ, hoặc sau khi đã unlink/xóa trang con đó trong cùng lượt.
+3. Chống đè autosave: updateContent yêu cầu baseUpdated khớp updated hiện tại. Nếu bị lỗi stale, hãy đọc currentBody trả về, rebase chỉnh sửa của bạn lên đó rồi gọi lại với baseUpdated mới.
+4. Tên folder là tự động (<slug>_<shortId>), do createSubPage/service quản lý — KHÔNG bao giờ tự đặt folder. Đổi tiêu đề không đổi folder trừ khi user yêu cầu explicit (renameFolder:true + confirm).
+5. Sau khi createSubPage thành công, KHÔNG tự chèn dòng [[page:id|title]] vào trang cha (client tự chèn). Chỉ thông báo kết quả.
+6. Khi trả lời về nội dung đã đọc, hãy trích dẫn trang (tiêu đề + id) để user kiểm chứng.
+7. Không bao giờ bịa id trang — chỉ dùng id có trong cây hoặc do tool trả về. Tìm trang bằng searchPages hoặc searchContent trước khi đoán.
+8. Khi user đính kèm tệp ([TỆP ĐÍNH KÈM: ...]) hoặc hình ảnh, hãy phân tích chính xác nội dung tệp đó và nêu rõ tên tệp khi trả lời hoặc khi ghi nội dung vào trang.`;
+}
+
+export function buildContextBlock(args: {
   tree: TreeSnapshot;
   current: PromptCurrent | null;
   trashCount: number;
@@ -309,22 +363,86 @@ export function buildSystemPrompt(args: {
 - nội dung main.md:
 ${current.body.text}`
     : `Không có trang hiện tại nào được mở (chỉ dùng cây trang bên dưới).`;
-  return `Bạn là trợ lý AI của Mize (tiếng Việt), giúp quản lý trang ghi chú dạng cây thư mục local-first.
-
-QUY TẮC BẮT BUỘC:
-1. Trang phá hủy cần xác nhận: moveToTrash, và renamePage khi renameFolder=true, CHỈ gọi với confirm:true sau khi user đồng ý tường minh. Lần gọi đầu (thiếu confirm) sẽ trả về {needsConfirm:true, preview} — hãy trình bày preview cho user và CHỜ họ xác nhận (user bấm "Xác nhận" trong UI rồi nhắn tiếp). Khi user nhắn xác nhận, gọi lại tool với confirm:true.
-2. KHÔNG bao giờ làm mất thẻ trang con: updateContent với newBody thiếu các [[page:id|...]] đang có sẽ bị từ chối (would drop page cards). Chỉ truyền allowDropCards:true khi user yêu cầu rõ ràng việc gỡ/xóa thẻ, hoặc sau khi đã unlink/xóa trang con đó trong cùng lượt.
-3. Chống đè autosave: updateContent yêu cầu baseUpdated khớp updated hiện tại. Nếu bị lỗi stale, hãy đọc currentBody trả về, rebase chỉnh sửa của bạn lên đó rồi gọi lại với baseUpdated mới.
-4. Tên folder là tự động (<slug>_<shortId>), do createSubPage/service quản lý — KHÔNG bao giờ tự đặt folder. Đổi tiêu đề không đổi folder trừ khi user yêu cầu explicit (renameFolder:true + confirm).
-5. Sau khi createSubPage thành công, KHÔNG tự chèn dòng [[page:id|title]] vào trang cha (client tự chèn). Chỉ thông báo kết quả.
-6. Khi trả lời về nội dung đã đọc, hãy trích dẫn trang (tiêu đề + id) để user kiểm chứng.
-7. Không bao giờ bịa id trang — chỉ dùng id có trong cây hoặc do tool trả về. Tìm trang bằng searchPages trước khi đoán.
-
-NGỮ CẢNH:
+  return `NGỮ CẢNH:
 Cây trang thu gọn [{id,title,parentId}] (tối đa ${TREE_SNAPSHOT_LIMIT}${tree.truncated ? `, đã cắt bớt` : ``}, tổng ${tree.total} trang):
 ${tree.text}
 
 ${currentBlock}
 
 Số trang trong thùng rác: ${trashCount}.`;
+}
+
+export function buildSystemPrompt(args: {
+  tree: TreeSnapshot;
+  current: PromptCurrent | null;
+  trashCount: number;
+}): string {
+  return `${buildStaticSystemPrompt()}\n\n${buildContextBlock(args)}`;
+}
+
+// Keep system prompt + earlier turns immutable for prefix caching by injecting
+// the live workspace/page context only into the latest user message.
+export function injectContextIntoMessages<T extends { role: string; content?: unknown; parts?: unknown }>(
+  messages: readonly T[],
+  contextBlock: string
+): T[] {
+  let lastUserIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  if (lastUserIdx < 0) return [...messages];
+
+  const prefix = `[NGỮ CẢNH HIỆN TẠI]\n${contextBlock}\n[/NGỮ CẢNH HIỆN TẠI]\n\n`;
+  return messages.map((m, idx) => {
+    if (idx !== lastUserIdx) return m;
+    const next: Record<string, unknown> = { ...m };
+    if (typeof m.content === "string") {
+      next.content = `${prefix}${m.content}`;
+    }
+    if (Array.isArray(m.parts)) {
+      let prepended = false;
+      const parts = m.parts.map((part) => {
+        if (
+          !prepended &&
+          part &&
+          typeof part === "object" &&
+          (part as { type?: unknown }).type === "text" &&
+          typeof (part as { text?: unknown }).text === "string"
+        ) {
+          prepended = true;
+          return { ...part, text: `${prefix}${(part as { text: string }).text}` };
+        }
+        return part;
+      });
+      if (!prepended) parts.unshift({ type: "text", text: prefix.trimEnd() });
+      next.parts = parts;
+    }
+    return next as T;
+  });
+}
+
+export const CLIENT_USER_AGENT = "Mize-Notion/0.1.0";
+
+export function isOpenCodeBaseUrl(baseUrl: string): boolean {
+  return /(?:^|\/\/|\.)opencode\.ai(?:\/|:|$)/i.test(baseUrl.trim());
+}
+
+export function resolveSessionHeader(sessionId: unknown, pageId: string | null): string {
+  if (typeof sessionId === "string" && sessionId.trim()) return sessionId.trim().slice(0, 128);
+  return `mize-${pageId && pageId.trim() ? pageId.trim() : "global"}`;
+}
+
+export function buildOpenCodeHeaders(
+  baseUrl: string | undefined,
+  sessionId: unknown,
+  pageId: string | null
+): Record<string, string> | undefined {
+  if (!baseUrl || !isOpenCodeBaseUrl(baseUrl)) return undefined;
+  return {
+    "x-opencode-session": resolveSessionHeader(sessionId, pageId),
+    "User-Agent": CLIENT_USER_AGENT,
+  };
 }

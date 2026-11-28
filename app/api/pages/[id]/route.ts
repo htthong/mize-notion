@@ -51,9 +51,16 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     const parentId = (body as { parentId?: unknown } | null)?.parentId;
     const unlinkChildId = (body as { unlinkChildId?: unknown } | null)?.unlinkChildId;
     const renameFolder = (body as { renameFolder?: unknown } | null)?.renameFolder;
-    if (title === undefined && text === undefined && parentId === undefined && unlinkChildId === undefined) {
+    const icon = (body as { icon?: unknown } | null)?.icon;
+    if (
+      title === undefined &&
+      text === undefined &&
+      parentId === undefined &&
+      unlinkChildId === undefined &&
+      icon === undefined
+    ) {
       return NextResponse.json(
-        { error: "nothing to update: provide title, body, parentId, and/or unlinkChildId" },
+        { error: "nothing to update: provide title, body, parentId, icon, and/or unlinkChildId" },
         { status: 400 }
       );
     }
@@ -69,9 +76,13 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     if (unlinkChildId !== undefined && (typeof unlinkChildId !== "string" || !unlinkChildId)) {
       return NextResponse.json({ error: "unlinkChildId must be a non-empty string" }, { status: 400 });
     }
+    if (icon !== undefined && icon !== null && typeof icon !== "string") {
+      return NextResponse.json({ error: "icon must be a string or null" }, { status: 400 });
+    }
     const svc = getService();
     let meta = null;
     if (title !== undefined) meta = await svc.renamePage(params.id, title, renameFolder === true);
+    if (icon !== undefined) meta = await svc.setIcon(params.id, icon);
     if (text !== undefined) meta = await svc.updateBody(params.id, text);
     if (parentId !== undefined) meta = await svc.reparent(params.id, parentId);
     if (unlinkChildId !== undefined) {

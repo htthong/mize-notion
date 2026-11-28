@@ -76,11 +76,16 @@ export class PageService {
     const now = this.deps.clock.now();
     await this.deps.pages.write(
       meta.folder,
-      stringifyMain({ id, title: fm.title, parentId: fm.parentId, created: fm.created, updated: now }, body)
+      stringifyMain(
+        { id, title: fm.title, parentId: fm.parentId, created: fm.created, updated: now, ...(fm.icon ? { icon: fm.icon } : {}) },
+        body
+      )
     );
     meta.title = fm.title;
     meta.parentId = fm.parentId;
     meta.updated = now;
+    if (fm.icon) meta.icon = fm.icon;
+    else delete meta.icon;
     meta.linksOut = extractLinks(body).map((l) => l.id);
     await this.deps.index.saveAtomic(idx);
     return meta;
@@ -179,6 +184,36 @@ export class PageService {
     return meta;
   }
 
+  async setIcon(id: string, icon: string | null): Promise<PageMeta> {
+    const idx = await this.loadIndex();
+    const meta = idx.pages[id];
+    if (!meta) throw new Error(`page not found: ${id}`);
+    const raw = await this.deps.pages.read(meta.folder);
+    if (raw === null) throw new Error(`page file missing: ${meta.folder}`);
+    const parsed = parseMain(raw);
+    const nextIcon = typeof icon === "string" && icon.trim() ? icon.trim() : undefined;
+    const now = this.deps.clock.now();
+    await this.deps.pages.write(
+      meta.folder,
+      stringifyMain(
+        {
+          id,
+          title: parsed.meta.title,
+          parentId: parsed.meta.parentId,
+          created: parsed.meta.created,
+          updated: now,
+          ...(nextIcon ? { icon: nextIcon } : {}),
+        },
+        parsed.body
+      )
+    );
+    if (nextIcon) meta.icon = nextIcon;
+    else delete meta.icon;
+    meta.updated = now;
+    await this.deps.index.saveAtomic(idx);
+    return meta;
+  }
+
   // R-T9-apis: permanent single-entry delete (client calls one DELETE
   // ?permanent=true per trash entry; no empty-trash route). Removes the trash
   // folder from disk + the trash record. Never goes through moveToTrash.
@@ -222,7 +257,10 @@ export class PageService {
     await this.deps.pages.restoreFromTrash(trashName, folder);
     await this.deps.pages.write(
       folder,
-      stringifyMain({ id, title: fm.title, parentId, created: fm.created, updated: now }, body)
+      stringifyMain(
+        { id, title: fm.title, parentId, created: fm.created, updated: now, ...(fm.icon ? { icon: fm.icon } : {}) },
+        body
+      )
     );
     const meta: PageMeta = {
       id,
@@ -231,6 +269,7 @@ export class PageService {
       parentId,
       updated: now,
       linksOut: extractLinks(body).map((l) => l.id),
+      ...(fm.icon ? { icon: fm.icon } : {}),
     };
     idx.pages[id] = meta;
     await this.deps.index.saveAtomic(idx);

@@ -18,3 +18,30 @@ export function treeChildren(idx: IndexShape, parentId: string): PageMeta[] {
     .filter((p) => p.parentId === parentId)
     .sort((a, b) => a.title.localeCompare(b.title, "vi"));
 }
+
+export function canReparent(pages: Record<string, PageMeta>, id: string, targetParentId: string): boolean {
+  if (!pages[id]) return false;
+  if (targetParentId === id) return false;
+  if (targetParentId === "root") return true;
+  if (!pages[targetParentId]) return false;
+  let cur: string | undefined = targetParentId;
+  const seen = new Set<string>();
+  while (cur && cur !== "root" && !seen.has(cur)) {
+    if (cur === id) return false;
+    seen.add(cur);
+    cur = pages[cur]?.parentId;
+  }
+  return true;
+}
+
+export function validParentCandidates(pages: Record<string, PageMeta>, id: string): PageMeta[] {
+  return Object.values(pages)
+    .filter((p) => canReparent(pages, id, p.id))
+    .sort((a, b) => a.title.localeCompare(b.title, "vi"));
+}
+
+export function backlinksOf(idx: IndexShape, pageId: string): PageMeta[] {
+  return Object.values(idx.pages)
+    .filter((p) => p.id !== pageId && p.linksOut.includes(pageId))
+    .sort((a, b) => a.title.localeCompare(b.title, "vi"));
+}

@@ -86,3 +86,29 @@ Local-first, Next.js + React, BlockNote, `fs/promises`, zustand, Vercel AI SDK B
 - `{version: 1, ai: {baseUrl, apiKey, model}, dataDir}` — base URL OpenAI-compatible, key, model, thư mục data.
 - Cấu hình duy nhất là `settings.json` (không đọc biến môi trường).
 - Key không bao giờ ra client (GET chỉ trả boolean); sửa bằng dialog ⚙ trong chat; đổi dataDir có hiệu lực ngay (server resolve mỗi request + client tự tải lại cây, không restart).
+
+## 10. Yêu cầu mở rộng v2 (2026-11-28)
+
+Mọi tính năng mở rộng giữ nguyên các ràng buộc local-first, cấu trúc folder flat (`pages/<slug>_<shortId>/main.md`), và kiến trúc Ports & Adapters (SOLID: business logic nằm ở `lib/pages/` hoặc `lib/media/`, UI/API/AI không import `fs` trực tiếp).
+
+### 10.1. Cấu trúc & Liên kết tri thức
+- **Di chuyển trang (Move / Reparent):** Tận dụng `PageService.reparent(id, newParentId)` (đã có kiểm tra chống vòng lặp cha-con) để di chuyển bất kỳ trang nào (không giới hạn trang Orphan) sang `"root"` hoặc một trang cha hợp lệ khác qua menu và kéo-thả trên cây.
+- **Backlinks (Liên kết ngược):** Tính trực tiếp từ `index.pages[*].linksOut` qua selector thuần `backlinksOf(idx, pageId)` — hiển thị các trang đang trỏ tới trang hiện tại mà không cần trường dữ liệu dư thừa trên đĩa.
+- **Thẻ `pageCard` đồng bộ trực tiếp & Undo unlink trọn vẹn:** Thẻ `[[page:<id>|<title>]]` hiển thị tiêu đề mới nhất từ `index/store` theo `pageId` (fallback về snapshot trong Markdown khi trang không có trong danh sách sống), gắn cảnh báo nếu trang đích đang trong thùng rác hoặc không tồn tại. Hoàn tác Backspace-unlink khôi phục cả thẻ trong nội dung lẫn quan hệ `parentId` về trang cha qua `reparent`.
+- **Liên kết tới trang đã có (`/link` hoặc `[[`):** Cho phép chèn thẻ `[[page:<id>|<title>]]` trỏ tới một trang đã tồn tại mà không tạo folder mới và không thay đổi `parentId` của trang đích.
+- **Page Icon (Emoji tùy chọn):** Thêm field tùy chọn `icon?: string` trong frontmatter `main.md` và `PageMeta` (tương thích ngược tuyệt đối khi vắng mặt; mặc định hiển thị `📄`).
+
+### 10.2. Tìm kiếm toàn văn & Trải nghiệm viết
+- **Tìm kiếm toàn văn (Full-text search) + Command Palette (`Ctrl/Cmd+K`):** Tìm không dấu tiếng Việt trên cả `title` và nội dung `main.md` (trả về đoạn trích snippet có ngữ cảnh), cho phép mở nhanh trang, tạo trang mới hoặc bật/tắt các công cụ nhanh.
+- **Mục lục tự động (Table of Contents):** Sinh tự động từ các heading H1–H3 của trang hiện tại, cho phép cuộn nhanh đến mục tương ứng.
+- **Phím tắt chuẩn hóa:** `Ctrl/Cmd+K` (Command Palette), `Ctrl/Cmd+B` (ẩn/hiện cây), `Ctrl/Cmd+J` (mở/đóng AI), `Ctrl/Cmd+S` (lưu ngay), `Enter` ở ô Tiêu đề nhảy xuống dòng đầu Editor, `a`/`r`/`Del` trên dòng cây.
+
+### 10.3. Nâng cấp AI Assistant
+- **Preview Diff cho `updateContent`:** Hiển thị diff theo dòng (thêm/xóa) ngay trên khung chat để người dùng đối chiếu trước hoặc sau khi áp dụng, kèm nút Áp dụng / Hoàn tác.
+- **Lịch sử chat bền vững & Quick Prompts:** Lưu lịch sử chat theo từng `pageId` qua lần reload (`localStorage`), có nút tạo cuộc trò chuyện mới và 4 chip prompt nhanh khi khung chat trống (Tóm tắt trang, Tạo checklist, Chuẩn hóa văn phong, Tách mục thành trang con).
+- **Bổ sung AI Tools:** Thêm `movePage` (gọi `PageService.reparent`, bắt buộc `confirm: true` như thao tác cấu trúc quan trọng) và `searchContent` (tìm toàn văn để AI đọc chéo nhiều trang).
+
+### 10.4. Local-first Hygiene & Cross-device
+- **Đồng bộ sửa file bên ngoài (VS Code / Git) & Rebuild Index:** Thêm endpoint `POST /api/pages/rebuild` gọi `IndexStore.rebuild()`, nút đồng bộ thủ công trong UI và tự kiểm tra `updated` khi tab quay lại focus (`visibilitychange`) để hỏi tải lại nếu file bị sửa ngoài app.
+- **Dọn ảnh mồ côi (Unused Assets Cleanup):** Bổ sung port tách biệt theo ISP (`MediaMaintenance`: `listAssets` / `deleteAsset`) và endpoint quét/dọn ảnh trong `pages/*/assets/` không còn được `main.md` tham chiếu, luôn preview danh sách + dung lượng trước khi xác nhận xóa.
+- **Dark/Light/System Theme & Responsive:** Nút chuyển theme rõ ràng, đồng bộ `theme` của `<BlockNoteView>`, cho phép kéo resize cả cột phải AI và hỗ trợ responsive (drawer/tab bar) trên tablet & mobile.

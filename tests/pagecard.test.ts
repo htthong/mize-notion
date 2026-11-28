@@ -6,6 +6,7 @@ import {
   formatPageLinkLine,
   joinBody,
   parsePageLinkLine,
+  resolveCardDisplay,
   sanitizeCardTitle,
   splitBody,
   stripFirstLinkLine,
@@ -146,5 +147,27 @@ describe("diffRemovedCards", () => {
 describe("cardIdsInBody", () => {
   it("lists linked ids in order", () => {
     expect(cardIdsInBody("[[page:aaa11|A]]\nx [[page:bbb22|B]]")).toEqual(["aaa11", "bbb22"]);
+  });
+});
+
+describe("resolveCardDisplay", () => {
+  it("prefers live page title and icon when page exists", () => {
+    const out = resolveCardDisplay(
+      "a1",
+      "Old Title",
+      { a1: { title: "New Title", icon: "🚀" } },
+      []
+    );
+    expect(out).toEqual({ title: "New Title", icon: "🚀", status: "live" });
+  });
+
+  it("detects trashed target page and keeps trash title or fallback", () => {
+    const out = resolveCardDisplay("t1", "Snapshot", {}, [{ id: "t1", title: "Trashed Page" }]);
+    expect(out).toEqual({ title: "Trashed Page", status: "trashed" });
+  });
+
+  it("falls back to missing when page is neither live nor in trash", () => {
+    const out = resolveCardDisplay("m1", "Gone", {}, []);
+    expect(out).toEqual({ title: "Gone", status: "missing" });
   });
 });

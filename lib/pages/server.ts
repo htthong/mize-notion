@@ -4,6 +4,7 @@ import { createFsPages } from "./fs-pages";
 import { parseMain } from "./frontmatter";
 import { resolveRoot as resolveSettingsRoot } from "../settings";
 import { PageService, randomIds, systemClock } from "./service";
+import { searchFullTextWithDeps, type FullTextHit } from "./search";
 import type { WriteToolDeps } from "../ai/tools";
 import type { PageMeta, TrashEntry } from "./types";
 
@@ -60,7 +61,7 @@ export async function getIndexView(root: string = resolveRoot()): Promise<IndexV
 }
 
 export interface PageDetail {
-  meta: { id: string; title: string; parentId: string; created: string; updated: string };
+  meta: { id: string; title: string; parentId: string; created: string; updated: string; icon?: string };
   body: string;
 }
 
@@ -76,7 +77,32 @@ export async function getPageDetail(id: string, root: string = resolveRoot()): P
   if (raw === null) return null;
   const { meta: fm, body } = parseMain(raw);
   return {
-    meta: { id: fm.id, title: fm.title, parentId: fm.parentId, created: fm.created, updated: fm.updated },
+    meta: {
+      id: fm.id,
+      title: fm.title,
+      parentId: fm.parentId,
+      created: fm.created,
+      updated: fm.updated,
+      ...(fm.icon ? { icon: fm.icon } : {}),
+    },
     body,
+  };
+}
+
+export async function searchFullText(q: string, root: string = resolveRoot()): Promise<FullTextHit[]> {
+  return searchFullTextWithDeps(
+    { pages: createFsPages(root), index: createFsIndexStore(root) },
+    q
+  );
+}
+
+export async function rebuildIndexView(
+  root: string = resolveRoot()
+): Promise<IndexView & { rebuiltAt: string }> {
+  const idx = await createFsIndexStore(root).rebuild();
+  return {
+    pages: Object.values(idx.pages),
+    trash: idx.trash ?? [],
+    rebuiltAt: idx.updatedAt,
   };
 }

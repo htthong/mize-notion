@@ -2,9 +2,9 @@ import { promises as fs } from "fs";
 import path from "path";
 import { createFsIndexStore } from "../pages/fs-index";
 import { resolveRoot } from "../pages/server";
-import { createFsMediaStore } from "./fs-media";
+import { createFsMediaMaintenance, createFsMediaStore } from "./fs-media";
 import { mediaContentType, mediaExtOf } from "./shared";
-import type { MediaStore } from "./ports";
+import type { MediaMaintenance, MediaStore } from "./ports";
 
 // Composition root for media (mirrors lib/pages/server.ts): the ONLY place
 // that wires FS adapters into the MediaStore. Route handlers call
@@ -15,6 +15,10 @@ import type { MediaStore } from "./ports";
 
 export function getMediaStore(root: string = resolveRoot()): MediaStore {
   return createFsMediaStore(root, createFsIndexStore(root));
+}
+
+export function getMediaMaintenance(root: string = resolveRoot()): MediaMaintenance {
+  return createFsMediaMaintenance(root, createFsIndexStore(root));
 }
 
 export interface MediaAsset {

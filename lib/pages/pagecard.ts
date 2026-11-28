@@ -110,3 +110,39 @@ export function cardIdsInBody(body: string): string[] {
   while ((m = re.exec(body))) out.push(m[1]);
   return out;
 }
+
+export type CardStatus = "live" | "trashed" | "missing";
+
+export interface CardDisplay {
+  title: string;
+  icon?: string;
+  status: CardStatus;
+}
+
+// Resolve live title/icon/status for a pageCard from index/store state.
+export function resolveCardDisplay(
+  pageId: string,
+  fallbackTitle: string,
+  pages: Record<string, { title: string; icon?: string }>,
+  trash: ReadonlyArray<{ id: string; title?: string }>
+): CardDisplay {
+  const live = pages[pageId];
+  if (live) {
+    return {
+      title: live.title,
+      ...(live.icon ? { icon: live.icon } : {}),
+      status: "live",
+    };
+  }
+  const trashed = trash.find((t) => t.id === pageId);
+  if (trashed) {
+    return {
+      title: trashed.title || fallbackTitle || pageId,
+      status: "trashed",
+    };
+  }
+  return {
+    title: fallbackTitle || pageId,
+    status: "missing",
+  };
+}

@@ -1,0 +1,281 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { FileText, Moon, Plus, Search, Settings, Sparkles } from "lucide-react";
+import type { FullTextHit } from "@/lib/pages/search";
+import { usePages } from "@/store/usePages";
+
+interface CommandPaletteProps {
+  onClose: () => void;
+  onSelectPage: (id: string) => void;
+  onCreatePage: (title: string) => void;
+  onOpenSettings: () => void;
+  onToggleAI: () => void;
+  onCycleTheme: () => void;
+}
+
+type PaletteItem =
+  | {
+      kind: "page";
+      id: string;
+      title: string;
+      emoji?: string;
+      subtitle: string;
+      badge?: string;
+      section: "recent" | "results";
+    }
+  | {
+      kind: "action";
+      id: string;
+      title: string;
+      actionIcon: "plus" | "ai" | "theme" | "settings";
+      subtitle: string;
+      section: "actions" | "results";
+      run: () => void;
+    };
+
+function ActionGlyph({ kind }: { kind: "plus" | "ai" | "theme" | "settings" }) {
+  if (kind === "plus") return <Plus className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
+  if (kind === "ai") return <Sparkles className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
+  if (kind === "theme") return <Moon className="h-4 w-4 text-zinc-400" strokeWidth={1.75} />;
+  return <Settings className="h-4 w-4 text-zinc-400" strokeWidth={1.75} />;
+}
+
+export function CommandPalette({
+  onClose,
+  onSelectPage,
+  onCreatePage,
+  onOpenSettings,
+  onToggleAI,
+  onCycleTheme,
+}: CommandPaletteProps) {
+  const { pages } = usePages();
+  const [q, setQ] = useState("");
+  const [hits, setHits] = useState<FullTextHit[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(0);
+
+  useEffect(() => {
+    const trimmed = q.trim();
+    if (!trimmed) {
+      setHits([]);
+      setSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setSearching(true);
+    const t = setTimeout(() => {
+      void fetch(`/api/pages/search?q=${encodeURIComponent(trimmed)}`)
+        .then((r) => (r.ok ? r.json() : { hits: [] }))
+        .then((d: { hits?: FullTextHit[] }) => {
+          if (!cancelled) {
+            setHits(d.hits ?? []);
+            setSearching(false);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setHits([]);
+            setSearching(false);
+          }
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [q]);
+
+  const items: PaletteItem[] = useMemo(() => {
+    const trimmed = q.trim();
+    if (!trimmed) {
+      const recent: PaletteItem[] = Object.values(pages)
+        .sort((a, b) => b.updated.localeCompare(a.updated))
+        .slice(0, 6)
+        .map((p) => ({
+          kind: "page",
+          id: p.id,
+          title: p.title,
+          emoji: p.icon,
+          subtitle: p.parentId === "root" ? "Gốc" : `Trong ${pages[p.parentId]?.title ?? p.parentId}`,
+          section: "recent",
+        }));
+      const actions: PaletteItem[] = [
+        {
+          kind: "action",
+          id: "__new__",
+          title: "Tạo trang mới",
+          actionIcon: "plus",
+          subtitle: "Tạo trang gốc mới",
+          section: "actions",
+          run: () => onCreatePage("Trang mới"),
+        },
+        {
+          kind: "action",
+          id: "__ai__",
+          title: "Bật / tắt AI Chat",
+          actionIcon: "ai",
+          subtitle: "Ctrl/Cmd+J",
+          section: "actions",
+          run: onToggleAI,
+        },
+        {
+          kind: "action",
+          id: "__theme__",
+          title: "Đổi giao diện (Hệ thống / Sáng / Tối)",
+          actionIcon: "theme",
+          subtitle: "Chuyển theme ngay",
+          section: "actions",
+          run: onCycleTheme,
+        },
+        {
+          kind: "action",
+          id: "__settings__",
+          title: "Mở Cài đặt",
+          actionIcon: "settings",
+          subtitle: "AI key, thư mục data, bảo trì",
+          section: "actions",
+          run: onOpenSettings,
+        },
+      ];
+      return [...recent, ...actions];
+    }
+
+    const pageItems: PaletteItem[] = hits.map((h) => ({
+      kind: "page",
+      id: h.id,
+      title: h.title,
+      emoji: h.icon,
+      subtitle: h.snippet || (h.parentId === "root" ? "Gốc" : pages[h.parentId]?.title ?? h.parentId),
+      badge: h.matchIn === "body" ? "nội dung" : h.matchIn === "both" ? "tiêu đề + nội dung" : "tiêu đề",
+      section: "results",
+    }));
+
+    pageItems.push({
+      kind: "action",
+      id: "__create_q__",
+      title: `Tạo trang mới “${trimmed}”`,
+      actionIcon: "plus",
+      subtitle: "Tạo trang gốc với tiêu đề này",
+      section: "results",
+      run: () => onCreatePage(trimmed),
+    });
+
+    return pageItems;
+  }, [q, hits, pages, onCreatePage, onToggleAI, onCycleTheme, onOpenSettings]);
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [items.length, q]);
+
+  const execute = (item: PaletteItem | undefined) => {
+    if (!item) return;
+    onClose();
+    if (item.kind === "page") onSelectPage(item.id);
+    else item.run();
+  };
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-start justify-center bg-black/40 pt-[12vh] backdrop-blur-[3px]" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Tìm nhanh trang và lệnh"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            onClose();
+          } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setActiveIdx((i) => (items.length ? (i + 1) % items.length : 0));
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setActiveIdx((i) => (items.length ? (i - 1 + items.length) % items.length : 0));
+          } else if (e.key === "Enter") {
+            e.preventDefault();
+            execute(items[activeIdx]);
+          }
+        }}
+        className="mx-4 flex max-h-[70vh] w-full max-w-xl animate-pop-in flex-col overflow-hidden rounded-2xl border border-zinc-200/90 bg-white shadow-popover dark:border-white/[0.1] dark:bg-[#18181b]"
+      >
+        <div className="flex items-center gap-2.5 border-b border-zinc-200/70 px-4 py-3 dark:border-white/[0.08]">
+          <Search className="h-4 w-4 shrink-0 text-zinc-400" strokeWidth={1.75} />
+          <input
+            autoFocus
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Tìm tiêu đề, nội dung trang hoặc lệnh…"
+            aria-label="Tìm kiếm toàn văn"
+            className="min-w-0 flex-1 bg-transparent text-sm text-zinc-900 outline-none placeholder:text-zinc-400 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+          />
+          {searching && <span className="text-xs text-zinc-400">Đang tìm…</span>}
+          <kbd className="rounded border border-zinc-200 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 dark:border-white/[0.1]">
+            Esc
+          </kbd>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+          {items.length === 0 ? (
+            <p className="px-3 py-6 text-center text-xs text-zinc-500">Không có kết quả phù hợp.</p>
+          ) : (
+            items.map((item, i) => {
+              const active = i === activeIdx;
+              const prevSection = i > 0 ? items[i - 1].section : null;
+              const showHeader = item.section !== prevSection;
+              const headerText =
+                item.section === "recent" ? "Gần đây" : item.section === "actions" ? "Hành động nhanh" : "Kết quả";
+              return (
+                <div key={`${item.kind}-${item.id}`}>
+                  {showHeader && (
+                    <div className="px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                      {headerText}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onMouseEnter={() => setActiveIdx(i)}
+                    onClick={() => execute(item)}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left transition ${
+                      active
+                        ? "bg-black/[0.05] dark:bg-white/[0.08]"
+                        : "hover:bg-black/[0.03] dark:hover:bg-white/[0.04]"
+                    }`}
+                  >
+                    <span aria-hidden className="flex h-5 w-5 shrink-0 items-center justify-center">
+                      {item.kind === "page" ? (
+                        item.emoji ? (
+                          <span className="text-sm leading-none">{item.emoji}</span>
+                        ) : (
+                          <FileText className="h-4 w-4 text-zinc-400" strokeWidth={1.75} />
+                        )
+                      ) : (
+                        <ActionGlyph kind={item.actionIcon} />
+                      )}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-[13.5px] font-medium text-zinc-900 dark:text-zinc-100">
+                          {item.title}
+                        </span>
+                        {item.kind === "page" && item.badge && (
+                          <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 dark:bg-white/[0.07] dark:text-zinc-400">
+                            {item.badge}
+                          </span>
+                        )}
+                      </div>
+                      <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">{item.subtitle}</p>
+                    </div>
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+        <div className="flex items-center justify-between border-t border-zinc-200/70 bg-zinc-50/70 px-4 py-1.5 text-[11px] text-zinc-400 dark:border-white/[0.06] dark:bg-white/[0.02] dark:text-zinc-500">
+          <span>↑↓ Di chuyển · ↵ Chọn</span>
+          <span>Ctrl/Cmd+K</span>
+        </div>
+      </div>
+    </div>
+  );
+}
