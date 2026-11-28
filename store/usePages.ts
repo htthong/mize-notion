@@ -1,6 +1,7 @@
 "use client";
 
 import { create } from "zustand";
+import { getMizeClient } from "@/src/client";
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
 
 interface PagesState {
@@ -22,9 +23,7 @@ export const usePages = create<PagesState>()((set) => ({
   refresh: async (q = "") => {
     set({ loading: true, error: null });
     try {
-      const res = await fetch(`/api/pages${q.trim() ? `?q=${encodeURIComponent(q)}` : ""}`);
-      if (!res.ok) throw new Error(`GET /api/pages failed: ${res.status}`);
-      const data = (await res.json()) as { pages: PageMeta[]; trash: TrashEntry[] };
+      const data = await getMizeClient().listPages(q);
       const pages: Record<string, PageMeta> = {};
       for (const p of data.pages) pages[p.id] = p;
       set({ pages, trash: data.trash, loading: false });

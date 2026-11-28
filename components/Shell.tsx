@@ -22,6 +22,7 @@ import {
   clampRightWidth,
 } from "@/lib/layout";
 import { nextThemePref, useTheme } from "@/lib/theme";
+import { getMizeClient } from "@/src/client";
 import { usePages } from "@/store/usePages";
 import { Chat } from "./Chat";
 import { CommandPalette } from "./CommandPalette";
@@ -197,13 +198,7 @@ export function Shell() {
   const createQuickPage = useCallback(
     async (title: string) => {
       try {
-        const res = await fetch("/api/pages", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ title: title.trim() || "Trang mới", parentId: "root" }),
-        });
-        if (!res.ok) return;
-        const meta = (await res.json()) as { id: string };
+        const meta = await getMizeClient().createPage(title.trim() || "Trang mới", "root");
         await refresh();
         select(meta.id);
         if (viewport === "mobile") setMobileTab("page");

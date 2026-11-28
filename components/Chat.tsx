@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { usePages } from "@/store/usePages";
+import { getMizeClient } from "@/src/client";
 import { computeLineDiff, diffStats } from "@/lib/pages/diff";
 import { formatPageLinkLine } from "@/lib/pages/pagecard";
 import {
@@ -97,18 +98,6 @@ function AttachmentIcon({ kind, className }: { kind: AttachmentKind; className?:
   return <FileText className={className} strokeWidth={1.75} />;
 }
 
-async function api<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
-  });
-  if (!res.ok) {
-    const data = (await res.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(data?.error ?? `${init?.method ?? "GET"} ${url} failed: ${res.status}`);
-  }
-  return (await res.json()) as T;
-}
-
 type ToolResult = Record<string, unknown>;
 
 function asResult(v: unknown): ToolResult | null {
@@ -129,9 +118,9 @@ export function Chat() {
   const [hasKey, setHasKey] = useState<boolean | null>(null);
 
   function refreshHasKey() {
-    fetch("/api/ai/chat")
-      .then((r) => r.json())
-      .then((d) => setHasKey(Boolean((d as { hasKey?: boolean }).hasKey)))
+    getMizeClient()
+      .hasAiKey()
+      .then((ok) => setHasKey(ok))
       .catch(() => setHasKey(null));
   }
   const [opError, setOpError] = useState<string | null>(null);
@@ -183,7 +172,7 @@ export function Chat() {
     error,
     setMessages,
   } = useChat({
-    api: "/api/ai/chat",
+    api: getMizeClient().chatEndpoint(),
     onFinish: (msg) => {
       void (async () => {
         try {
@@ -378,12 +367,12 @@ export function Chat() {
   }, [opError]);
 
   async function insertCardLine(parentId: string, childId: string, childTitle: string) {
-    const detail = await api<{ body: string }>(`/api/pages/${parentId}`);
+    const detail = await getMizeClient().getPage(parentId);
     if (detail.body.includes(`[[page:${childId}|`)) return;
     const linkLine = formatPageLinkLine(childId, childTitle);
     const base = detail.body.replace(/\s+$/, "");
     const newBody = base ? `${base}\n\n${linkLine}\n` : `${linkLine}\n`;
-    await api(`/api/pages/${parentId}`, { method: "PATCH", body: JSON.stringify({ body: newBody }) });
+    await getMizeClient().updatePage(parentId, { body: newBody });
     if (parentId === currentIdRef.current) {
       const { editorRemote } = await import("./Editor");
       editorRemote.setBody?.(newBody);
@@ -392,7 +381,7 @@ export function Chat() {
 
   async function undoUpdate(pageId: string, prevBody: string, toolCallId: string) {
     try {
-      await api(`/api/pages/${pageId}`, { method: "PATCH", body: JSON.stringify({ body: prevBody }) });
+      await getMizeClient().updatePage(pageId, { body: prevBody });
       if (pageId === currentIdRef.current) {
         const { editorRemote } = await import("./Editor");
         editorRemote.setBody?.(prevBody);

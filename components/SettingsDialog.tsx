@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import type { PublicSettings } from "@/lib/settings";
 import { useTheme, type ThemePref } from "@/lib/theme";
+import { getMizeClient } from "@/src/client";
 import { usePages } from "@/store/usePages";
 
 const AI_PRESETS = [
@@ -33,9 +34,7 @@ const AI_PRESETS = [
 ];
 
 async function fetchPublic(): Promise<PublicSettings> {
-  const r = await fetch("/api/settings");
-  if (!r.ok) throw new Error("không tải được cài đặt");
-  return (await r.json()) as PublicSettings;
+  return getMizeClient().getSettings();
 }
 
 export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
@@ -74,15 +73,7 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
   async function loadBrowse(p: string) {
     setBrowseError(null);
     try {
-      const r = await fetch(`/api/settings/browse?path=${encodeURIComponent(p)}`);
-      const d = (await r.json()) as {
-        error?: string;
-        path?: string;
-        parent?: string | null;
-        entries?: { name: string; hasPages: boolean; hasIndex: boolean }[];
-        drives?: string[];
-      };
-      if (!r.ok) throw new Error(d.error ?? "không duyệt được");
+      const d = await getMizeClient().browseDir(p);
       setBrowsePath(d.path ?? "");
       setBrowseParent(d.parent ?? null);
       setBrowseEntries(d.entries ?? []);
@@ -99,16 +90,11 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
       return;
     }
     try {
-      const r = await fetch(`/api/settings/browse?path=${encodeURIComponent(t)}`);
-      const d = (await r.json()) as { error?: string; entries?: { name: string; hasPages: boolean }[] };
-      if (!r.ok) {
-        setDirStatus(`⚠ ${d.error ?? "không dùng được"}`);
-        return;
-      }
+      const d = await getMizeClient().browseDir(t);
       const has = (d.entries ?? []).some((e) => e.name === "pages" && e.hasPages);
       setDirStatus(has ? "✓ Thư mục có dữ liệu pages" : "✓ Thư mục tồn tại (trống — sẽ tạo pages khi dùng)");
-    } catch {
-      setDirStatus("⚠ Không kiểm tra được");
+    } catch (e) {
+      setDirStatus(`⚠ ${e instanceof Error ? e.message : "Không kiểm tra được"}`);
     }
   }
 
@@ -117,13 +103,7 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
     if (!name || !browsePath) return;
     setBrowseError(null);
     try {
-      const r = await fetch("/api/settings/browse", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "mkdir", path: browsePath, name }),
-      });
-      const d = (await r.json()) as { error?: string; path?: string };
-      if (!r.ok) throw new Error(d.error ?? "tạo thất bại");
+      const d = await getMizeClient().makeDir(browsePath, name);
       setMkdirName("");
       await loadBrowse(browsePath);
       if (d.path) {
@@ -139,9 +119,7 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
     setRebuilding(true);
     setRebuildMsg(null);
     try {
-      const r = await fetch("/api/pages/rebuild", { method: "POST" });
-      const d = (await r.json()) as { error?: string; count?: number; trashCount?: number };
-      if (!r.ok) throw new Error(d.error ?? "rebuild thất bại");
+      const d = await getMizeClient().rebuildIndex();
       await usePages.getState().refresh();
       setRebuildMsg(`✓ Đã đồng bộ ${d.count ?? 0} trang (${d.trashCount ?? 0} trong thùng rác)`);
     } catch (e) {
@@ -156,13 +134,7 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
     setMediaMsg(null);
     setConfirmMediaDel(false);
     try {
-      const r = await fetch("/api/media/cleanup");
-      const d = (await r.json()) as {
-        error?: string;
-        items?: { pageId: string; pageTitle: string; fileName: string; sizeBytes: number }[];
-        totalBytes?: number;
-      };
-      if (!r.ok) throw new Error(d.error ?? "quét thất bại");
+      const d = await getMizeClient().scanUnusedMedia();
       const list = d.items ?? [];
       setUnusedAssets(list);
       setUnusedBytes(d.totalBytes ?? 0);
@@ -179,15 +151,9 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
     setCleaningMedia(true);
     setMediaMsg(null);
     try {
-      const r = await fetch("/api/media/cleanup", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          items: unusedAssets.map((a) => ({ pageId: a.pageId, fileName: a.fileName })),
-        }),
-      });
-      const d = (await r.json()) as { error?: string; deletedCount?: number; freedBytes?: number };
-      if (!r.ok) throw new Error(d.error ?? "xóa thất bại");
+      const d = await getMizeClient().deleteUnusedMedia(
+        unusedAssets.map((a) => ({ pageId: a.pageId, fileName: a.fileName }))
+      );
       setUnusedAssets([]);
       setUnusedBytes(0);
       setConfirmMediaDel(false);
@@ -205,17 +171,10 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
     setLoadingModels(true);
     setModelsMsg(null);
     try {
-      const r = await fetch("/api/settings/models", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          baseUrl,
-          ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
-        }),
+      const list = await getMizeClient().listModels({
+        baseUrl,
+        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
       });
-      const d = (await r.json()) as { error?: string; models?: string[] };
-      if (!r.ok) throw new Error(d.error ?? "không tải được model");
-      const list = d.models ?? [];
       setAvailableModels(list);
       setModelsMsg(list.length > 0 ? `✓ Đã tải ${list.length} model` : "Endpoint không trả về model nào");
     } catch (e) {
@@ -242,20 +201,14 @@ export function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSa
     setError(null);
     setSaving(true);
     try {
-      const r = await fetch("/api/settings", {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          ai: {
-            baseUrl,
-            model,
-            ...(clearKey ? { apiKey: "" } : apiKey ? { apiKey } : {}),
-          },
-          dataDir,
-        }),
+      await getMizeClient().saveSettings({
+        ai: {
+          baseUrl,
+          model,
+          ...(clearKey ? { apiKey: "" } : apiKey ? { apiKey } : {}),
+        },
+        dataDir,
       });
-      const d = (await r.json()) as { error?: string };
-      if (!r.ok) throw new Error(d.error ?? "lưu thất bại");
       setApiKey("");
       if (dataDir.trim() !== savedDataDir) {
         await usePages.getState().refresh();

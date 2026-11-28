@@ -31,6 +31,7 @@ import {
 } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/mantine";
 import { usePages } from "@/store/usePages";
+import { getMizeClient } from "@/src/client";
 import { useTheme } from "@/lib/theme";
 import { decideBodyApply, decideTitleApply } from "@/lib/pages/editor-sync";
 import { backlinksOf, searchPages, validParentCandidates } from "@/lib/pages/selectors";
@@ -47,9 +48,6 @@ import {
 import {
   MEDIA_MAX_BYTES,
   isMediaExtAllowed,
-  mediaServeUrl,
-  toDisplayBody,
-  toStoredBody,
 } from "@/lib/media/shared";
 
 // ---------------------------------------------------------------------------
@@ -225,18 +223,6 @@ const ICON_PRESETS = [
   "🧠", "💬", "⭐", "🔥", "📁", "🗂", "🧭", "🧩",
 ];
 
-async function api<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
-  });
-  if (!res.ok) {
-    const data = (await res.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(data?.error ?? `${init?.method ?? "GET"} ${url} failed: ${res.status}`);
-  }
-  return (await res.json()) as T;
-}
-
 export function Editor({
   pageId,
   onOpenAI,
@@ -293,16 +279,13 @@ export function Editor({
           reader.onerror = () => reject(new Error("không đọc được file ảnh"));
           reader.readAsDataURL(file);
         });
-        const saved = await api<{ path: string }>("/api/media", {
-          method: "POST",
-          body: JSON.stringify({
-            pageId: id,
-            filename: file.name,
-            mime: file.type || "application/octet-stream",
-            base64,
-          }),
+        const saved = await getMizeClient().saveMedia({
+          pageId: id,
+          filename: file.name,
+          mime: file.type || "application/octet-stream",
+          base64,
         });
-        return mediaServeUrl(id, saved.path.replace(/^\.\/assets\//, ""));
+        return getMizeClient().mediaUrl(id, saved.path.replace(/^\.\/assets\//, ""));
       } catch (e) {
         const m = (e as Error).message;
         setToast({ kind: "error", message: m });
@@ -395,7 +378,7 @@ export function Editor({
       timerRef.current = null;
     }
     const { body: docBody, cardIds } = serializeDoc(ed);
-    const body = toStoredBody(docBody, id);
+    const body = getMizeClient().toStoredBody(docBody, id);
     const prev = lastSavedRef.current;
     const titleChanged = titleRef.current !== prev.title;
     const bodyChanged = body !== prev.body;
@@ -411,10 +394,7 @@ export function Editor({
       if (titleChanged) payload.title = titleRef.current;
       if (bodyChanged) payload.body = body;
       if (payload.title !== undefined || payload.body !== undefined) {
-        const savedMeta = await api<{ updated?: string }>(`/api/pages/${id}`, {
-          method: "PATCH",
-          body: JSON.stringify(payload),
-        });
+        const savedMeta = await getMizeClient().updatePage(id, payload);
         prev.title = titleRef.current;
         prev.body = body;
         if (savedMeta?.updated) prev.updated = savedMeta.updated;
@@ -424,7 +404,7 @@ export function Editor({
       // The body patch above already carries the card-less text; the server
       // strips (no-op) + orphans the child. Never strip client-side here.
       for (const childId of removed) {
-        await api(`/api/pages/${id}`, { method: "PATCH", body: JSON.stringify({ unlinkChildId: childId }) });
+        await getMizeClient().updatePage(id, { unlinkChildId: childId });
         setToast({
           kind: "unlink",
           message: `Đã gỡ liên kết trang “${pages[childId]?.title ?? childId}”.`,
@@ -473,14 +453,12 @@ export function Editor({
     setTitleNotice(null);
     void (async () => {
       try {
-        const detail = await api<{ meta: { title: string; icon?: string; updated?: string }; body: string }>(
-          `/api/pages/${pageId}`
-        );
+        const detail = await getMizeClient().getPage(pageId);
         if (cancelled || seq !== seqRef.current) return;
         titleRef.current = detail.meta.title;
         setTitle(detail.meta.title);
         setIcon(detail.meta.icon);
-        const blocks = blocksFromBody(editor, toDisplayBody(detail.body, pageId));
+        const blocks = blocksFromBody(editor, getMizeClient().toDisplayBody(detail.body, pageId));
         // The programmatic replace must not count as a user edit — otherwise
         // every page open would rewrite (normalize) the body on the server.
         suppressChangeRef.current = true;
@@ -537,7 +515,8 @@ export function Editor({
       if (document.visibilityState !== "visible") return;
       const id = pageIdRef.current;
       if (!id || !lastSavedRef.current.updated) return;
-      void api<{ meta: { title: string; icon?: string; updated: string }; body: string }>(`/api/pages/${id}`)
+      void getMizeClient()
+        .getPage(id)
         .then((detail) => {
           if (pageIdRef.current !== id) return;
           if (
@@ -568,7 +547,7 @@ export function Editor({
     titleRef.current = d.title;
     setTitle(d.title);
     setIcon(d.icon);
-    const blocks = blocksFromBody(editor, toDisplayBody(d.body, pageIdRef.current));
+    const blocks = blocksFromBody(editor, getMizeClient().toDisplayBody(d.body, pageIdRef.current));
     suppressChangeRef.current = true;
     if (blocks.length > 0) editor.replaceBlocks(editor.document, blocks);
     const cards: string[] = [];
@@ -590,7 +569,7 @@ export function Editor({
       } catch {
         cursorBlockId = null;
       }
-      const blocks = blocksFromBody(ed, toDisplayBody(body, id));
+      const blocks = blocksFromBody(ed, getMizeClient().toDisplayBody(body, id));
       if (blocks.length > 0) ed.replaceBlocks(ed.document, blocks);
       if (cursorBlockId) {
         try {
@@ -683,13 +662,10 @@ export function Editor({
     const { blockId, childId } = cardDeleteTarget;
     setCardDeleteTarget(null);
     try {
-      await api(`/api/pages/${childId}`, { method: "DELETE" });
+      await getMizeClient().deletePage(childId);
       const current = serializeDoc(editor);
-      const stripped = stripFirstLinkLine(toStoredBody(current.body, pageIdRef.current), childId);
-      const savedMeta = await api<{ updated?: string }>(`/api/pages/${pageIdRef.current}`, {
-        method: "PATCH",
-        body: JSON.stringify({ body: stripped }),
-      });
+      const stripped = stripFirstLinkLine(getMizeClient().toStoredBody(current.body, pageIdRef.current), childId);
+      const savedMeta = await getMizeClient().updatePage(pageIdRef.current, { body: stripped });
       try {
         editor.removeBlocks([blockId]);
       } catch {
@@ -713,7 +689,7 @@ export function Editor({
   const restoreCard = useCallback(
     async (childId: string) => {
       try {
-        await api(`/api/pages/${childId}/restore`, { method: "POST" });
+        await getMizeClient().restorePage(childId);
         await refresh();
         showInfo("Đã khôi phục trang con từ thùng rác.");
       } catch (e) {
@@ -746,10 +722,7 @@ export function Editor({
       // the `[[page:]]` line format.
       const childTitle = sanitizeCardTitle(name) || "Trang mới";
       try {
-        const meta = await api<{ id: string; title: string }>("/api/pages", {
-          method: "POST",
-          body: JSON.stringify({ title: childTitle, parentId: pageIdRef.current }),
-        });
+        const meta = await getMizeClient().createPage(childTitle, pageIdRef.current);
         insertOrUpdateBlockForSlashMenu(editor, {
           type: "pageCard",
           props: { pageId: meta.id, title: meta.title },
@@ -865,10 +838,8 @@ export function Editor({
         );
       }
       if (parentId) {
-        void api(`/api/pages/${childId}`, {
-          method: "PATCH",
-          body: JSON.stringify({ parentId }),
-        })
+        void getMizeClient()
+          .updatePage(childId, { parentId })
           .then(() => refresh())
           .catch(() => {
             /* child may have been trashed separately; card restore still succeeded */
@@ -900,10 +871,7 @@ export function Editor({
       setIconPickerOpen(false);
       setCustomIcon("");
       try {
-        const updatedMeta = await api<PageMeta>(`/api/pages/${pageIdRef.current}`, {
-          method: "PATCH",
-          body: JSON.stringify({ icon: nextIcon }),
-        });
+        const updatedMeta = await getMizeClient().updatePage(pageIdRef.current, { icon: nextIcon });
         setIcon(updatedMeta.icon);
         await refresh();
       } catch (e) {
@@ -916,10 +884,7 @@ export function Editor({
   const reparentTo = useCallback(
     async (newParentId: string) => {
       try {
-        await api(`/api/pages/${pageIdRef.current}`, {
-          method: "PATCH",
-          body: JSON.stringify({ parentId: newParentId }),
-        });
+        await getMizeClient().updatePage(pageIdRef.current, { parentId: newParentId });
         await refresh();
       } catch (e) {
         showInfo((e as Error).message);

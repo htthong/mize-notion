@@ -1,5 +1,6 @@
 // lib/ai/client-files.ts — browser-side attachment preparation & image compression.
 
+import { getMizeClient } from "@/src/client";
 import {
   classifyFile,
   formatFileSize,
@@ -202,22 +203,7 @@ export async function prepareChatFile(file: File): Promise<PreparedAttachment> {
     };
   }
 
-  const form = new FormData();
-  form.append("file", file);
-  const res = await fetch("/api/ai/extract", { method: "POST", body: form });
-  const data = (await res.json().catch(() => null)) as
-    | {
-        error?: string;
-        name?: string;
-        label?: string;
-        text?: string;
-        truncated?: boolean;
-        sizeBytes?: number;
-      }
-    | null;
-  if (!res.ok || !data || typeof data.text !== "string") {
-    throw new Error(data?.error ?? `Không đọc được tệp “${file.name}” (HTTP ${res.status}).`);
-  }
+  const data = await getMizeClient().extractDocument(file);
 
   const label = data.label ?? kind.toUpperCase();
   const payload = formatTextAttachmentPayload({
