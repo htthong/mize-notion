@@ -61,10 +61,7 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("explorer.exe")
-            .arg(trimmed)
-            .spawn()
-            .map_err(err_str)?;
+        win_shell::open_url(trimmed)?;
     }
     #[cfg(target_os = "macos")]
     {
@@ -82,6 +79,50 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+mod win_shell {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    pub fn open_url(url: &str) -> Result<(), String> {
+        let op = to_wide("open");
+        let target = to_wide(url);
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if rc <= 32 {
+            return Err(format!("Không mở được trình duyệt (ShellExecuteW code {rc})"));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "windows")]
