@@ -9,7 +9,6 @@ import {
   Moon,
   PanelLeft,
   PanelLeftClose,
-  PanelRightClose,
   Plus,
   RefreshCw,
   Search,
@@ -17,12 +16,7 @@ import {
   Sparkles,
   Sun,
 } from "lucide-react";
-import {
-  LEFT_DEFAULT,
-  RIGHT_DEFAULT,
-  clampLeftWidth,
-  clampRightWidth,
-} from "@/lib/layout";
+import { LEFT_DEFAULT, clampLeftWidth } from "@/lib/layout";
 import { nextThemePref, useTheme } from "@/lib/theme";
 import { getMizeClient } from "@/src/client";
 import { usePages } from "@/store/usePages";
@@ -79,10 +73,10 @@ export function Shell() {
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   const [leftW, setLeftW] = useState(LEFT_DEFAULT);
-  const [rightW, setRightW] = useState(RIGHT_DEFAULT);
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(false);
-  const [resizingSide, setResizingSide] = useState<"left" | "right" | null>(null);
+  const [aiExpanded, setAiExpanded] = useState(false);
+  const [resizingLeft, setResizingLeft] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [mounted, setMounted] = useState(false);
@@ -96,7 +90,6 @@ export function Shell() {
   useEffect(() => {
     setMounted(true);
     setLeftW(clampLeftWidth(window.localStorage.getItem("mize:leftW")));
-    setRightW(clampRightWidth(window.localStorage.getItem("mize:rightW")));
     setLeftOpen(window.localStorage.getItem("mize:leftOpen") !== "0");
     setRightOpen(window.localStorage.getItem("mize:rightOpen") === "1");
 
@@ -126,32 +119,25 @@ export function Shell() {
       window.removeEventListener("mize:open-settings", onOpenSettings);
       unsubscribe?.();
     };
+  }, [openSettings]);
+
+  const onResizeMove = useCallback((e: MouseEvent) => {
+    setLeftW(clampLeftWidth(e.clientX));
   }, []);
 
-  const onResizeMove = useCallback(
-    (e: MouseEvent) => {
-      if (resizingSide === "left") {
-        setLeftW(clampLeftWidth(e.clientX));
-      } else if (resizingSide === "right") {
-        setRightW(clampRightWidth(window.innerWidth - e.clientX));
-      }
-    },
-    [resizingSide]
-  );
-
   const stopResize = useCallback(() => {
-    setResizingSide(null);
+    setResizingLeft(false);
   }, []);
 
   useEffect(() => {
-    if (!resizingSide) return;
+    if (!resizingLeft) return;
     window.addEventListener("mousemove", onResizeMove);
     window.addEventListener("mouseup", stopResize, { once: true });
     return () => {
       window.removeEventListener("mousemove", onResizeMove);
       window.removeEventListener("mouseup", stopResize);
     };
-  }, [resizingSide, onResizeMove, stopResize]);
+  }, [resizingLeft, onResizeMove, stopResize]);
 
   // R-T9-t5minors: guard the persist so the mount render never overwrites
   // stored widths before the read effect applies them.
@@ -160,11 +146,10 @@ export function Shell() {
       persisted.current = true;
       return;
     }
-    if (!resizingSide) {
+    if (!resizingLeft) {
       window.localStorage.setItem("mize:leftW", String(leftW));
-      window.localStorage.setItem("mize:rightW", String(rightW));
     }
-  }, [resizingSide, leftW, rightW]);
+  }, [resizingLeft, leftW]);
 
   const toggleLeft = useCallback(() => {
     if (viewport === "tablet") {
@@ -192,17 +177,21 @@ export function Shell() {
     });
   }, [viewport]);
 
-  const openRight = useCallback(() => {
+  const closeAi = useCallback(() => {
     if (viewport === "mobile") {
-      setMobileTab("ai");
+      setMobileTab("page");
       return;
     }
-    window.localStorage.setItem("mize:rightOpen", "1");
-    setRightOpen(true);
+    window.localStorage.setItem("mize:rightOpen", "0");
+    setRightOpen(false);
   }, [viewport]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && rightOpen && !settingsOpen && !paletteOpen) {
+        closeAi();
+        return;
+      }
       if (!(e.ctrlKey || e.metaKey)) return;
       const key = e.key.toLowerCase();
       if (key === "b") {
@@ -221,7 +210,7 @@ export function Shell() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [toggleLeft, toggleRight]);
+  }, [toggleLeft, toggleRight, closeAi, rightOpen, settingsOpen, paletteOpen]);
 
   const createQuickPage = useCallback(
     async (title: string) => {
@@ -385,8 +374,6 @@ export function Shell() {
           <LazyEditor
             key={current.id}
             pageId={current.id}
-            aiOpen={rightOpen}
-            onOpenAI={toggleRight}
             leftCollapsed={viewport === "desktop" && !leftOpen}
             onOpenLeft={toggleLeft}
           />
@@ -395,35 +382,16 @@ export function Shell() {
     }
     return (
       <div className="flex h-full flex-col">
-        {viewport === "desktop" && (
-          <div className="flex h-11 items-center justify-between border-b border-zinc-200/60 bg-white/95 px-4 dark:border-white/[0.06] dark:bg-[#141416]/95">
-            <div>
-              {!leftOpen && (
-                <button
-                  type="button"
-                  onClick={toggleLeft}
-                  aria-label="Mở cây trang"
-                  title="Mở cây trang (Ctrl/Cmd+B)"
-                  className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
-                >
-                  <PanelLeft className="h-4 w-4" strokeWidth={1.75} />
-                </button>
-              )}
-            </div>
+        {viewport === "desktop" && !leftOpen && (
+          <div className="flex h-11 items-center border-b border-zinc-200/60 bg-white/95 px-4 dark:border-white/[0.06] dark:bg-[#141416]/95">
             <button
               type="button"
-              onClick={toggleRight}
-              title={rightOpen ? "Thu gọn panel AI (Ctrl/Cmd+J)" : "Mở panel AI (Ctrl/Cmd+J)"}
-              aria-label={rightOpen ? "Thu gọn panel AI" : "Mở panel AI"}
-              aria-pressed={rightOpen}
-              className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition active:scale-[0.98] ${
-                rightOpen
-                  ? "border-indigo-300/80 bg-indigo-50/70 text-indigo-700 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-300"
-                  : "border-zinc-200/80 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
-              }`}
+              onClick={toggleLeft}
+              aria-label="Mở cây trang"
+              title="Mở cây trang (Ctrl/Cmd+B)"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
             >
-              <Sparkles className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" strokeWidth={1.75} />
-              <span>AI</span>
+              <PanelLeft className="h-4 w-4" strokeWidth={1.75} />
             </button>
           </div>
         )}
@@ -463,30 +431,41 @@ export function Shell() {
     );
   }
 
-  function renderAiPanel(showCollapseBtn: boolean) {
+  function renderFloatingAi() {
+    if (!rightOpen) {
+      return (
+        <div className="fixed bottom-5 right-6 z-20 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleRight}
+            aria-label="Mở Trợ lý AI"
+            title="Trợ lý AI (Ctrl/Cmd+J)"
+            className="group relative flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 via-violet-500 to-purple-600 text-white shadow-[0_8px_24px_-4px_rgba(99,102,241,0.5)] ring-1 ring-white/25 transition-all duration-200 hover:scale-105 hover:shadow-[0_12px_28px_-4px_rgba(99,102,241,0.65)] active:scale-95 dark:ring-white/15"
+          >
+            <Sparkles className="h-5 w-5" strokeWidth={1.85} />
+            <span className="pointer-events-none absolute right-14 whitespace-nowrap rounded-lg border border-zinc-200/80 bg-white/95 px-2.5 py-1 text-[11.5px] font-medium text-zinc-700 opacity-0 shadow-soft backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100 dark:border-white/[0.1] dark:bg-[#1c1c21]/95 dark:text-zinc-200">
+              Mize AI · Ctrl+J
+            </span>
+          </button>
+        </div>
+      );
+    }
+
     return (
-      <div className="flex min-h-0 flex-1 animate-fade-in flex-col">
-        <div className="flex h-11 shrink-0 items-center justify-between border-b border-zinc-200/60 px-3 dark:border-white/[0.06]">
-          <div className="flex items-center gap-1.5 text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">
-            <Sparkles className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" strokeWidth={1.75} />
-            <span>Trợ lý AI</span>
-          </div>
-          {showCollapseBtn && (
-            <button
-              type="button"
-              onClick={toggleRight}
-              aria-label="Thu gọn panel AI"
-              title="Thu gọn panel AI (Ctrl/Cmd+J)"
-              className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-black/[0.05] hover:text-zinc-700 dark:hover:bg-white/[0.07] dark:hover:text-zinc-200"
-            >
-              <PanelRightClose className="h-3.5 w-3.5" strokeWidth={1.75} />
-            </button>
-          )}
-        </div>
-        <div className="flex min-h-0 flex-1 flex-col p-3">
-          <Chat />
-        </div>
-      </div>
+      <section
+        aria-label="Trợ lý AI"
+        className={`fixed bottom-5 right-6 z-20 flex animate-pop-in flex-col overflow-hidden rounded-2xl border border-zinc-200/90 bg-white/95 shadow-[0_20px_60px_-12px_rgba(0,0,0,0.22)] backdrop-blur-xl transition-[width] duration-200 dark:border-white/[0.1] dark:bg-[#16161a]/95 dark:shadow-[0_24px_64px_-12px_rgba(0,0,0,0.65)] ${
+          aiExpanded
+            ? "h-[min(740px,calc(100vh-4.5rem))] w-[560px] max-w-[calc(100vw-2rem)]"
+            : "h-[min(600px,calc(100vh-5rem))] w-[410px] max-w-[calc(100vw-2rem)]"
+        }`}
+      >
+        <Chat
+          onClose={closeAi}
+          expanded={aiExpanded}
+          onToggleExpand={() => setAiExpanded((v) => !v)}
+        />
+      </section>
     );
   }
 
@@ -554,7 +533,9 @@ export function Shell() {
           )}
           {mobileTab === "page" && renderMainContent()}
           {mobileTab === "ai" && (
-            <div className="flex h-full flex-col bg-[#f7f7f5] dark:bg-[#101012]">{renderAiPanel(false)}</div>
+            <div className="flex h-full flex-col bg-white dark:bg-[#141416]">
+              <Chat />
+            </div>
           )}
         </div>
         <nav
@@ -604,19 +585,7 @@ export function Shell() {
           <span className="truncate px-3 text-[13px] font-medium text-zinc-700 dark:text-zinc-200">
             {current?.title ?? "Mize"}
           </span>
-          {!current ? (
-            <button
-              type="button"
-              onClick={toggleRight}
-              aria-label="Mở AI Chat"
-              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-md border border-zinc-200/80 bg-white px-2.5 text-xs font-medium text-zinc-700 shadow-soft dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-indigo-500" strokeWidth={1.75} />
-              AI
-            </button>
-          ) : (
-            <div className="w-12" />
-          )}
+          <div className="w-12" />
         </header>
         <main className="min-h-0 flex-1 overflow-y-auto">{renderMainContent()}</main>
         {drawerOpen && (
@@ -630,17 +599,7 @@ export function Shell() {
             </aside>
           </div>
         )}
-        {rightOpen && (
-          <div className="fixed inset-0 z-30 flex justify-end bg-black/30 backdrop-blur-[1px]" onClick={() => setRightOpen(false)}>
-            <aside
-              aria-label="Trợ lý AI"
-              onClick={(e) => e.stopPropagation()}
-              className="flex h-full w-80 max-w-[90vw] flex-col border-l border-zinc-200/80 bg-[#f7f7f5] shadow-popover dark:border-white/[0.08] dark:bg-[#101012]"
-            >
-              {renderAiPanel(true)}
-            </aside>
-          </div>
-        )}
+        {renderFloatingAi()}
         {renderOverlays()}
       </div>
     );
@@ -650,7 +609,7 @@ export function Shell() {
     <div
       className="grid h-screen w-full overflow-x-hidden bg-white dark:bg-[#141416]"
       style={{
-        gridTemplateColumns: `${leftOpen ? leftW : 0}px minmax(0,1fr) ${rightOpen ? rightW : 0}px`,
+        gridTemplateColumns: `${leftOpen ? leftW : 0}px minmax(0,1fr)`,
       }}
     >
       {leftOpen ? (
@@ -664,7 +623,7 @@ export function Shell() {
             aria-orientation="vertical"
             aria-label="Đổi độ rộng cột trái"
             title="Kéo để đổi độ rộng · Double-click để đặt lại"
-            onMouseDown={() => setResizingSide("left")}
+            onMouseDown={() => setResizingLeft(true)}
             onDoubleClick={() => setLeftW(LEFT_DEFAULT)}
             className="absolute inset-y-0 right-0 w-1 cursor-col-resize transition-colors hover:bg-indigo-400/50 dark:hover:bg-indigo-500/40"
           />
@@ -675,26 +634,7 @@ export function Shell() {
 
       <main className="relative min-h-0 overflow-y-auto bg-white dark:bg-[#141416]">{renderMainContent()}</main>
 
-      {rightOpen ? (
-        <aside
-          aria-label="Trợ lý AI"
-          className="relative flex min-h-0 flex-col border-l border-zinc-200/70 bg-[#f7f7f5] dark:border-white/[0.07] dark:bg-[#101012]"
-        >
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Đổi độ rộng cột phải"
-            title="Kéo để đổi độ rộng · Double-click để đặt lại"
-            onMouseDown={() => setResizingSide("right")}
-            onDoubleClick={() => setRightW(RIGHT_DEFAULT)}
-            className="absolute inset-y-0 left-0 z-10 w-1 cursor-col-resize transition-colors hover:bg-indigo-400/50 dark:hover:bg-indigo-500/40"
-          />
-          {renderAiPanel(true)}
-        </aside>
-      ) : (
-        <div />
-      )}
-
+      {renderFloatingAi()}
       {renderOverlays()}
     </div>
   );
