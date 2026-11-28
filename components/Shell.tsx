@@ -2,12 +2,16 @@
 
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
+  Cloud,
+  CloudOff,
   Monitor,
   Moon,
   PanelLeft,
   PanelLeftClose,
   PanelRightClose,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   Sparkles,
@@ -23,9 +27,11 @@ import {
 import { nextThemePref, useTheme } from "@/lib/theme";
 import { getMizeClient } from "@/src/client";
 import { usePages } from "@/store/usePages";
+import { useSync } from "@/store/useSync";
 import { Chat } from "./Chat";
 import { CommandPalette } from "./CommandPalette";
 import { SettingsDialog } from "./SettingsDialog";
+import { SyncConflictModal } from "./SyncConflictModal";
 import { Tree } from "./Tree";
 
 // BlockNote touches `window` at module init — client-only lazy load.
@@ -98,8 +104,14 @@ export function Shell() {
   useEffect(() => {
     const onOpenSettings = () => setSettingsOpen(true);
     window.addEventListener("mize:open-settings", onOpenSettings);
-    const unsubscribe = getMizeClient().subscribeEvents?.({
+    const client = getMizeClient();
+    if (client.getSyncState) {
+      void useSync.getState().refresh();
+    }
+    const unsubscribe = client.subscribeEvents?.({
       onPagesChanged: () => void usePages.getState().refresh(),
+      onSyncStatus: (syncState) => useSync.getState().applyState(syncState),
+      onSyncConflict: () => useSync.getState().openConflicts(),
     });
     return () => {
       window.removeEventListener("mize:open-settings", onOpenSettings);
@@ -223,6 +235,74 @@ export function Shell() {
     window.dispatchEvent(new Event("mize:settings-saved"));
   }
 
+  const syncState = useSync((s) => s.state);
+  const syncBusy = useSync((s) => s.busy);
+
+  function renderSyncStatusBar() {
+    if (!syncState || !getMizeClient().syncNow) return null;
+    const status = syncBusy ? "syncing" : syncState.status;
+
+    let label = "Kết nối GitHub…";
+    let dotCls = "bg-zinc-400";
+    let Icon = Cloud;
+    let onClick = () => setSettingsOpen(true);
+    let title = "Cấu hình đồng bộ GitHub trong Cài đặt";
+
+    if (status === "syncing") {
+      label = "Đang đồng bộ…";
+      dotCls = "bg-indigo-500 animate-pulse";
+      Icon = RefreshCw;
+      onClick = () => {};
+      title = "Đang đồng bộ với GitHub";
+    } else if (status === "conflict") {
+      label = `Xung đột (${syncState.conflicts.length})`;
+      dotCls = "bg-amber-500";
+      Icon = AlertTriangle;
+      onClick = () => useSync.getState().openConflicts();
+      title = "Bấm để xử lý xung đột đồng bộ";
+    } else if (status === "dirty") {
+      label = `Chưa đồng bộ (${syncState.dirtyCount})`;
+      dotCls = "bg-amber-500";
+      Icon = Cloud;
+      onClick = () => void useSync.getState().syncNow();
+      title = `${syncState.repo ?? "GitHub"} (${syncState.branch}) — bấm để đồng bộ ngay`;
+    } else if (status === "idle") {
+      label = "Đã đồng bộ";
+      dotCls = "bg-emerald-500";
+      Icon = Cloud;
+      onClick = () => void useSync.getState().syncNow();
+      title = `${syncState.repo ?? "GitHub"} (${syncState.branch}) — bấm để kiểm tra cập nhật`;
+    } else if (status === "offline") {
+      label = "Ngoại tuyến";
+      dotCls = "bg-zinc-400";
+      Icon = CloudOff;
+      onClick = () => void useSync.getState().syncNow();
+      title = syncState.lastError ?? "Không có kết nối mạng — bấm để thử lại";
+    } else if (status === "error") {
+      label = "Lỗi sync";
+      dotCls = "bg-rose-500";
+      Icon = AlertTriangle;
+      onClick = () => setSettingsOpen(true);
+      title = syncState.lastError ?? "Lỗi đồng bộ GitHub — bấm để kiểm tra cài đặt";
+    }
+
+    return (
+      <div className="border-t border-zinc-200/70 px-2 py-1 dark:border-white/[0.07]">
+        <button
+          type="button"
+          disabled={status === "syncing"}
+          onClick={onClick}
+          title={title}
+          className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-[12px] font-medium text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-900 disabled:opacity-60 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
+        >
+          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotCls}`} />
+          <Icon className={`h-3.5 w-3.5 shrink-0 ${status === "syncing" ? "animate-spin" : ""}`} strokeWidth={1.75} />
+          <span className="min-w-0 flex-1 truncate text-left">{label}</span>
+        </button>
+      </div>
+    );
+  }
+
   function renderSidebarContent(onPickPage?: () => void) {
     return (
       <>
@@ -262,6 +342,7 @@ export function Shell() {
         <div className="min-h-0 flex-1">
           <Tree onSelect={onPickPage} />
         </div>
+        {renderSyncStatusBar()}
         <div className="flex items-center gap-1 border-t border-zinc-200/70 px-2 py-1.5 dark:border-white/[0.07]">
           <button
             type="button"
@@ -384,6 +465,7 @@ export function Shell() {
     return (
       <>
         {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} onSaved={handleSettingsSaved} />}
+        <SyncConflictModal />
         {paletteOpen && (
           <CommandPalette
             onClose={() => setPaletteOpen(false)}

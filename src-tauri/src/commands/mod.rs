@@ -2,6 +2,7 @@ pub mod ai;
 pub mod media;
 pub mod pages;
 pub mod settings;
+pub mod sync;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

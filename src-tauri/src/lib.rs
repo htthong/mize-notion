@@ -59,6 +59,7 @@ pub fn run() {
                 sink,
             ))?);
             let root = tauri::async_runtime::block_on(mize_app.current_root());
+            tauri::async_runtime::spawn(mize_app::run_auto_sync_loop(mize_app.clone()));
             let state = DesktopState::new(mize_app);
             state.restart_watcher(&root);
             app.manage(state);
@@ -87,6 +88,12 @@ pub fn run() {
             commands::ai::ai_chat_abort,
             commands::ai::chat_history_load,
             commands::ai::chat_history_save,
+            commands::sync::sync_get_state,
+            commands::sync::sync_now,
+            commands::sync::sync_resolve_conflict,
+            commands::sync::sync_get_conflict_diff,
+            commands::sync::sync_github_list_repos,
+            commands::sync::sync_github_verify,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mize-Notion Desktop");
