@@ -11,7 +11,6 @@ import {
   List,
   PanelLeft,
   RotateCcw,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -225,14 +224,10 @@ const ICON_PRESETS = [
 
 export function Editor({
   pageId,
-  aiOpen = false,
-  onOpenAI,
   leftCollapsed = false,
   onOpenLeft,
 }: {
   pageId: string;
-  aiOpen?: boolean;
-  onOpenAI: () => void;
   leftCollapsed?: boolean;
   onOpenLeft?: () => void;
 }) {
@@ -1011,21 +1006,6 @@ export function Editor({
               )}
             </div>
           )}
-          <button
-            type="button"
-            onClick={onOpenAI}
-            title={aiOpen ? "Thu gọn panel AI (Ctrl/Cmd+J)" : "Mở panel AI (Ctrl/Cmd+J)"}
-            aria-label={aiOpen ? "Thu gọn panel AI" : "Mở panel AI"}
-            aria-pressed={aiOpen}
-            className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-xs font-medium transition active:scale-[0.98] ${
-              aiOpen
-                ? "border-indigo-300/80 bg-indigo-50/70 text-indigo-700 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-300"
-                : "border-zinc-200/80 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
-            }`}
-          >
-            <Sparkles className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" strokeWidth={1.75} />
-            <span>AI</span>
-          </button>
         </header>
 
         <div className="mx-auto max-w-[740px] px-8 pb-28 pt-10 sm:px-14">
