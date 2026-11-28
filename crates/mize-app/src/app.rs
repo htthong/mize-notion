@@ -1,0 +1,296 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use tokio::sync::{Mutex, RwLock};
+
+use mize_domain::text::fold_vi;
+use mize_domain::{
+    AppEvent, AppSettings, AssetRef, ChatMessageRecord, CleanupResult, DomainError, EventSink,
+    FullTextHit, IndexCache, IndexView, MediaInput, MediaMaintenance, MediaStore, PageDetail,
+    PageMeta, PageService, PageStore, PublicSettings, RandomIdGenerator, RebuildStats, SecretStore,
+    SettingsPatch, SystemClock, TrashEntry, UnusedAssetItem,
+};
+use mize_storage::{FsMediaStore, FsPageStore, SqliteIndexCache};
+
+use crate::settings::SettingsManager;
+
+struct WorkspaceRuntime {
+    root: PathBuf,
+    cache: Arc<SqliteIndexCache>,
+    pages: PageService,
+    media: FsMediaStore,
+}
+
+impl WorkspaceRuntime {
+    async fn open(root: PathBuf) -> Result<Self, DomainError> {
+        let fs_pages = Arc::new(FsPageStore::new(&root));
+        let cache = Arc::new(SqliteIndexCache::open(&root)?);
+
+        // Seamless upgrade from v2: if SQLite cache is empty while disk folders exist, rebuild once.
+        let view = cache.get_view().await?;
+        if view.pages.is_empty() && view.trash.is_empty() {
+            let has_pages = !fs_pages.list_folders().await?.is_empty();
+            let has_trash = !fs_pages.list_trash().await?.is_empty();
+            if has_pages || has_trash {
+                cache.rebuild().await?;
+            }
+        }
+
+        let pages = PageService::new(
+            fs_pages.clone(),
+            fs_pages.clone(),
+            cache.clone(),
+            Arc::new(SystemClock),
+            Arc::new(RandomIdGenerator),
+        );
+        let media = FsMediaStore::new(&root, cache.clone(), true);
+
+        Ok(Self {
+            root,
+            cache,
+            pages,
+            media,
+        })
+    }
+}
+
+pub struct MizeApp {
+    settings_mgr: SettingsManager,
+    settings: RwLock<AppSettings>,
+    secrets: Arc<dyn SecretStore>,
+    event_sink: Arc<dyn EventSink>,
+    write_lock: Arc<Mutex<()>>,
+    runtime: Arc<RwLock<WorkspaceRuntime>>,
+}
+
+impl MizeApp {
+    pub async fn open(
+        config_dir: impl Into<PathBuf>,
+        secrets: Arc<dyn SecretStore>,
+        event_sink: Arc<dyn EventSink>,
+    ) -> Result<Self, DomainError> {
+        let settings_mgr = SettingsManager::new(config_dir);
+        let initial_settings = settings_mgr.load_and_migrate(secrets.as_ref()).await;
+        let root = settings_mgr.resolve_root(&initial_settings);
+        let rt = WorkspaceRuntime::open(root).await?;
+
+        Ok(Self {
+            settings_mgr,
+            settings: RwLock::new(initial_settings),
+            secrets,
+            event_sink,
+            write_lock: Arc::new(Mutex::new(())),
+            runtime: Arc::new(RwLock::new(rt)),
+        })
+    }
+
+    pub async fn current_root(&self) -> PathBuf {
+        self.runtime.read().await.root.clone()
+    }
+
+    pub async fn list_pages(&self, q: Option<&str>) -> Result<IndexView, DomainError> {
+        let rt = self.runtime.read().await;
+        let mut view = rt.cache.get_view().await?;
+        if let Some(query) = q.map(str::trim).filter(|s| !s.is_empty()) {
+            let fq = fold_vi(query);
+            view.pages.retain(|p| fold_vi(&p.title).contains(&fq));
+            view.pages.truncate(50);
+        }
+        Ok(view)
+    }
+
+    pub async fn get_page(&self, id: &str) -> Result<Option<PageDetail>, DomainError> {
+        let rt = self.runtime.read().await;
+        rt.pages.get_page(id).await
+    }
+
+    pub async fn create_page(&self, title: &str, parent_id: &str) -> Result<PageMeta, DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        rt.pages.create_page(title, parent_id).await
+    }
+
+    pub async fn update_body(&self, id: &str, body: &str) -> Result<PageMeta, DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        rt.pages.update_body(id, body).await
+    }
+
+    pub async fn rename_page(
+        &self,
+        id: &str,
+        new_title: &str,
+        rename_folder: bool,
+    ) -> Result<PageMeta, DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        rt.pages.rename_page(id, new_title, rename_folder).await
+    }
+
+    pub async fn unlink_child(&self, parent_id: &str, child_id: &str) -> Result<(), DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        rt.pages.unlink_child(parent_id, child_id).await
+    }
+
+    pub async fn reparent(&self, id: &str, new_parent_id: &str) -> Result<PageMeta, DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        rt.pages.reparent(id, new_parent_id).await
+    }
+
+    pub async fn set_icon(&self, id: &str, icon: Option<String>) -> Result<PageMeta, DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        rt.pages.set_icon(id, icon).await
+    }
+
+    pub async fn move_to_trash(&self, id: &str) -> Result<TrashEntry, DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        rt.pages.move_to_trash(id).await
+    }
+
+    pub async fn restore_page(&self, id: &str) -> Result<PageMeta, DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        rt.pages.restore_page(id).await
+    }
+
+    pub async fn delete_permanently(&self, id: &str) -> Result<String, DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        rt.pages.delete_permanently(id).await
+    }
+
+    pub async fn empty_trash(&self) -> Result<(), DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        rt.pages.empty_trash().await
+    }
+
+    pub async fn rebuild_index(&self) -> Result<RebuildStats, DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        let stats = rt.cache.rebuild().await?;
+        self.event_sink.emit(AppEvent::PagesChanged {
+            reason: "rebuild".to_string(),
+            touched_ids: Vec::new(),
+        });
+        Ok(stats)
+    }
+
+    pub async fn search_content(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<FullTextHit>, DomainError> {
+        let rt = self.runtime.read().await;
+        rt.cache.search_full_text(query, limit).await
+    }
+
+    pub async fn save_media(&self, page_id: &str, file: MediaInput) -> Result<String, DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        rt.media.save(page_id, file).await
+    }
+
+    pub async fn resolve_media_asset(
+        &self,
+        page_id: &str,
+        rel_segs: &[String],
+    ) -> Result<Option<PathBuf>, DomainError> {
+        let rt = self.runtime.read().await;
+        rt.media.resolve_asset_path(page_id, rel_segs).await
+    }
+
+    pub async fn scan_unused_media(&self) -> Result<Vec<UnusedAssetItem>, DomainError> {
+        let rt = self.runtime.read().await;
+        rt.media.scan_unused().await
+    }
+
+    pub async fn delete_unused_media(
+        &self,
+        items: Vec<AssetRef>,
+    ) -> Result<CleanupResult, DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        rt.media.delete_unused(items).await
+    }
+
+    pub async fn get_settings(&self) -> Result<PublicSettings, DomainError> {
+        let settings = self.settings.read().await;
+        self.settings_mgr
+            .to_public(&settings, self.secrets.as_ref())
+            .await
+    }
+
+    pub async fn save_settings(&self, patch: SettingsPatch) -> Result<PublicSettings, DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let next = {
+            let mut settings = self.settings.write().await;
+            let updated = self
+                .settings_mgr
+                .apply_patch(&settings, patch, self.secrets.as_ref())
+                .await?;
+            *settings = updated.clone();
+            updated
+        };
+
+        let next_root = self.settings_mgr.resolve_root(&next);
+        let cur_root = self.runtime.read().await.root.clone();
+        if next_root != cur_root {
+            let new_rt = WorkspaceRuntime::open(next_root).await?;
+            let mut rt_guard = self.runtime.write().await;
+            *rt_guard = new_rt;
+            drop(rt_guard);
+            self.event_sink.emit(AppEvent::PagesChanged {
+                reason: "dataDir".to_string(),
+                touched_ids: Vec::new(),
+            });
+        }
+
+        self.settings_mgr
+            .to_public(&next, self.secrets.as_ref())
+            .await
+    }
+
+    pub async fn load_chat_history(
+        &self,
+        page_id: &str,
+    ) -> Result<Vec<ChatMessageRecord>, DomainError> {
+        let rt = self.runtime.read().await;
+        rt.cache.load_chat_history(page_id).await
+    }
+
+    pub async fn save_chat_history(
+        &self,
+        page_id: &str,
+        messages: Vec<ChatMessageRecord>,
+    ) -> Result<(), DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        rt.cache.save_chat_history(page_id, messages).await
+    }
+
+    pub async fn clear_chat_history(&self, page_id: &str) -> Result<(), DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        rt.cache.clear_chat_history(page_id).await
+    }
+
+    pub async fn handle_external_fs_change(&self, _paths: Vec<PathBuf>) -> Result<(), DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        rt.cache.rebuild().await?;
+        self.event_sink.emit(AppEvent::PagesChanged {
+            reason: "watcher".to_string(),
+            touched_ids: Vec::new(),
+        });
+        Ok(())
+    }
+
+    pub fn settings_dir(&self) -> &Path {
+        self.settings_mgr.config_dir()
+    }
+}
