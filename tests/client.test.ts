@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { applyAiStreamEvent, type AssistantDraft } from "../src/hooks/useMizeChat";
 import {
   createHttpClient,
   createTauriClient,
@@ -207,5 +208,38 @@ describe("tauri client helpers", () => {
     expect(client.toStoredBody("![x](http://mize-media.localhost/a1b2/assets/pic.webp)", "a1b2")).toBe(
       "![x](./assets/pic.webp)"
     );
+  });
+
+  it("accumulates AiStreamEvent text and tool parts cleanly", () => {
+    let draft: AssistantDraft = { id: "draft-1", content: "", parts: [] };
+    draft = applyAiStreamEvent(draft, { type: "text-delta", delta: "Xin " });
+    draft = applyAiStreamEvent(draft, { type: "text-delta", delta: "chào" });
+    draft = applyAiStreamEvent(draft, {
+      type: "tool-call",
+      toolCallId: "tc1",
+      toolName: "updateContent",
+      args: { pageId: "a1b2" },
+    });
+    draft = applyAiStreamEvent(draft, {
+      type: "tool-result",
+      toolCallId: "tc1",
+      toolName: "updateContent",
+      result: { body: "mới", prevBody: "cũ" },
+    });
+    draft = applyAiStreamEvent(draft, { type: "done", messageId: "msg-final" });
+
+    expect(draft.id).toBe("msg-final");
+    expect(draft.content).toBe("Xin chào");
+    expect(draft.parts).toHaveLength(2);
+    expect(draft.parts[0]).toEqual({ type: "text", text: "Xin chào" });
+    expect(draft.parts[1]).toMatchObject({
+      type: "tool-invocation",
+      toolInvocation: {
+        state: "result",
+        toolCallId: "tc1",
+        toolName: "updateContent",
+        result: { body: "mới", prevBody: "cũ" },
+      },
+    });
   });
 });

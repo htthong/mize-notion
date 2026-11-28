@@ -81,6 +81,12 @@ pub fn run() {
             commands::fs_browse,
             commands::fs_mkdir,
             commands::ai_has_key,
+            commands::ai_list_models,
+            commands::ai_extract_document,
+            commands::ai_chat_stream,
+            commands::ai_chat_abort,
+            commands::chat_history_load,
+            commands::chat_history_save,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mize-Notion Desktop");

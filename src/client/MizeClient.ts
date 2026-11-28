@@ -56,6 +56,41 @@ export interface ExtractedDocumentResult {
   sizeBytes?: number;
 }
 
+export type AiStreamEvent =
+  | { type: "text-delta"; delta: string }
+  | { type: "tool-call"; toolCallId: string; toolName: string; args: Record<string, unknown> }
+  | { type: "tool-result"; toolCallId: string; toolName: string; result: unknown }
+  | { type: "step-finish"; step: number }
+  | { type: "done"; messageId: string }
+  | { type: "error"; message: string };
+
+export interface AiChatAttachmentInput {
+  name?: string;
+  contentType?: string;
+  url: string;
+}
+
+export interface AiChatMessageInput {
+  role: string;
+  content?: string;
+  parts?: Array<{ type: string; text?: string }>;
+  experimental_attachments?: AiChatAttachmentInput[];
+}
+
+export interface AiChatRequest {
+  pageId: string | null;
+  includeTree: boolean;
+  sessionId?: string;
+  messages: AiChatMessageInput[];
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  role: string;
+  payloadJson: string;
+  createdAt: string;
+}
+
 export interface PagesChangedEvent {
   reason: string;
   touchedIds: string[];
@@ -92,5 +127,11 @@ export interface MizeClient {
   listModels(input?: { baseUrl?: string; apiKey?: string }): Promise<string[]>;
   extractDocument(file: File): Promise<ExtractedDocumentResult>;
   chatEndpoint(): string;
+  startAiChat?: (
+    req: AiChatRequest,
+    onEvent: (ev: AiStreamEvent) => void
+  ) => Promise<{ abort: () => void; done: Promise<void> }>;
+  loadChatHistory?: (pageId: string) => Promise<ChatMessageRecord[]>;
+  saveChatHistory?: (pageId: string, messages: ChatMessageRecord[]) => Promise<void>;
   subscribeEvents?: (handlers: MizeEventHandlers) => () => void;
 }

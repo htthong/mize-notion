@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useChat } from "@ai-sdk/react";
 import type { UIMessage } from "ai";
+import { useMizeChat } from "@/src/hooks/useMizeChat";
 import {
   AlertTriangle,
   ArrowUp,
@@ -91,6 +91,53 @@ function writeStoredThread(key: string, msgs: UIMessage[]) {
   }
 }
 
+async function loadStoredThread(key: string): Promise<UIMessage[]> {
+  const loader = getMizeClient().loadChatHistory;
+  if (loader) {
+    try {
+      const records = await loader(key);
+      return records
+        .map((r) => {
+          try {
+            return JSON.parse(r.payloadJson) as UIMessage;
+          } catch {
+            return null;
+          }
+        })
+        .filter((m): m is UIMessage => m !== null);
+    } catch {
+      return [];
+    }
+  }
+  return readStoredThread(key);
+}
+
+function persistThread(key: string, msgs: UIMessage[]) {
+  const saver = getMizeClient().saveChatHistory;
+  if (saver) {
+    const compact =
+      msgs.length === 0
+        ? []
+        : prepareMessagesForStorage(
+            msgs.slice(-CHAT_MAX_MESSAGES) as (UIMessage & { experimental_attachments?: ChatAttachment[] })[]
+          );
+    const records = compact.map((m) => ({
+      id: m.id,
+      role: m.role,
+      payloadJson: JSON.stringify(m),
+      createdAt:
+        m.createdAt instanceof Date
+          ? m.createdAt.toISOString()
+          : typeof m.createdAt === "string"
+            ? m.createdAt
+            : new Date().toISOString(),
+    }));
+    void saver(key, records);
+    return;
+  }
+  writeStoredThread(key, msgs);
+}
+
 function AttachmentIcon({ kind, className }: { kind: AttachmentKind; className?: string }) {
   if (kind === "image") return <ImageIcon className={className} strokeWidth={1.75} />;
   if (kind === "xlsx") return <FileSpreadsheet className={className} strokeWidth={1.75} />;
@@ -171,8 +218,7 @@ export function Chat() {
     status,
     error,
     setMessages,
-  } = useChat({
-    api: getMizeClient().chatEndpoint(),
+  } = useMizeChat({
     onFinish: (msg) => {
       void (async () => {
         try {
@@ -240,26 +286,37 @@ export function Chat() {
     if (prev !== null) {
       if (statusRef.current === "streaming" || statusRef.current === "submitted") stopRef.current();
       threadsRef.current.set(prev, { messages: messagesRef.current, input: inputRef.current });
-      writeStoredThread(prev, messagesRef.current);
+      persistThread(prev, messagesRef.current);
     }
-    let t = threadsRef.current.get(threadKey);
-    if (!t) {
-      const saved = readStoredThread(threadKey);
-      t = { messages: saved, input: "" };
-      threadsRef.current.set(threadKey, t);
-    }
-    setMessages(t.messages);
-    setInput(t.input);
+    curKeyRef.current = threadKey;
     setPendingFiles([]);
     if (textareaRef.current) textareaRef.current.style.height = "";
-    curKeyRef.current = threadKey;
+
+    const cached = threadsRef.current.get(threadKey);
+    if (cached) {
+      setMessages(cached.messages);
+      setInput(cached.input);
+      return;
+    }
+
+    setMessages([]);
+    setInput("");
+    let cancelled = false;
+    void loadStoredThread(threadKey).then((saved) => {
+      if (cancelled || curKeyRef.current !== threadKey) return;
+      threadsRef.current.set(threadKey, { messages: saved, input: "" });
+      setMessages(saved);
+    });
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadKey]);
 
   useEffect(() => {
     if (status === "ready" && curKeyRef.current) {
       threadsRef.current.set(curKeyRef.current, { messages, input });
-      writeStoredThread(curKeyRef.current, messages);
+      persistThread(curKeyRef.current, messages);
     }
   }, [messages, input, status]);
 
@@ -271,7 +328,7 @@ export function Chat() {
     if (textareaRef.current) textareaRef.current.style.height = "";
     sessionIdsRef.current.set(threadKey, `mize-${threadKey}-${Date.now().toString(36)}`);
     threadsRef.current.set(threadKey, { messages: [], input: "" });
-    writeStoredThread(threadKey, []);
+    persistThread(threadKey, []);
   };
 
   async function addFiles(fileList: FileList | File[]) {

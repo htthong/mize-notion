@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -5,12 +6,18 @@ use std::sync::{Arc, Mutex};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use tauri::ipc::Channel;
 use tauri::State;
+use tokio::sync::watch;
 
+use mize_ai::{
+    extract_file_bytes, list_models, run_chat_stream, AiChatRequest, AiRuntimeConfig,
+    AiStreamEvent, ExtractedDocument, MAX_UPLOAD_BYTES,
+};
 use mize_app::{MizeApp, SECRET_AI_API_KEY};
 use mize_domain::{
-    AssetRef, CleanupResult, FullTextHit, IndexView, MediaInput, PageDetail, PageMeta,
-    PublicSettings, RebuildStats, SecretStore, SettingsPatch, UnusedAssetItem,
+    AssetRef, ChatMessageRecord, CleanupResult, FullTextHit, IndexView, MediaInput, PageDetail,
+    PageMeta, PublicSettings, RebuildStats, SecretStore, SettingsPatch, UnusedAssetItem,
 };
 use mize_storage::WorkspaceWatcher;
 
@@ -18,6 +25,7 @@ pub struct DesktopState {
     pub app: Arc<MizeApp>,
     pub secrets: Arc<dyn SecretStore>,
     watcher: Mutex<Option<WorkspaceWatcher>>,
+    active_chats: Mutex<HashMap<String, watch::Sender<bool>>>,
 }
 
 impl DesktopState {
@@ -26,6 +34,7 @@ impl DesktopState {
             app,
             secrets,
             watcher: Mutex::new(None),
+            active_chats: Mutex::new(HashMap::new()),
         }
     }
 
@@ -290,6 +299,140 @@ pub async fn ai_has_key(state: State<'_, DesktopState>) -> Result<bool, String> 
         .map_err(err_str)?
         .map(|s| !s.is_empty())
         .unwrap_or(false))
+}
+
+#[tauri::command]
+pub async fn ai_list_models(
+    state: State<'_, DesktopState>,
+    base_url: Option<String>,
+    api_key: Option<String>,
+) -> Result<Vec<String>, String> {
+    let settings = state.app.get_settings().await.map_err(err_str)?;
+    let stored_key = state
+        .secrets
+        .get(SECRET_AI_API_KEY)
+        .await
+        .map_err(err_str)?
+        .unwrap_or_default();
+    let eff_key = api_key
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(stored_key);
+    let eff_base = base_url
+        .map(|s| s.trim().to_string())
+        .unwrap_or(settings.ai.base_url);
+    list_models(&eff_base, &eff_key).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn ai_extract_document(
+    filename: String,
+    mime_type: Option<String>,
+    bytes_base64: String,
+) -> Result<ExtractedDocument, String> {
+    let cleaned_b64: String = bytes_base64
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let bytes = BASE64
+        .decode(cleaned_b64)
+        .map_err(|_| "Dữ liệu tệp không hợp lệ.".to_string())?;
+    if bytes.len() > MAX_UPLOAD_BYTES {
+        return Err("Tệp quá lớn (tối đa 10 MB).".to_string());
+    }
+    tokio::task::spawn_blocking(move || {
+        extract_file_bytes(&filename, mime_type.as_deref(), &bytes)
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn ai_chat_stream(
+    state: State<'_, DesktopState>,
+    run_id: String,
+    request: AiChatRequest,
+    on_event: Channel<AiStreamEvent>,
+) -> Result<(), String> {
+    let settings = state.app.get_settings().await.map_err(err_str)?;
+    let api_key = state
+        .secrets
+        .get(SECRET_AI_API_KEY)
+        .await
+        .map_err(err_str)?
+        .unwrap_or_default();
+    if api_key.trim().is_empty() {
+        return Err("missing API key — thêm trong Cài đặt (⚙)".to_string());
+    }
+
+    let (tx, rx) = watch::channel(false);
+    {
+        let mut guard = state.active_chats.lock().unwrap();
+        guard.insert(run_id.clone(), tx);
+    }
+
+    let cfg = AiRuntimeConfig {
+        api_key,
+        base_url: settings.ai.base_url,
+        model: settings.ai.model,
+    };
+
+    let res = run_chat_stream(state.app.as_ref(), &cfg, request, rx, |ev| {
+        let _ = on_event.send(ev);
+    })
+    .await;
+
+    {
+        let mut guard = state.active_chats.lock().unwrap();
+        guard.remove(&run_id);
+    }
+
+    if let Err(err) = res {
+        let msg = err.to_string();
+        let _ = on_event.send(AiStreamEvent::Error {
+            message: msg.clone(),
+        });
+        return Err(msg);
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ai_chat_abort(
+    state: State<'_, DesktopState>,
+    run_id: String,
+) -> Result<(), String> {
+    let tx = {
+        let guard = state.active_chats.lock().unwrap();
+        guard.get(&run_id).cloned()
+    };
+    if let Some(sender) = tx {
+        let _ = sender.send(true);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn chat_history_load(
+    state: State<'_, DesktopState>,
+    page_id: String,
+) -> Result<Vec<ChatMessageRecord>, String> {
+    state.app.load_chat_history(&page_id).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn chat_history_save(
+    state: State<'_, DesktopState>,
+    page_id: String,
+    messages: Vec<ChatMessageRecord>,
+) -> Result<(), String> {
+    state
+        .app
+        .save_chat_history(&page_id, messages)
+        .await
+        .map_err(err_str)
 }
 
 fn list_drives() -> Vec<String> {
