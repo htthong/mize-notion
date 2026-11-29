@@ -36,19 +36,3 @@ export function mediaContentType(ext: string): string {
       return "application/octet-stream";
   }
 }
-
-// Display URL for a stored `./assets/<name>` path on a given page.
-export function mediaServeUrl(pageId: string, assetName: string): string {
-  return `/api/media/${pageId}/assets/${assetName}`;
-}
-
-// Stored bodies keep relative `./assets/` refs; the editor renders through
-// the serve route, so bodies are rewritten on load (display) and rewritten
-// back on save (stored). PageId-scoped so other pages' URLs never match.
-export function toDisplayBody(body: string, pageId: string): string {
-  return body.split("(./assets/").join(`(/api/media/${pageId}/assets/`);
-}
-
-export function toStoredBody(body: string, pageId: string): string {
-  return body.split(`(/api/media/${pageId}/assets/`).join("(./assets/");
-}

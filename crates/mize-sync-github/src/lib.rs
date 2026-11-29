@@ -11,5 +11,8 @@ pub use blob::{
 };
 pub use engine::{SyncEngine, SyncOutcome};
 pub use github_api::{validate_repo_slug, GithubApiClient};
-pub use oauth::{parse_device_poll_json, poll_device_token, start_device_flow, RawDevicePoll};
+pub use oauth::{
+    parse_device_poll_json, parse_device_poll_response, poll_device_token, start_device_flow,
+    RawDevicePoll,
+};
 pub use secret_scan::{mask_secret, scan_bytes_for_secrets};

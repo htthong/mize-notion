@@ -90,11 +90,151 @@ fn init_schema(conn: &Connection) -> Result<(), DomainError> {
             created_at   TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_chat_messages_page_seq ON chat_messages(page_id, seq);
+
+        CREATE TABLE IF NOT EXISTS chat_sessions (
+            id            TEXT PRIMARY KEY,
+            context_key   TEXT NOT NULL,
+            title         TEXT NOT NULL,
+            message_count INTEGER NOT NULL DEFAULT 0,
+            created_at    TEXT NOT NULL,
+            updated_at    TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_chat_sessions_context_updated
+            ON chat_sessions(context_key, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS chat_session_messages (
+            session_id   TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+            id           TEXT NOT NULL,
+            seq          INTEGER NOT NULL,
+            role         TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            created_at   TEXT NOT NULL,
+            PRIMARY KEY (session_id, id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_chat_session_messages_seq
+            ON chat_session_messages(session_id, seq);
         "#,
     )
     .map_err(db_err)?;
 
     ensure_pages_no_sync_column(conn)?;
+    migrate_legacy_chat_threads(conn)?;
+    Ok(())
+}
+
+fn derive_title_from_payload(payload_json: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(payload_json).ok()?;
+    let raw = val
+        .get("content")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            val.get("parts")
+                .and_then(|p| p.as_array())
+                .and_then(|arr| {
+                    arr.iter().find_map(|item| {
+                        item.get("text")
+                            .and_then(|t| t.as_str())
+                            .map(str::to_string)
+                            .filter(|s| !s.trim().is_empty())
+                    })
+                })
+        })?;
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let mut chars = collapsed.chars();
+    let truncated: String = chars.by_ref().take(60).collect();
+    if chars.next().is_some() {
+        Some(format!("{truncated}…"))
+    } else {
+        Some(truncated)
+    }
+}
+
+fn migrate_legacy_chat_threads(conn: &Connection) -> Result<(), DomainError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.page_id, t.updated_at
+             FROM chat_threads t
+             WHERE EXISTS (SELECT 1 FROM chat_messages m WHERE m.page_id = t.page_id)
+               AND NOT EXISTS (SELECT 1 FROM chat_sessions s WHERE s.context_key = t.page_id)",
+        )
+        .map_err(db_err)?;
+    let threads: Vec<(String, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)?;
+    drop(stmt);
+
+    for (page_id, updated_at) in threads {
+        let session_id = format!("legacy-{page_id}");
+        let mut msg_stmt = conn
+            .prepare(
+                "SELECT id, seq, role, payload_json, created_at
+                 FROM chat_messages
+                 WHERE page_id = ?1
+                 ORDER BY seq ASC",
+            )
+            .map_err(db_err)?;
+        let msgs: Vec<(String, i64, String, String, String)> = msg_stmt
+            .query_map(rusqlite::params![page_id], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        drop(msg_stmt);
+
+        if msgs.is_empty() {
+            continue;
+        }
+        let title = msgs
+            .iter()
+            .filter(|(_, _, role, _, _)| role == "user")
+            .find_map(|(_, _, _, payload, _)| derive_title_from_payload(payload))
+            .unwrap_or_else(|| "Hội thoại trước đó".to_string());
+        let created_at = msgs
+            .first()
+            .map(|(_, _, _, _, ts)| ts.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| updated_at.clone());
+        let count = msgs.len() as i64;
+
+        conn.execute(
+            "INSERT OR IGNORE INTO chat_sessions(id, context_key, title, message_count, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![session_id, page_id, title, count, created_at, updated_at],
+        )
+        .map_err(db_err)?;
+
+        let mut ins = conn
+            .prepare(
+                "INSERT OR IGNORE INTO chat_session_messages(session_id, id, seq, role, payload_json, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )
+            .map_err(db_err)?;
+        for (mid, seq, role, payload_json, msg_created_at) in msgs {
+            ins.execute(rusqlite::params![
+                session_id,
+                mid,
+                seq,
+                role,
+                payload_json,
+                msg_created_at
+            ])
+            .map_err(db_err)?;
+        }
+    }
     Ok(())
 }
 

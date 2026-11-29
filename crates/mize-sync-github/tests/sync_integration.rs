@@ -12,8 +12,8 @@ use mize_domain::{
     SyncRemote, SyncStateStore, SyncStatus,
 };
 use mize_sync_github::{
-    git_blob_sha1, is_synced_rel_path, parse_device_poll_json, scan_local_workspace, RawDevicePoll,
-    SyncEngine, DEFAULT_GITIGNORE,
+    git_blob_sha1, is_synced_rel_path, parse_device_poll_json, parse_device_poll_response,
+    scan_local_workspace, RawDevicePoll, SyncEngine, DEFAULT_GITIGNORE,
 };
 
 #[derive(Default)]
@@ -512,6 +512,15 @@ fn device_flow_poll_parser_handles_all_states() {
         ),
         RawDevicePoll::Error("Invalid client_id".to_string())
     );
+    assert_eq!(
+        parse_device_poll_response(400, r#"{"error":"authorization_pending"}"#, 5).unwrap(),
+        RawDevicePoll::Pending
+    );
+    assert_eq!(
+        parse_device_poll_response(400, r#"{"error":"slow_down","interval":12}"#, 5).unwrap(),
+        RawDevicePoll::SlowDown(12)
+    );
+    assert!(parse_device_poll_response(500, "Internal Server Error", 5).is_err());
 }
 
 fn page_md_no_sync(id: &str, title: &str, body: &str, no_sync: bool) -> String {

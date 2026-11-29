@@ -2,20 +2,23 @@
 .superpowers/
 # dependencies
 /node_modules
-# next.js
-/.next/
-/out/
 /dist/
 # testing
 /coverage
 # typescript
 *.tsbuildinfo
 # local env files
-.env*.local
+.env
+.env.*
 # app settings (holds API keys — never commit)
 /settings.json
 # rust & local sqlite cache
 /target/
+/src-tauri/target/
 /.mize/cache.db*
+/.mize/secrets.json
+/dist-linux/
+# internal implementation plans
+/docs/superpowers/plans/
 
 

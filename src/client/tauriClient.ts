@@ -1,19 +1,18 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { UnusedAssetItem } from "@/lib/media/ports";
-import type { FullTextHit } from "@/lib/pages/search";
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
-import type { PublicSettings, SettingsPatch } from "@/lib/settings";
 import type {
   AiChatRequest,
   AiStreamEvent,
   BrowseResponse,
   ChatMessageRecord,
+  ChatSessionSummary,
   ConflictDiffView,
   DeviceFlowPollResult,
   DeviceFlowStart,
   ExtractedDocumentResult,
+  FullTextHit,
   GithubRepoSummary,
   GithubUserProfile,
   GithubVerifyResult,
@@ -23,14 +22,29 @@ import type {
   PageDetail,
   PagePatch,
   PagesChangedEvent,
+  PublicSettings,
   RebuildResult,
   SecretFinding,
+  SettingsPatch,
   SyncConflict,
   SyncConflictResolution,
   SyncState,
+  UnusedAssetItem,
 } from "./MizeClient";
 
-const TAURI_MEDIA_ORIGIN = "http://mize-media.localhost";
+const DEFAULT_TAURI_MEDIA_ORIGIN = "http://mize-media.localhost";
+
+function getTauriMediaOrigin(): string {
+  if (isTauriRuntime()) {
+    try {
+      const origin = convertFileSrc("", "mize-media").replace(/\/+$/, "");
+      if (origin) return origin;
+    } catch {
+      // fall through to default
+    }
+  }
+  return DEFAULT_TAURI_MEDIA_ORIGIN;
+}
 
 function bytesToBase64(bytes: Uint8Array): string {
   const chunk = 0x8000;
@@ -88,13 +102,13 @@ export function createTauriClient(): MizeClient {
       invoke<{ deletedCount: number; freedBytes: number }>("media_delete_unused", { items }),
 
     mediaUrl: (pageId, assetName) =>
-      `${TAURI_MEDIA_ORIGIN}/${pageId}/assets/${assetName}`,
+      `${getTauriMediaOrigin()}/${pageId}/assets/${assetName}`,
 
     toDisplayBody: (body, pageId) =>
-      body.split("(./assets/").join(`(${TAURI_MEDIA_ORIGIN}/${pageId}/assets/`),
+      body.split("(./assets/").join(`(${getTauriMediaOrigin()}/${pageId}/assets/`),
 
     toStoredBody: (body, pageId) =>
-      body.split(`(${TAURI_MEDIA_ORIGIN}/${pageId}/assets/`).join("(./assets/"),
+      body.split(`(${getTauriMediaOrigin()}/${pageId}/assets/`).join("(./assets/"),
 
     getSettings: () => invoke<PublicSettings>("settings_get"),
 
@@ -137,8 +151,6 @@ export function createTauriClient(): MizeClient {
       });
     },
 
-    chatEndpoint: () => "/api/ai/chat",
-
     startAiChat: async (req: AiChatRequest, onEvent: (ev: AiStreamEvent) => void) => {
       const runId =
         typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -166,6 +178,30 @@ export function createTauriClient(): MizeClient {
 
     saveChatHistory: (pageId: string, messages: ChatMessageRecord[]) =>
       invoke<void>("chat_history_save", { pageId, messages }),
+
+    listChatSessions: (contextKey?: string | null) =>
+      invoke<ChatSessionSummary[]>("chat_sessions_list", {
+        contextKey: contextKey ?? null,
+      }),
+
+    loadChatSession: (sessionId: string) =>
+      invoke<ChatMessageRecord[]>("chat_session_load", { sessionId }),
+
+    saveChatSession: (
+      sessionId: string,
+      contextKey: string,
+      title: string,
+      messages: ChatMessageRecord[]
+    ) =>
+      invoke<ChatSessionSummary | null>("chat_session_save", {
+        sessionId,
+        contextKey,
+        title,
+        messages,
+      }),
+
+    deleteChatSession: (sessionId: string) =>
+      invoke<void>("chat_session_delete", { sessionId }),
 
     getSyncState: () => invoke<SyncState>("sync_get_state"),
 

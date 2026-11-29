@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { UIMessage } from "ai";
 import { useMizeChat } from "@/src/hooks/useMizeChat";
 import {
   AlertTriangle,
@@ -14,35 +13,42 @@ import {
   FileSpreadsheet,
   FileText,
   GitBranch,
+  History,
   Image as ImageIcon,
   KeyRound,
   Loader2,
   Maximize2,
+  MessageSquare,
   Minimize2,
   Paperclip,
-  RotateCcw,
+  Plus,
+  Search,
   Sparkles,
   Square,
+  Trash2,
   Upload,
   Wand2,
   X,
 } from "lucide-react";
 import { usePages } from "@/store/usePages";
-import { getMizeClient } from "@/src/client";
+import { getMizeClient, type ChatSessionSummary, type ChatUiMessage } from "@/src/client";
 import { computeLineDiff, diffStats } from "@/lib/pages/diff";
 import { formatPageLinkLine } from "@/lib/pages/pagecard";
 import {
   ACCEPTED_FILE_INPUT,
   formatFileSize,
   MAX_ATTACHMENTS_PER_MESSAGE,
-  prepareMessagesForStorage,
   type AttachmentKind,
-  type ChatAttachment,
 } from "@/lib/ai/attachments";
 import { prepareChatFile, type PreparedAttachment } from "@/lib/ai/client-files";
-
-const CHAT_STORAGE_PREFIX = "mize:chat:v1:";
-const CHAT_MAX_MESSAGES = 40;
+import {
+  createSessionId,
+  deleteSession,
+  formatRelativeTimeVi,
+  listSessions,
+  loadSessionMessages,
+  saveSessionMessages,
+} from "@/lib/ai/chat-history";
 
 const QUICK_PROMPTS = [
   {
@@ -75,81 +81,6 @@ const QUICK_PROMPTS = [
   },
 ];
 
-function readStoredThread(key: string): UIMessage[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(`${CHAT_STORAGE_PREFIX}${key}`);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? (parsed as UIMessage[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeStoredThread(key: string, msgs: UIMessage[]) {
-  if (typeof window === "undefined") return;
-  try {
-    if (msgs.length === 0) {
-      window.localStorage.removeItem(`${CHAT_STORAGE_PREFIX}${key}`);
-      return;
-    }
-    const compact = prepareMessagesForStorage(
-      msgs.slice(-CHAT_MAX_MESSAGES) as (UIMessage & { experimental_attachments?: ChatAttachment[] })[]
-    );
-    window.localStorage.setItem(`${CHAT_STORAGE_PREFIX}${key}`, JSON.stringify(compact));
-  } catch {
-    /* ignore storage quota errors */
-  }
-}
-
-async function loadStoredThread(key: string): Promise<UIMessage[]> {
-  const loader = getMizeClient().loadChatHistory;
-  if (loader) {
-    try {
-      const records = await loader(key);
-      return records
-        .map((r) => {
-          try {
-            return JSON.parse(r.payloadJson) as UIMessage;
-          } catch {
-            return null;
-          }
-        })
-        .filter((m): m is UIMessage => m !== null);
-    } catch {
-      return [];
-    }
-  }
-  return readStoredThread(key);
-}
-
-function persistThread(key: string, msgs: UIMessage[]) {
-  const saver = getMizeClient().saveChatHistory;
-  if (saver) {
-    const compact =
-      msgs.length === 0
-        ? []
-        : prepareMessagesForStorage(
-            msgs.slice(-CHAT_MAX_MESSAGES) as (UIMessage & { experimental_attachments?: ChatAttachment[] })[]
-          );
-    const records = compact.map((m) => ({
-      id: m.id,
-      role: m.role,
-      payloadJson: JSON.stringify(m),
-      createdAt:
-        m.createdAt instanceof Date
-          ? m.createdAt.toISOString()
-          : typeof m.createdAt === "string"
-            ? m.createdAt
-            : new Date().toISOString(),
-    }));
-    void saver(key, records);
-    return;
-  }
-  writeStoredThread(key, msgs);
-}
-
 function AttachmentIcon({ kind, className }: { kind: AttachmentKind; className?: string }) {
   if (kind === "image") return <ImageIcon className={className} strokeWidth={1.75} />;
   if (kind === "xlsx") return <FileSpreadsheet className={className} strokeWidth={1.75} />;
@@ -163,7 +94,7 @@ function asResult(v: unknown): ToolResult | null {
   return v && typeof v === "object" ? (v as ToolResult) : null;
 }
 
-function messageText(m: UIMessage): string {
+function messageText(m: ChatUiMessage): string {
   if (m.content) return m.content;
   return (m.parts ?? [])
     .filter((p) => p.type === "text")
@@ -208,21 +139,22 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
   pagesRef.current = pages;
   const includeTreeRef = useRef(includeTree);
   includeTreeRef.current = includeTree;
-  const sessionIdsRef = useRef(new Map<string, string>());
 
-  const getSessionId = (key: string): string => {
-    let sid = sessionIdsRef.current.get(key);
-    if (!sid) {
-      sid = `mize-${key}-${Date.now().toString(36)}`;
-      sessionIdsRef.current.set(key, sid);
-    }
-    return sid;
-  };
+  const threadKey = currentId ?? "__none__";
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => createSessionId(threadKey));
+  const activeSessionIdRef = useRef(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
+
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyScope, setHistoryScope] = useState<"page" | "all">("page");
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState(false);
 
   const chatBody = () => ({
     pageId: currentIdRef.current,
     includeTree: includeTreeRef.current,
-    sessionId: getSessionId(currentIdRef.current ?? "__none__"),
+    sessionId: activeSessionIdRef.current,
   });
 
   const {
@@ -296,34 +228,91 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
   const stopRef = useRef(stop);
   stopRef.current = stop;
 
-  const threadsRef = useRef(new Map<string, { messages: UIMessage[]; input: string }>());
+  const sessionCacheRef = useRef(new Map<string, { messages: ChatUiMessage[]; input: string }>());
   const curKeyRef = useRef<string | null>(null);
-  const threadKey = currentId ?? "__none__";
+  const pendingSelectSessionRef = useRef<{ sessionId: string; contextKey: string } | null>(null);
+
+  const refreshSessions = async (scope: "page" | "all" = historyScope) => {
+    setLoadingSessions(true);
+    try {
+      const ctx = scope === "page" ? (curKeyRef.current ?? "__none__") : null;
+      const list = await listSessions(ctx);
+      setSessions(list);
+    } catch {
+      setSessions([]);
+    } finally {
+      setLoadingSessions(false);
+    }
+  };
+
   useEffect(() => {
     const prev = curKeyRef.current;
     if (prev === threadKey) return;
     if (prev !== null) {
       if (statusRef.current === "streaming" || statusRef.current === "submitted") stopRef.current();
-      threadsRef.current.set(prev, { messages: messagesRef.current, input: inputRef.current });
-      persistThread(prev, messagesRef.current);
+      const prevSid = activeSessionIdRef.current;
+      sessionCacheRef.current.set(prevSid, { messages: messagesRef.current, input: inputRef.current });
+      if (messagesRef.current.length > 0) {
+        void saveSessionMessages(prevSid, prev, messagesRef.current);
+      }
     }
     curKeyRef.current = threadKey;
     setPendingFiles([]);
     if (textareaRef.current) textareaRef.current.style.height = "";
 
-    const cached = threadsRef.current.get(threadKey);
-    if (cached) {
-      setMessages(cached.messages);
-      setInput(cached.input);
-      return;
+    const pending = pendingSelectSessionRef.current;
+    if (pending && pending.contextKey === threadKey) {
+      pendingSelectSessionRef.current = null;
+      const targetSid = pending.sessionId;
+      setActiveSessionId(targetSid);
+      activeSessionIdRef.current = targetSid;
+      const cached = sessionCacheRef.current.get(targetSid);
+      if (cached) {
+        setMessages(cached.messages);
+        setInput(cached.input);
+        return;
+      }
+      setMessages([]);
+      setInput("");
+      let cancelled = false;
+      void loadSessionMessages(targetSid).then((saved) => {
+        if (cancelled || curKeyRef.current !== threadKey || activeSessionIdRef.current !== targetSid) {
+          return;
+        }
+        sessionCacheRef.current.set(targetSid, { messages: saved, input: "" });
+        setMessages(saved);
+      });
+      return () => {
+        cancelled = true;
+      };
     }
 
     setMessages([]);
     setInput("");
     let cancelled = false;
-    void loadStoredThread(threadKey).then((saved) => {
+    void listSessions(threadKey).then(async (list) => {
       if (cancelled || curKeyRef.current !== threadKey) return;
-      threadsRef.current.set(threadKey, { messages: saved, input: "" });
+      if (historyScope === "page") setSessions(list);
+      const latest = list[0];
+      if (!latest) {
+        const freshId = createSessionId(threadKey);
+        setActiveSessionId(freshId);
+        activeSessionIdRef.current = freshId;
+        return;
+      }
+      setActiveSessionId(latest.id);
+      activeSessionIdRef.current = latest.id;
+      const cached = sessionCacheRef.current.get(latest.id);
+      if (cached) {
+        setMessages(cached.messages);
+        setInput(cached.input);
+        return;
+      }
+      const saved = await loadSessionMessages(latest.id);
+      if (cancelled || curKeyRef.current !== threadKey || activeSessionIdRef.current !== latest.id) {
+        return;
+      }
+      sessionCacheRef.current.set(latest.id, { messages: saved, input: "" });
       setMessages(saved);
     });
     return () => {
@@ -333,21 +322,94 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
   }, [threadKey]);
 
   useEffect(() => {
-    if (status === "ready" && curKeyRef.current) {
-      threadsRef.current.set(curKeyRef.current, { messages, input });
-      persistThread(curKeyRef.current, messages);
+    const sid = activeSessionIdRef.current;
+    const ctx = curKeyRef.current;
+    if (status === "ready" && ctx && sid) {
+      sessionCacheRef.current.set(sid, { messages, input });
+      if (messages.length > 0) {
+        void saveSessionMessages(sid, ctx, messages).then((summary) => {
+          if (!summary) return;
+          setSessions((prev) => {
+            if (historyScope === "page" && summary.contextKey !== curKeyRef.current) {
+              return prev;
+            }
+            return [summary, ...prev.filter((s) => s.id !== summary.id)];
+          });
+        });
+      }
     }
-  }, [messages, input, status]);
+  }, [messages, input, status, historyScope]);
 
-  const clearCurrentThread = () => {
+  const startNewChat = () => {
     if (status === "streaming" || status === "submitted") stop();
+    const prevSid = activeSessionIdRef.current;
+    if (messagesRef.current.length > 0) {
+      sessionCacheRef.current.set(prevSid, { messages: messagesRef.current, input: inputRef.current });
+      void saveSessionMessages(prevSid, threadKey, messagesRef.current).then((summary) => {
+        if (!summary) return;
+        setSessions((prev) => [summary, ...prev.filter((s) => s.id !== summary.id)]);
+      });
+    }
+    const freshId = createSessionId(threadKey);
+    setActiveSessionId(freshId);
+    activeSessionIdRef.current = freshId;
     setMessages([]);
     setInput("");
     setPendingFiles([]);
+    setHistoryOpen(false);
     if (textareaRef.current) textareaRef.current.style.height = "";
-    sessionIdsRef.current.set(threadKey, `mize-${threadKey}-${Date.now().toString(36)}`);
-    threadsRef.current.set(threadKey, { messages: [], input: "" });
-    persistThread(threadKey, []);
+  };
+
+  const selectHistorySession = async (summary: ChatSessionSummary) => {
+    if (status === "streaming" || status === "submitted") stop();
+    if (messagesRef.current.length > 0) {
+      const prevSid = activeSessionIdRef.current;
+      sessionCacheRef.current.set(prevSid, { messages: messagesRef.current, input: inputRef.current });
+      await saveSessionMessages(prevSid, threadKey, messagesRef.current);
+    }
+
+    setHistoryOpen(false);
+    if (summary.contextKey !== threadKey) {
+      pendingSelectSessionRef.current = {
+        sessionId: summary.id,
+        contextKey: summary.contextKey,
+      };
+      select(summary.contextKey === "__none__" ? null : summary.contextKey);
+      return;
+    }
+
+    if (summary.id === activeSessionIdRef.current) return;
+    setActiveSessionId(summary.id);
+    activeSessionIdRef.current = summary.id;
+    setPendingFiles([]);
+    if (textareaRef.current) textareaRef.current.style.height = "";
+
+    const cached = sessionCacheRef.current.get(summary.id);
+    if (cached) {
+      setMessages(cached.messages);
+      setInput(cached.input);
+      return;
+    }
+    const saved = await loadSessionMessages(summary.id);
+    if (activeSessionIdRef.current !== summary.id) return;
+    sessionCacheRef.current.set(summary.id, { messages: saved, input: "" });
+    setMessages(saved);
+    setInput("");
+  };
+
+  const removeHistorySession = async (sessionId: string) => {
+    await deleteSession(sessionId);
+    sessionCacheRef.current.delete(sessionId);
+    setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+    if (sessionId === activeSessionIdRef.current) {
+      if (status === "streaming" || status === "submitted") stop();
+      const freshId = createSessionId(threadKey);
+      setActiveSessionId(freshId);
+      activeSessionIdRef.current = freshId;
+      setMessages([]);
+      setInput("");
+      setPendingFiles([]);
+    }
   };
 
   async function addFiles(fileList: FileList | File[]) {
@@ -480,6 +542,27 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
   const sortedPages = Object.values(pages).sort((a, b) => a.title.localeCompare(b.title, "vi"));
   const current = currentId ? pages[currentId] : undefined;
 
+  const contextLabel = (contextKey: string) => {
+    if (contextKey === "__none__") return "Toàn workspace";
+    return pages[contextKey]?.title ?? "Trang đã xóa";
+  };
+
+  const normalizedHistoryQuery = historyQuery.trim().toLowerCase();
+  const filteredSessions = normalizedHistoryQuery
+    ? sessions.filter(
+        (s) =>
+          s.title.toLowerCase().includes(normalizedHistoryQuery) ||
+          contextLabel(s.contextKey).toLowerCase().includes(normalizedHistoryQuery)
+      )
+    : sessions;
+
+  useEffect(() => {
+    if (historyOpen) {
+      void refreshSessions(historyScope);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historyOpen, historyScope, threadKey]);
+
   return (
     <div
       className="relative flex min-h-0 flex-1 flex-col"
@@ -531,15 +614,29 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
-          {messages.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setHistoryOpen((v) => !v)}
+            aria-pressed={historyOpen}
+            title="Lịch sử chat"
+            aria-label="Lịch sử chat"
+            className={`flex h-7 w-7 items-center justify-center rounded-lg transition ${
+              historyOpen
+                ? "bg-indigo-50 text-indigo-600 ring-1 ring-indigo-500/25 dark:bg-indigo-500/15 dark:text-indigo-300"
+                : "text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+            }`}
+          >
+            <History className="h-3.5 w-3.5" strokeWidth={1.85} />
+          </button>
+          {(messages.length > 0 || historyOpen) && (
             <button
               type="button"
-              onClick={clearCurrentThread}
+              onClick={startNewChat}
               title="Cuộc trò chuyện mới"
               aria-label="Cuộc trò chuyện mới"
               className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
             >
-              <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.85} />
+              <Plus className="h-3.5 w-3.5" strokeWidth={1.9} />
             </button>
           )}
           {onToggleExpand && (
@@ -593,13 +690,159 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
         </div>
       )}
 
-      {/* Conversation Thread */}
-      <div
-        ref={listRef}
-        className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3 text-[13px]"
-        aria-live="polite"
-        aria-label="Hội thoại"
-      >
+      {historyOpen ? (
+        <div
+          className="flex min-h-0 flex-1 flex-col"
+          aria-label="Lịch sử trò chuyện"
+        >
+          <div className="shrink-0 space-y-2 border-b border-zinc-200/70 bg-zinc-50/40 px-3 py-2.5 dark:border-white/[0.06] dark:bg-white/[0.015]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex rounded-lg bg-zinc-200/70 p-0.5 dark:bg-white/[0.06]">
+                <button
+                  type="button"
+                  onClick={() => setHistoryScope("page")}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                    historyScope === "page"
+                      ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-100"
+                      : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                  }`}
+                >
+                  Trang hiện tại
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHistoryScope("all")}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                    historyScope === "all"
+                      ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-100"
+                      : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                  }`}
+                >
+                  Tất cả
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={startNewChat}
+                className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-zinc-800 dark:bg-indigo-500 dark:hover:bg-indigo-400"
+              >
+                <Plus className="h-3 w-3" strokeWidth={2} />
+                Chat mới
+              </button>
+            </div>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" strokeWidth={1.75} />
+              <input
+                type="search"
+                value={historyQuery}
+                onChange={(e) => setHistoryQuery(e.target.value)}
+                placeholder="Tìm cuộc trò chuyện…"
+                aria-label="Tìm cuộc trò chuyện"
+                className="w-full rounded-lg border border-zinc-200/90 bg-white py-1.5 pl-8 pr-2.5 text-xs text-zinc-800 outline-none transition placeholder:text-zinc-400 focus:border-indigo-400 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-100 dark:placeholder:text-zinc-500"
+              />
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2">
+            {loadingSessions && sessions.length === 0 ? (
+              <div className="flex items-center justify-center gap-2 py-10 text-xs text-zinc-400">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>Đang tải lịch sử…</span>
+              </div>
+            ) : filteredSessions.length === 0 ? (
+              <div className="flex flex-col items-center px-3 py-10 text-center">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-zinc-100 text-zinc-400 dark:bg-white/[0.05] dark:text-zinc-500">
+                  <MessageSquare className="h-4 w-4" strokeWidth={1.75} />
+                </div>
+                <p className="mt-2.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  {normalizedHistoryQuery
+                    ? "Không tìm thấy cuộc trò chuyện nào"
+                    : "Chưa có lịch sử trò chuyện"}
+                </p>
+                <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {normalizedHistoryQuery
+                    ? "Thử từ khóa khác hoặc chuyển sang tab Tất cả."
+                    : "Các cuộc hội thoại của bạn sẽ tự động được lưu tại đây."}
+                </p>
+                {!normalizedHistoryQuery && (
+                  <button
+                    type="button"
+                    onClick={startNewChat}
+                    className="mt-3 inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+                  >
+                    <Plus className="h-3 w-3" strokeWidth={2} />
+                    Bắt đầu cuộc trò chuyện mới
+                  </button>
+                )}
+              </div>
+            ) : (
+              <ul className="space-y-1">
+                {filteredSessions.map((s) => {
+                  const isActive = s.id === activeSessionId;
+                  return (
+                    <li key={s.id} className="group relative">
+                      <button
+                        type="button"
+                        onClick={() => void selectHistorySession(s)}
+                        className={`flex w-full flex-col gap-1 rounded-xl border px-3 py-2 pr-8 text-left transition ${
+                          isActive
+                            ? "border-indigo-300/90 bg-indigo-50/70 dark:border-indigo-500/40 dark:bg-indigo-500/12"
+                            : "border-transparent hover:border-zinc-200/80 hover:bg-zinc-50 dark:hover:border-white/[0.07] dark:hover:bg-white/[0.04]"
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`truncate text-[12.5px] font-medium ${
+                              isActive
+                                ? "text-indigo-900 dark:text-indigo-200"
+                                : "text-zinc-800 dark:text-zinc-200"
+                            }`}
+                          >
+                            {s.title}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                          <span>{formatRelativeTimeVi(s.updatedAt)}</span>
+                          <span>·</span>
+                          <span>{s.messageCount} tin nhắn</span>
+                          {historyScope === "all" && (
+                            <>
+                              <span>·</span>
+                              <span className="max-w-[130px] truncate rounded bg-zinc-200/70 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-300">
+                                {contextLabel(s.contextKey)}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void removeHistorySession(s.id);
+                        }}
+                        aria-label={`Xóa hội thoại ${s.title}`}
+                        title="Xóa hội thoại này"
+                        className="absolute right-2 top-2.5 flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 opacity-0 transition hover:bg-red-50 hover:text-red-600 group-hover:opacity-100 focus:opacity-100 dark:hover:bg-red-950/50 dark:hover:text-red-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Conversation Thread */}
+          <div
+            ref={listRef}
+            className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3 text-[13px]"
+            aria-live="polite"
+            aria-label="Hội thoại"
+          >
         {messages.length === 0 && (
           <div className="flex flex-col items-center px-1 pb-2 pt-5 text-center">
             <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500/15 via-violet-500/10 to-purple-500/15 text-indigo-600 ring-1 ring-indigo-500/20 dark:text-indigo-400">
@@ -658,7 +901,6 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
                               key={`${att.name ?? "img"}-${idx}`}
                               className="overflow-hidden rounded-lg border border-white/15 bg-black/20"
                             >
-                              {/* eslint-disable-next-line @next/next/no-img-element */}
                               <img
                                 src={att.url}
                                 alt={att.name ?? "Ảnh đính kèm"}
@@ -947,7 +1189,6 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
                   key={item.id}
                   className="group relative flex items-center gap-1.5 rounded-xl border border-zinc-200/90 bg-white p-1 pr-6 shadow-soft dark:border-white/[0.1] dark:bg-white/[0.04]"
                 >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={item.previewUrl}
                     alt={item.name}
@@ -1125,6 +1366,8 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
           </div>
         </form>
       </div>
+        </>
+      )}
     </div>
   );
 }

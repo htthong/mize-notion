@@ -4,7 +4,7 @@ use tauri::ipc::Channel;
 use tauri::State;
 
 use mize_app::{AiChatRequest, AiStreamEvent, ExtractedDocument};
-use mize_domain::ChatMessageRecord;
+use mize_domain::{ChatMessageRecord, ChatSessionSummary};
 
 use super::{err_str, DesktopState};
 
@@ -98,6 +98,57 @@ pub async fn chat_history_save(
     state
         .app
         .save_chat_history(&page_id, messages)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn chat_sessions_list(
+    state: State<'_, DesktopState>,
+    context_key: Option<String>,
+) -> Result<Vec<ChatSessionSummary>, String> {
+    state
+        .app
+        .list_chat_sessions(context_key.as_deref())
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn chat_session_load(
+    state: State<'_, DesktopState>,
+    session_id: String,
+) -> Result<Vec<ChatMessageRecord>, String> {
+    state
+        .app
+        .load_chat_session(&session_id)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn chat_session_save(
+    state: State<'_, DesktopState>,
+    session_id: String,
+    context_key: String,
+    title: String,
+    messages: Vec<ChatMessageRecord>,
+) -> Result<Option<ChatSessionSummary>, String> {
+    state
+        .app
+        .save_chat_session(&session_id, &context_key, &title, messages)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn chat_session_delete(
+    state: State<'_, DesktopState>,
+    session_id: String,
+) -> Result<(), String> {
+    state
+        .app
+        .delete_chat_session(&session_id)
         .await
         .map_err(err_str)
 }
