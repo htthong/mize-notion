@@ -4,6 +4,10 @@ use serde_yaml::Value;
 use crate::error::DomainError;
 use crate::models::MainFrontmatter;
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FrontmatterSer<'a> {
@@ -14,6 +18,8 @@ struct FrontmatterSer<'a> {
     updated: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     icon: Option<&'a str>,
+    #[serde(skip_serializing_if = "is_false")]
+    no_sync: bool,
 }
 
 fn scalar_to_string(v: &Value) -> Option<String> {
@@ -82,6 +88,14 @@ pub fn parse_main(raw: &str) -> Result<(MainFrontmatter, String), DomainError> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty() && s != "undefined");
 
+    let no_sync = matches!(
+        map.get(Value::String("noSync".to_string())),
+        Some(Value::Bool(true))
+    ) || matches!(
+        map.get(Value::String("noSync".to_string())),
+        Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("true")
+    );
+
     Ok((
         MainFrontmatter {
             id,
@@ -90,6 +104,7 @@ pub fn parse_main(raw: &str) -> Result<(MainFrontmatter, String), DomainError> {
             created,
             updated,
             icon,
+            no_sync,
         },
         body,
     ))
@@ -109,6 +124,7 @@ pub fn stringify_main(meta: &MainFrontmatter, body: &str) -> String {
         created: &meta.created,
         updated: &meta.updated,
         icon: clean_icon,
+        no_sync: meta.no_sync,
     };
 
     let yaml = serde_yaml::to_string(&fm).expect("frontmatter serialization cannot fail");

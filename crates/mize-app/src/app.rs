@@ -186,6 +186,16 @@ impl MizeApp {
         Ok(res)
     }
 
+    pub async fn set_no_sync(&self, id: &str, no_sync: bool) -> Result<PageMeta, DomainError> {
+        let res = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.pages.set_no_sync(id, no_sync).await?
+        };
+        self.notify_workspace_mutated().await;
+        Ok(res)
+    }
+
     pub async fn move_to_trash(&self, id: &str) -> Result<TrashEntry, DomainError> {
         let res = {
             let _guard = self.write_lock.lock().await;

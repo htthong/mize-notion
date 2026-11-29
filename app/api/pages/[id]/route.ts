@@ -52,15 +52,17 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     const unlinkChildId = (body as { unlinkChildId?: unknown } | null)?.unlinkChildId;
     const renameFolder = (body as { renameFolder?: unknown } | null)?.renameFolder;
     const icon = (body as { icon?: unknown } | null)?.icon;
+    const noSync = (body as { noSync?: unknown } | null)?.noSync;
     if (
       title === undefined &&
       text === undefined &&
       parentId === undefined &&
       unlinkChildId === undefined &&
-      icon === undefined
+      icon === undefined &&
+      noSync === undefined
     ) {
       return NextResponse.json(
-        { error: "nothing to update: provide title, body, parentId, icon, and/or unlinkChildId" },
+        { error: "nothing to update: provide title, body, parentId, icon, noSync, and/or unlinkChildId" },
         { status: 400 }
       );
     }
@@ -79,10 +81,14 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     if (icon !== undefined && icon !== null && typeof icon !== "string") {
       return NextResponse.json({ error: "icon must be a string or null" }, { status: 400 });
     }
+    if (noSync !== undefined && typeof noSync !== "boolean") {
+      return NextResponse.json({ error: "noSync must be a boolean" }, { status: 400 });
+    }
     const svc = getService();
     let meta = null;
     if (title !== undefined) meta = await svc.renamePage(params.id, title, renameFolder === true);
     if (icon !== undefined) meta = await svc.setIcon(params.id, icon);
+    if (noSync !== undefined) meta = await svc.setNoSync(params.id, noSync);
     if (text !== undefined) meta = await svc.updateBody(params.id, text);
     if (parentId !== undefined) meta = await svc.reparent(params.id, parentId);
     if (unlinkChildId !== undefined) {

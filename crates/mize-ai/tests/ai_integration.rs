@@ -200,6 +200,7 @@ impl IndexCache for MemAdapter {
                         updated: fm.updated,
                         links_out: extract_links(&body).into_iter().map(|l| l.id).collect(),
                         icon: fm.icon,
+                        no_sync: fm.no_sync,
                     },
                 );
                 st.index_bodies.insert(fm.id, body);
@@ -419,6 +420,7 @@ fn prompt_budget_and_opencode_headers() {
             updated: "2026-11-29T00:00:00Z".to_string(),
             links_out: Vec::new(),
             icon: None,
+            no_sync: false,
         })
         .collect();
     let snap = build_tree_snapshot(&pages, TREE_SNAPSHOT_LIMIT);

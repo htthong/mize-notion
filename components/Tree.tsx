@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronRight,
+  Cloud,
+  CloudOff,
   Copy,
   FileText,
   FolderInput,
@@ -16,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { usePages } from "@/store/usePages";
+import { useSync } from "@/store/useSync";
 import { getMizeClient } from "@/src/client";
 import { canReparent, treeChildren, validParentCandidates } from "@/lib/pages/selectors";
 import type { IndexShape, PageMeta, TrashEntry } from "@/lib/pages/types";
@@ -151,6 +154,24 @@ export function Tree({ onSelect }: TreeProps = {}) {
       setNotice(`Đã sao chép ID: ${page.id}`);
     } catch {
       setNotice(`ID trang: ${page.id}`);
+    }
+  };
+
+  const toggleNoSync = async (page: PageMeta) => {
+    setMenuOpen(null);
+    setOpError(null);
+    const nextNoSync = !page.noSync;
+    try {
+      await getMizeClient().updatePage(page.id, { noSync: nextNoSync });
+      await refresh(debouncedQ);
+      void useSync.getState().refresh();
+      setNotice(
+        nextNoSync
+          ? `Đã đánh dấu “${page.title}” chỉ lưu trên máy (không sync GitHub)`
+          : `Đã bật lại đồng bộ GitHub cho “${page.title}”`
+      );
+    } catch (e) {
+      setOpError((e as Error).message);
     }
   };
 
@@ -341,6 +362,15 @@ export function Tree({ onSelect }: TreeProps = {}) {
               {page.title}
             </span>
           )}
+          {page.noSync && (
+            <span
+              title="Trang này không sync lên GitHub (chỉ lưu máy)"
+              aria-label="Không sync lên GitHub"
+              className="flex shrink-0 items-center text-amber-500/85 dark:text-amber-400/85"
+            >
+              <CloudOff className="h-3 w-3" strokeWidth={1.85} />
+            </span>
+          )}
           <div
             className={`flex shrink-0 items-center gap-0.5 transition-opacity duration-100 ${
               menuOpen === page.id
@@ -431,6 +461,24 @@ export function Tree({ onSelect }: TreeProps = {}) {
               >
                 <FolderInput className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
                 Di chuyển tới…
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void toggleNoSync(page)}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+              >
+                {page.noSync ? (
+                  <>
+                    <Cloud className="h-3.5 w-3.5 text-emerald-500" strokeWidth={1.75} />
+                    <span>Bật sync GitHub</span>
+                  </>
+                ) : (
+                  <>
+                    <CloudOff className="h-3.5 w-3.5 text-amber-500" strokeWidth={1.75} />
+                    <span>Không sync GitHub</span>
+                  </>
+                )}
               </button>
               <button
                 type="button"

@@ -36,7 +36,8 @@ fn init_schema(conn: &Connection) -> Result<(), DomainError> {
             parent_id    TEXT NOT NULL,
             created_at   TEXT NOT NULL,
             updated_at   TEXT NOT NULL,
-            icon         TEXT
+            icon         TEXT,
+            no_sync      INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_pages_parent ON pages(parent_id);
         CREATE INDEX IF NOT EXISTS idx_pages_updated ON pages(updated_at DESC);
@@ -91,7 +92,32 @@ fn init_schema(conn: &Connection) -> Result<(), DomainError> {
         CREATE INDEX IF NOT EXISTS idx_chat_messages_page_seq ON chat_messages(page_id, seq);
         "#,
     )
-    .map_err(db_err)
+    .map_err(db_err)?;
+
+    ensure_pages_no_sync_column(conn)?;
+    Ok(())
+}
+
+fn ensure_pages_no_sync_column(conn: &Connection) -> Result<(), DomainError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(pages)").map_err(db_err)?;
+    let cols = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(db_err)?;
+    let mut has_no_sync = false;
+    for col in cols {
+        if col.map_err(db_err)? == "no_sync" {
+            has_no_sync = true;
+            break;
+        }
+    }
+    if !has_no_sync {
+        conn.execute(
+            "ALTER TABLE pages ADD COLUMN no_sync INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(())
 }
 
 impl SqliteIndexCache {

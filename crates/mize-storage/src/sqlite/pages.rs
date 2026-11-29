@@ -51,7 +51,7 @@ impl IndexCache for SqliteIndexCache {
             {
                 let mut stmt = guard
                     .prepare(
-                        "SELECT id, title, folder, parent_id, updated_at, icon
+                        "SELECT id, title, folder, parent_id, updated_at, icon, no_sync
                          FROM pages",
                     )
                     .map_err(db_err)?;
@@ -66,6 +66,7 @@ impl IndexCache for SqliteIndexCache {
                             parent_id: row.get(3)?,
                             updated: row.get(4)?,
                             icon: row.get(5)?,
+                            no_sync: row.get::<_, i64>(6)? != 0,
                         })
                     })
                     .map_err(db_err)?;
@@ -111,7 +112,7 @@ impl IndexCache for SqliteIndexCache {
             let guard = conn.lock().unwrap();
             let meta: Option<PageMeta> = guard
                 .query_row(
-                    "SELECT id, title, folder, parent_id, updated_at, icon
+                    "SELECT id, title, folder, parent_id, updated_at, icon, no_sync
                      FROM pages WHERE id = ?1",
                     params![pid],
                     |row| {
@@ -123,6 +124,7 @@ impl IndexCache for SqliteIndexCache {
                             updated: row.get(4)?,
                             links_out: Vec::new(),
                             icon: row.get(5)?,
+                            no_sync: row.get::<_, i64>(6)? != 0,
                         })
                     },
                 )
@@ -157,15 +159,16 @@ impl IndexCache for SqliteIndexCache {
             let mut guard = conn.lock().unwrap();
             let tx = guard.transaction().map_err(db_err)?;
             tx.execute(
-                "INSERT INTO pages(id, title, title_folded, folder, parent_id, created_at, updated_at, icon)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "INSERT INTO pages(id, title, title_folded, folder, parent_id, created_at, updated_at, icon, no_sync)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(id) DO UPDATE SET
                    title = excluded.title,
                    title_folded = excluded.title_folded,
                    folder = excluded.folder,
                    parent_id = excluded.parent_id,
                    updated_at = excluded.updated_at,
-                   icon = excluded.icon",
+                   icon = excluded.icon,
+                   no_sync = excluded.no_sync",
                 params![
                     meta.id,
                     meta.title,
@@ -174,7 +177,8 @@ impl IndexCache for SqliteIndexCache {
                     meta.parent_id,
                     meta.updated,
                     meta.updated,
-                    meta.icon
+                    meta.icon,
+                    i64::from(meta.no_sync)
                 ],
             )
             .map_err(db_err)?;
@@ -316,6 +320,7 @@ impl IndexCache for SqliteIndexCache {
                             updated: fm.updated,
                             links_out,
                             icon: fm.icon,
+                            no_sync: fm.no_sync,
                         },
                         created_at: fm.created,
                         title_folded,
@@ -357,8 +362,8 @@ impl IndexCache for SqliteIndexCache {
                 let mut stmt_page = tx
                     .prepare(
                         "INSERT OR REPLACE INTO pages
-                         (id, title, title_folded, folder, parent_id, created_at, updated_at, icon)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                         (id, title, title_folded, folder, parent_id, created_at, updated_at, icon, no_sync)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     )
                     .map_err(db_err)?;
                 let mut stmt_link = tx
@@ -382,7 +387,8 @@ impl IndexCache for SqliteIndexCache {
                             sp.meta.parent_id,
                             sp.created_at,
                             sp.meta.updated,
-                            sp.meta.icon
+                            sp.meta.icon,
+                            i64::from(sp.meta.no_sync)
                         ])
                         .map_err(db_err)?;
                     for target in &sp.meta.links_out {

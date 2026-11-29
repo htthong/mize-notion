@@ -96,6 +96,7 @@ impl PageService {
             created: now.clone(),
             updated: now.clone(),
             icon: None,
+            no_sync: false,
         };
         self.pages
             .write_page(&folder, &stringify_main(&fm, ""))
@@ -109,6 +110,7 @@ impl PageService {
             updated: now,
             links_out: Vec::new(),
             icon: None,
+            no_sync: false,
         };
         self.cache.upsert_page(&meta, "").await?;
         Ok(meta)
@@ -145,6 +147,7 @@ impl PageService {
             created: fm.created,
             updated: now.clone(),
             icon: fm.icon.clone(),
+            no_sync: fm.no_sync,
         };
         self.pages
             .write_page(&meta.folder, &stringify_main(&next_fm, body))
@@ -158,6 +161,7 @@ impl PageService {
             updated: now,
             links_out: extract_links(body).into_iter().map(|l| l.id).collect(),
             icon: fm.icon,
+            no_sync: fm.no_sync,
         };
         self.cache.upsert_page(&next_meta, body).await?;
         Ok(next_meta)
@@ -195,6 +199,7 @@ impl PageService {
             created: fm.created,
             updated: now.clone(),
             icon: fm.icon.clone(),
+            no_sync: fm.no_sync,
         };
         self.pages
             .write_page(&meta.folder, &stringify_main(&next_fm, &body))
@@ -211,6 +216,7 @@ impl PageService {
         meta.updated = now;
         meta.parent_id = fm.parent_id;
         meta.icon = fm.icon;
+        meta.no_sync = fm.no_sync;
         meta.links_out = extract_links(&body).into_iter().map(|l| l.id).collect();
         self.cache.upsert_page(&meta, &body).await?;
         Ok(meta)
@@ -261,6 +267,7 @@ impl PageService {
             created: child_fm.created,
             updated: now.clone(),
             icon: child_fm.icon.clone(),
+            no_sync: child_fm.no_sync,
         };
         self.pages
             .write_page(&child.folder, &stringify_main(&next_child_fm, &child_body))
@@ -274,6 +281,7 @@ impl PageService {
             updated: now,
             links_out: extract_links(&child_body).into_iter().map(|l| l.id).collect(),
             icon: child_fm.icon,
+            no_sync: child_fm.no_sync,
         };
         self.cache.upsert_page(&next_child_meta, &child_body).await?;
         Ok(())
@@ -329,6 +337,7 @@ impl PageService {
             created: fm.created,
             updated: now.clone(),
             icon: fm.icon.clone(),
+            no_sync: fm.no_sync,
         };
         self.pages
             .write_page(&meta.folder, &stringify_main(&next_fm, &body))
@@ -342,6 +351,7 @@ impl PageService {
             updated: now,
             links_out: extract_links(&body).into_iter().map(|l| l.id).collect(),
             icon: fm.icon,
+            no_sync: fm.no_sync,
         };
         self.cache.upsert_page(&next_meta, &body).await?;
         Ok(next_meta)
@@ -375,6 +385,7 @@ impl PageService {
             created: fm.created,
             updated: now.clone(),
             icon: next_icon.clone(),
+            no_sync: fm.no_sync,
         };
         self.pages
             .write_page(&meta.folder, &stringify_main(&next_fm, &body))
@@ -388,6 +399,48 @@ impl PageService {
             updated: now,
             links_out: extract_links(&body).into_iter().map(|l| l.id).collect(),
             icon: next_icon,
+            no_sync: fm.no_sync,
+        };
+        self.cache.upsert_page(&next_meta, &body).await?;
+        Ok(next_meta)
+    }
+
+    pub async fn set_no_sync(&self, id: &str, no_sync: bool) -> Result<PageMeta, DomainError> {
+        let meta = self
+            .cache
+            .get_page_meta(id)
+            .await?
+            .ok_or_else(|| DomainError::NotFound(format!("page not found: {id}")))?;
+        let raw = self
+            .pages
+            .read_page(&meta.folder)
+            .await?
+            .ok_or_else(|| DomainError::NotFound(format!("page file missing: {}", meta.folder)))?;
+        let (fm, body) = parse_main(&raw)?;
+        let now = self.clock.now_iso();
+
+        let next_fm = MainFrontmatter {
+            id: id.to_string(),
+            title: fm.title.clone(),
+            parent_id: fm.parent_id.clone(),
+            created: fm.created,
+            updated: now.clone(),
+            icon: fm.icon.clone(),
+            no_sync,
+        };
+        self.pages
+            .write_page(&meta.folder, &stringify_main(&next_fm, &body))
+            .await?;
+
+        let next_meta = PageMeta {
+            id: id.to_string(),
+            title: fm.title,
+            folder: meta.folder,
+            parent_id: fm.parent_id,
+            updated: now,
+            links_out: extract_links(&body).into_iter().map(|l| l.id).collect(),
+            icon: fm.icon,
+            no_sync,
         };
         self.cache.upsert_page(&next_meta, &body).await?;
         Ok(next_meta)
@@ -453,6 +506,7 @@ impl PageService {
             created: fm.created,
             updated: now.clone(),
             icon: fm.icon.clone(),
+            no_sync: fm.no_sync,
         };
         self.pages
             .write_page(&folder, &stringify_main(&next_fm, &body))
@@ -466,6 +520,7 @@ impl PageService {
             updated: now,
             links_out: extract_links(&body).into_iter().map(|l| l.id).collect(),
             icon: fm.icon,
+            no_sync: fm.no_sync,
         };
         self.cache.upsert_page(&meta, &body).await?;
         self.cache.delete_trash(id).await?;

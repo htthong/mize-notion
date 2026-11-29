@@ -316,7 +316,10 @@ async fn scope_excludes_secrets_cache_and_pushes_to_empty_repo() {
     let store = Arc::new(MemStore::default());
     let engine = SyncEngine::new(remote.clone(), store.clone());
 
-    let out = engine.sync_once(root, "user/notes", "main").await.unwrap();
+    let out = engine
+        .sync_once(root, "user/notes", "main", false)
+        .await
+        .unwrap();
     assert_eq!(out.state.status, SyncStatus::Idle);
     assert_eq!(out.pushed_paths, vec!["pages/ke-hoach_a1b2/main.md"]);
     assert!(root.join(".gitignore").is_file());
@@ -348,7 +351,10 @@ async fn three_sha_pull_push_and_conflict_resolutions() {
     );
 
     // Initial pull
-    let init = engine.sync_once(root, "user/notes", "main").await.unwrap();
+    let init = engine
+        .sync_once(root, "user/notes", "main", false)
+        .await
+        .unwrap();
     assert_eq!(init.state.status, SyncStatus::Idle);
     assert_eq!(init.pulled_paths.len(), 2);
 
@@ -377,7 +383,10 @@ async fn three_sha_pull_push_and_conflict_resolutions() {
     )
     .unwrap();
 
-    let synced = engine.sync_once(root, "user/notes", "main").await.unwrap();
+    let synced = engine
+        .sync_once(root, "user/notes", "main", false)
+        .await
+        .unwrap();
     assert_eq!(synced.state.status, SyncStatus::Conflict);
     assert_eq!(synced.state.conflicts.len(), 1);
     assert_eq!(synced.state.conflicts[0].path, "pages/trang-2_p222/main.md");
@@ -456,7 +465,10 @@ async fn three_sha_pull_push_and_conflict_resolutions() {
         page_md("p333", "Trang 3", "Local sửa khi remote đã xóa"),
     )
     .unwrap();
-    let c2 = engine.sync_once(root, "user/notes", "main").await.unwrap();
+    let c2 = engine
+        .sync_once(root, "user/notes", "main", false)
+        .await
+        .unwrap();
     assert_eq!(c2.state.conflicts.len(), 1);
     engine
         .resolve_conflict(
@@ -500,4 +512,188 @@ fn device_flow_poll_parser_handles_all_states() {
         ),
         RawDevicePoll::Error("Invalid client_id".to_string())
     );
+}
+
+fn page_md_no_sync(id: &str, title: &str, body: &str, no_sync: bool) -> String {
+    if no_sync {
+        format!(
+            "---\nid: {id}\ntitle: {title}\nparentId: root\ncreated: 2026-11-29T00:00:00Z\nupdated: 2026-11-29T00:00:00Z\nnoSync: true\n---\n{body}\n"
+        )
+    } else {
+        page_md(id, title, body)
+    }
+}
+
+#[tokio::test]
+async fn no_sync_pages_and_assets_are_excluded_from_scan_dirty_push_and_remote_overwrite() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    fs::create_dir_all(root.join("pages/public_p111")).unwrap();
+    fs::write(
+        root.join("pages/public_p111/main.md"),
+        page_md("p111", "Public Note", "Synced content"),
+    )
+    .unwrap();
+
+    fs::create_dir_all(root.join("pages/private_s222/assets")).unwrap();
+    fs::write(
+        root.join("pages/private_s222/main.md"),
+        page_md_no_sync("s222", "Private Note", "Local only content", true),
+    )
+    .unwrap();
+    fs::write(
+        root.join("pages/private_s222/assets/secret.png"),
+        b"png-bytes",
+    )
+    .unwrap();
+
+    let scanned = scan_local_workspace(root).unwrap();
+    assert!(scanned.contains_key("pages/public_p111/main.md"));
+    assert!(!scanned.contains_key("pages/private_s222/main.md"));
+    assert!(!scanned.contains_key("pages/private_s222/assets/secret.png"));
+
+    let remote = FakeRemote::new_empty();
+    let store = Arc::new(MemStore::default());
+    let engine = SyncEngine::new(remote.clone(), store.clone());
+
+    assert_eq!(SyncEngine::count_dirty(root, store.as_ref()).await.unwrap(), 1);
+    let out = engine
+        .sync_once(root, "user/notes", "main", false)
+        .await
+        .unwrap();
+    assert_eq!(out.state.status, SyncStatus::Idle);
+    assert_eq!(out.pushed_paths, vec!["pages/public_p111/main.md"]);
+    let remote_paths = remote.all_remote_paths("main");
+    assert!(remote_paths.contains(&"pages/public_p111/main.md".to_string()));
+    assert!(!remote_paths.contains(&"pages/private_s222/main.md".to_string()));
+    assert_eq!(SyncEngine::count_dirty(root, store.as_ref()).await.unwrap(), 0);
+
+    // Mark previously synced page as noSync: true and update both sides -> neither pushed nor overwritten
+    fs::write(
+        root.join("pages/public_p111/main.md"),
+        page_md_no_sync("p111", "Public Note", "Now local-only secret edit", true),
+    )
+    .unwrap();
+    remote.seed_file(
+        "main",
+        "pages/public_p111/main.md",
+        page_md("p111", "Public Note", "Remote edit").as_bytes(),
+    );
+    assert_eq!(SyncEngine::count_dirty(root, store.as_ref()).await.unwrap(), 0);
+    let out2 = engine
+        .sync_once(root, "user/notes", "main", false)
+        .await
+        .unwrap();
+    assert_eq!(out2.state.status, SyncStatus::Idle);
+    assert!(out2.pushed_paths.is_empty());
+    assert!(out2.pulled_paths.is_empty());
+    assert!(fs::read_to_string(root.join("pages/public_p111/main.md"))
+        .unwrap()
+        .contains("Now local-only secret edit"));
+}
+
+#[tokio::test]
+async fn secret_scanner_blocks_push_on_synced_pages_and_masks_values() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    let openai_key = format!("sk-proj-{}", "AbCdEfGh1234567890XyZwVu");
+    let gh_pat = format!("ghp_{}", "1234567890abcdefghijklmnopqr");
+    let google_key = format!("AIza{}", "SyDaBcDeFgHiJkLmNoPqRsTuVwXyZ123456");
+
+    fs::create_dir_all(root.join("pages/secrets_k111")).unwrap();
+    fs::write(
+        root.join("pages/secrets_k111/main.md"),
+        page_md(
+            "k111",
+            "Config keys",
+            &format!(
+                "Line 1 safe\nOPENAI={openai_key}\nGH={gh_pat}\nGEM={google_key}\n-----BEGIN PRIVATE KEY-----\n"
+            ),
+        ),
+    )
+    .unwrap();
+
+    let remote = FakeRemote::new_empty();
+    let store = Arc::new(MemStore::default());
+    let engine = SyncEngine::new(remote.clone(), store.clone());
+
+    let blocked = engine
+        .sync_once(root, "user/notes", "main", false)
+        .await
+        .unwrap();
+    assert_eq!(blocked.state.status, SyncStatus::BlockedSecrets);
+    assert!(blocked.pushed_paths.is_empty());
+    assert!(remote.all_remote_paths("main").is_empty());
+    assert_eq!(blocked.state.secret_warnings.len(), 4);
+
+    for f in &blocked.state.secret_warnings {
+        assert!(!f.masked_match.contains(&openai_key));
+        assert!(!f.masked_match.contains(&gh_pat));
+        assert!(!f.masked_match.contains(&google_key));
+        assert_eq!(f.page_id.as_deref(), Some("k111"));
+        assert_eq!(f.title, "Config keys");
+    }
+
+    // Marking the page noSync: true allows remaining safe pages to sync without warnings
+    fs::create_dir_all(root.join("pages/safe_s999")).unwrap();
+    fs::write(
+        root.join("pages/safe_s999/main.md"),
+        page_md("s999", "Safe Note", "No keys here"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("pages/secrets_k111/main.md"),
+        page_md_no_sync(
+            "k111",
+            "Config keys",
+            &format!("OPENAI={openai_key}"),
+            true,
+        ),
+    )
+    .unwrap();
+
+    let ok_after_exclude = engine
+        .sync_once(root, "user/notes", "main", false)
+        .await
+        .unwrap();
+    assert_eq!(ok_after_exclude.state.status, SyncStatus::Idle);
+    assert!(ok_after_exclude.state.secret_warnings.is_empty());
+    assert_eq!(ok_after_exclude.pushed_paths, vec!["pages/safe_s999/main.md"]);
+    assert!(!remote
+        .all_remote_paths("main")
+        .contains(&"pages/secrets_k111/main.md".to_string()));
+}
+
+#[tokio::test]
+async fn force_allow_secrets_pushes_when_explicitly_confirmed() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    let fake_key = format!("sk-proj-{}", "FakeConfirmKey1234567890abcd");
+    fs::create_dir_all(root.join("pages/doc_d111")).unwrap();
+    fs::write(
+        root.join("pages/doc_d111/main.md"),
+        page_md("d111", "Doc Example", &format!("Token: {fake_key}")),
+    )
+    .unwrap();
+
+    let remote = FakeRemote::new_empty();
+    let store = Arc::new(MemStore::default());
+    let engine = SyncEngine::new(remote.clone(), store.clone());
+
+    let blocked = engine
+        .sync_once(root, "user/notes", "main", false)
+        .await
+        .unwrap();
+    assert_eq!(blocked.state.status, SyncStatus::BlockedSecrets);
+
+    let forced = engine
+        .sync_once(root, "user/notes", "main", true)
+        .await
+        .unwrap();
+    assert_eq!(forced.state.status, SyncStatus::Idle);
+    assert!(forced.state.secret_warnings.is_empty());
+    assert_eq!(forced.pushed_paths, vec!["pages/doc_d111/main.md"]);
 }

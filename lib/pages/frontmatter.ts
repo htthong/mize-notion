@@ -13,11 +13,13 @@ export interface MainFrontmatter {
   created: string;
   updated: string;
   icon?: string;
+  noSync?: boolean;
 }
 
 export function parseMain(raw: string): { meta: MainFrontmatter; body: string } {
   const f = matter(raw);
   const icon = typeof f.data.icon === "string" && f.data.icon.trim() ? f.data.icon.trim() : undefined;
+  const noSync = f.data.noSync === true || (typeof f.data.noSync === "string" && f.data.noSync.trim().toLowerCase() === "true");
   return {
     meta: {
       id: String(f.data.id),
@@ -26,6 +28,7 @@ export function parseMain(raw: string): { meta: MainFrontmatter; body: string } 
       created: String(f.data.created),
       updated: String(f.data.updated),
       ...(icon ? { icon } : {}),
+      ...(noSync ? { noSync: true } : {}),
     },
     body: f.content,
   };
@@ -33,7 +36,7 @@ export function parseMain(raw: string): { meta: MainFrontmatter; body: string } 
 
 export function stringifyMain(meta: MainFrontmatter, body: string) {
   const icon = typeof meta.icon === "string" && meta.icon.trim() ? meta.icon.trim() : undefined;
-  const fm: Record<string, string> = {
+  const fm: Record<string, string | boolean> = {
     id: meta.id,
     title: meta.title,
     parentId: meta.parentId,
@@ -41,5 +44,6 @@ export function stringifyMain(meta: MainFrontmatter, body: string) {
     updated: meta.updated,
   };
   if (icon) fm.icon = icon;
+  if (meta.noSync) fm.noSync = true;
   return matter.stringify(body, fm);
 }

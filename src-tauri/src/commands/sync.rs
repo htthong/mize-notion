@@ -13,8 +13,15 @@ pub async fn sync_get_state(state: State<'_, DesktopState>) -> Result<SyncState,
 }
 
 #[tauri::command]
-pub async fn sync_now(state: State<'_, DesktopState>) -> Result<SyncState, String> {
-    state.app.sync_now().await.map_err(err_str)
+pub async fn sync_now(
+    state: State<'_, DesktopState>,
+    allow_secrets: Option<bool>,
+) -> Result<SyncState, String> {
+    state
+        .app
+        .sync_now(allow_secrets.unwrap_or(false))
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]

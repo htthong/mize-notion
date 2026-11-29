@@ -1,15 +1,16 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use sha1::{Digest, Sha1};
 
+use mize_domain::frontmatter::parse_main;
 use mize_domain::DomainError;
 
 pub const DEFAULT_GITIGNORE: &[u8] = b".mize/\nsettings.json\n*.tmp-*\n.DS_Store\nThumbs.db\n";
 
-fn is_text_rel_path(rel_path: &str) -> bool {
+pub fn is_text_rel_path(rel_path: &str) -> bool {
     let lower = rel_path.to_ascii_lowercase();
     lower == ".gitignore"
         || lower.ends_with(".md")
@@ -109,9 +110,52 @@ fn resolve_safe_rel_path(root: &Path, rel_path: &str) -> Result<PathBuf, DomainE
     Ok(out)
 }
 
+fn scan_no_sync_folders(base_dir: &Path, area: &str, excluded: &mut BTreeSet<String>) {
+    let Ok(rd) = fs::read_dir(base_dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() {
+            continue;
+        }
+        let Ok(folder) = entry.file_name().into_string() else {
+            continue;
+        };
+        let main_path = entry.path().join("main.md");
+        let Ok(raw) = fs::read_to_string(main_path) else {
+            continue;
+        };
+        if let Ok((fm, _)) = parse_main(&raw) {
+            if fm.no_sync {
+                excluded.insert(format!("{area}/{folder}/"));
+            }
+        }
+    }
+}
+
+/// Returns relative folder prefixes (e.g. `pages/secret_a1b2/`, `.trash/a1b2_.../`)
+/// whose `main.md` has `noSync: true`. All files inside those folders (including `./assets/*`)
+/// are excluded from local sync scanning, dirty tracking, pushes, and remote overwrites.
+pub fn collect_excluded_prefixes(root: &Path) -> BTreeSet<String> {
+    let mut excluded = BTreeSet::new();
+    scan_no_sync_folders(&root.join("pages"), "pages", &mut excluded);
+    scan_no_sync_folders(&root.join(".trash"), ".trash", &mut excluded);
+    excluded
+}
+
+pub fn is_path_excluded(rel_path: &str, excluded_prefixes: &BTreeSet<String>) -> bool {
+    excluded_prefixes
+        .iter()
+        .any(|prefix| rel_path.starts_with(prefix))
+}
+
 fn collect_dir_files(
     dir: &Path,
     prefix: &str,
+    excluded_prefixes: &BTreeSet<String>,
     out: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<(), DomainError> {
     let Ok(rd) = fs::read_dir(dir) else {
@@ -125,8 +169,15 @@ fn collect_dir_files(
         let rel = format!("{prefix}/{name}");
         let ft = entry.file_type().map_err(|e| DomainError::Io(e.to_string()))?;
         if ft.is_dir() {
-            collect_dir_files(&entry.path(), &rel, out)?;
-        } else if ft.is_file() && is_synced_rel_path(&rel) {
+            let dir_prefix = format!("{rel}/");
+            if excluded_prefixes.contains(&dir_prefix) {
+                continue;
+            }
+            collect_dir_files(&entry.path(), &rel, excluded_prefixes, out)?;
+        } else if ft.is_file()
+            && is_synced_rel_path(&rel)
+            && !is_path_excluded(&rel, excluded_prefixes)
+        {
             let bytes = fs::read(entry.path()).map_err(|e| DomainError::Io(e.to_string()))?;
             out.insert(rel, bytes);
         }
@@ -134,12 +185,13 @@ fn collect_dir_files(
     Ok(())
 }
 
-/// Scans ONLY synced workspace files (`pages/**`, `.trash/**`, `.gitignore`) so secrets
-/// like `settings.json`, `.mize/cache.db`, or `.git/` are never touched.
+/// Scans ONLY synced workspace files (`pages/**`, `.trash/**`, `.gitignore`) excluding any
+/// page folder marked `noSync: true` and secrets like `settings.json`, `.mize/cache.db`, or `.git/`.
 pub fn scan_local_workspace(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, DomainError> {
+    let excluded = collect_excluded_prefixes(root);
     let mut files = BTreeMap::new();
-    collect_dir_files(&root.join("pages"), "pages", &mut files)?;
-    collect_dir_files(&root.join(".trash"), ".trash", &mut files)?;
+    collect_dir_files(&root.join("pages"), "pages", &excluded, &mut files)?;
+    collect_dir_files(&root.join(".trash"), ".trash", &excluded, &mut files)?;
     let gi = root.join(".gitignore");
     if gi.is_file() {
         let bytes = fs::read(gi).map_err(|e| DomainError::Io(e.to_string()))?;

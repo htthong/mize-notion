@@ -77,7 +77,15 @@ export class PageService {
     await this.deps.pages.write(
       meta.folder,
       stringifyMain(
-        { id, title: fm.title, parentId: fm.parentId, created: fm.created, updated: now, ...(fm.icon ? { icon: fm.icon } : {}) },
+        {
+          id,
+          title: fm.title,
+          parentId: fm.parentId,
+          created: fm.created,
+          updated: now,
+          ...(fm.icon ? { icon: fm.icon } : {}),
+          ...(fm.noSync ? { noSync: true } : {}),
+        },
         body
       )
     );
@@ -86,6 +94,8 @@ export class PageService {
     meta.updated = now;
     if (fm.icon) meta.icon = fm.icon;
     else delete meta.icon;
+    if (fm.noSync) meta.noSync = true;
+    else delete meta.noSync;
     meta.linksOut = extractLinks(body).map((l) => l.id);
     await this.deps.index.saveAtomic(idx);
     return meta;
@@ -203,12 +213,45 @@ export class PageService {
           created: parsed.meta.created,
           updated: now,
           ...(nextIcon ? { icon: nextIcon } : {}),
+          ...(parsed.meta.noSync ? { noSync: true } : {}),
         },
         parsed.body
       )
     );
     if (nextIcon) meta.icon = nextIcon;
     else delete meta.icon;
+    if (parsed.meta.noSync) meta.noSync = true;
+    else delete meta.noSync;
+    meta.updated = now;
+    await this.deps.index.saveAtomic(idx);
+    return meta;
+  }
+
+  async setNoSync(id: string, noSync: boolean): Promise<PageMeta> {
+    const idx = await this.loadIndex();
+    const meta = idx.pages[id];
+    if (!meta) throw new Error(`page not found: ${id}`);
+    const raw = await this.deps.pages.read(meta.folder);
+    if (raw === null) throw new Error(`page file missing: ${meta.folder}`);
+    const parsed = parseMain(raw);
+    const now = this.deps.clock.now();
+    await this.deps.pages.write(
+      meta.folder,
+      stringifyMain(
+        {
+          id,
+          title: parsed.meta.title,
+          parentId: parsed.meta.parentId,
+          created: parsed.meta.created,
+          updated: now,
+          ...(parsed.meta.icon ? { icon: parsed.meta.icon } : {}),
+          ...(noSync ? { noSync: true } : {}),
+        },
+        parsed.body
+      )
+    );
+    if (noSync) meta.noSync = true;
+    else delete meta.noSync;
     meta.updated = now;
     await this.deps.index.saveAtomic(idx);
     return meta;
@@ -258,7 +301,15 @@ export class PageService {
     await this.deps.pages.write(
       folder,
       stringifyMain(
-        { id, title: fm.title, parentId, created: fm.created, updated: now, ...(fm.icon ? { icon: fm.icon } : {}) },
+        {
+          id,
+          title: fm.title,
+          parentId,
+          created: fm.created,
+          updated: now,
+          ...(fm.icon ? { icon: fm.icon } : {}),
+          ...(fm.noSync ? { noSync: true } : {}),
+        },
         body
       )
     );
@@ -270,6 +321,7 @@ export class PageService {
       updated: now,
       linksOut: extractLinks(body).map((l) => l.id),
       ...(fm.icon ? { icon: fm.icon } : {}),
+      ...(fm.noSync ? { noSync: true } : {}),
     };
     idx.pages[id] = meta;
     await this.deps.index.saveAtomic(idx);

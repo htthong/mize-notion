@@ -24,6 +24,7 @@ import type {
   PagePatch,
   PagesChangedEvent,
   RebuildResult,
+  SecretFinding,
   SyncConflict,
   SyncConflictResolution,
   SyncState,
@@ -168,7 +169,8 @@ export function createTauriClient(): MizeClient {
 
     getSyncState: () => invoke<SyncState>("sync_get_state"),
 
-    syncNow: () => invoke<SyncState>("sync_now"),
+    syncNow: (allowSecrets = false) =>
+      invoke<SyncState>("sync_now", { allowSecrets: Boolean(allowSecrets) }),
 
     resolveSyncConflict: (path: string, resolution: SyncConflictResolution) =>
       invoke<SyncState>("sync_resolve_conflict", { path, resolution }),
@@ -230,6 +232,7 @@ export function createTauriClient(): MizeClient {
       bind<PagesChangedEvent>("pages:changed", handlers.onPagesChanged);
       bind<SyncState>("sync:status", handlers.onSyncStatus);
       bind<SyncConflict[]>("sync:conflict", handlers.onSyncConflict);
+      bind<SecretFinding[]>("sync:secret-warning", handlers.onSyncSecretWarning);
 
       return () => {
         disposed = true;

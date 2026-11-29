@@ -269,6 +269,7 @@ impl IndexCache for MemoryAdapter {
                             updated: fm.updated,
                             links_out: extract_links(&body).into_iter().map(|l| l.id).collect(),
                             icon: fm.icon,
+                            no_sync: fm.no_sync,
                         },
                     );
                     st.index_bodies.insert(fm.id, body);
@@ -349,19 +350,25 @@ fn frontmatter_roundtrip_and_links() {
         created: "2026-10-01T00:00:00Z".to_string(),
         updated: "2026-10-04T00:00:00Z".to_string(),
         icon: None,
+        no_sync: false,
     };
     let raw = stringify_main(&fm, "Hi\n[[page:m3n4|Marketing]]");
     assert!(!raw.contains("icon:"));
+    assert!(!raw.contains("noSync:"));
     let (parsed, body) = parse_main(&raw).unwrap();
     assert_eq!(parsed.title, "Cha");
     assert_eq!(parsed.icon, None);
+    assert!(!parsed.no_sync);
     assert_eq!(extract_links(&body)[0].id, "m3n4");
 
     let mut fm_icon = fm;
     fm_icon.icon = Some("🚀".to_string());
+    fm_icon.no_sync = true;
     let raw_icon = stringify_main(&fm_icon, "Body");
+    assert!(raw_icon.contains("noSync: true"));
     let (parsed_icon, _) = parse_main(&raw_icon).unwrap();
     assert_eq!(parsed_icon.icon.as_deref(), Some("🚀"));
+    assert!(parsed_icon.no_sync);
 }
 
 #[test]

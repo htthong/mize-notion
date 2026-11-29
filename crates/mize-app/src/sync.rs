@@ -32,6 +32,7 @@ pub(crate) async fn compute_initial_sync_state(
             dirty_count: 0,
             last_sync_at: None,
             conflicts: Vec::new(),
+            secret_warnings: Vec::new(),
             last_error: None,
         };
     }
@@ -56,6 +57,7 @@ pub(crate) async fn compute_initial_sync_state(
         dirty_count,
         last_sync_at,
         conflicts: Vec::new(),
+        secret_warnings: Vec::new(),
         last_error: None,
     }
 }
@@ -98,6 +100,10 @@ impl MizeApp {
         if !next.conflicts.is_empty() {
             self.event_sink
                 .emit(AppEvent::SyncConflict(next.conflicts.clone()));
+        }
+        if !next.secret_warnings.is_empty() {
+            self.event_sink
+                .emit(AppEvent::SyncSecretWarning(next.secret_warnings.clone()));
         }
         next
     }
@@ -149,6 +155,7 @@ impl MizeApp {
             let mut st = self.sync_state.write().await;
             st.dirty_count = dirty_count;
             if !matches!(st.status, SyncStatus::Conflict | SyncStatus::Syncing) {
+                st.secret_warnings.clear();
                 st.status = if dirty_count > 0 {
                     SyncStatus::Dirty
                 } else {
@@ -298,7 +305,7 @@ impl MizeApp {
         }
     }
 
-    pub async fn sync_now(&self) -> Result<SyncState, DomainError> {
+    pub async fn sync_now(&self, allow_secrets: bool) -> Result<SyncState, DomainError> {
         let settings = self.settings.read().await.clone();
         let repo = settings.sync.repo.trim().to_string();
         let branch = if settings.sync.branch.trim().is_empty() {
@@ -318,6 +325,7 @@ impl MizeApp {
             st.status = SyncStatus::Syncing;
             st.repo = Some(repo.clone());
             st.branch = branch.clone();
+            st.secret_warnings.clear();
             st.last_error = None;
             self.event_sink.emit(AppEvent::SyncStatus(st.clone()));
         }
@@ -327,7 +335,9 @@ impl MizeApp {
             let _guard = self.write_lock.lock().await;
             let rt = self.runtime.read().await;
             let engine = SyncEngine::new(remote, rt.cache.clone());
-            let out = engine.sync_once(&rt.root, &repo, &branch).await;
+            let out = engine
+                .sync_once(&rt.root, &repo, &branch, allow_secrets)
+                .await;
             if let Ok(ref ok_out) = out {
                 if !ok_out.pulled_paths.is_empty() {
                     let _ = rt.cache.rebuild().await;
@@ -401,6 +411,8 @@ impl MizeApp {
         next.last_error = None;
         next.status = if !next.conflicts.is_empty() {
             SyncStatus::Conflict
+        } else if !next.secret_warnings.is_empty() {
+            SyncStatus::BlockedSecrets
         } else if dirty_count > 0 {
             SyncStatus::Dirty
         } else {
@@ -451,7 +463,7 @@ impl MizeApp {
             return None;
         }
         let st = self.sync_state.read().await;
-        if st.status == SyncStatus::Conflict {
+        if matches!(st.status, SyncStatus::Conflict | SyncStatus::BlockedSecrets) {
             return None;
         }
         Some(sec)
@@ -461,7 +473,7 @@ impl MizeApp {
 pub async fn run_auto_sync_loop(app: Arc<MizeApp>) {
     tokio::time::sleep(Duration::from_secs(2)).await;
     if app.is_auto_sync_ready().await.is_some() {
-        let _ = app.sync_now().await;
+        let _ = app.sync_now(false).await;
     }
     loop {
         app.auto_sync_notify.notified().await;
@@ -472,8 +484,13 @@ pub async fn run_auto_sync_loop(app: Arc<MizeApp>) {
         // Coalesce burst edits while sleeping.
         if let Some(_still_ready) = app.is_auto_sync_ready().await {
             let state = app.get_sync_state().await;
-            if state.dirty_count > 0 && state.status != SyncStatus::Conflict {
-                let _ = app.sync_now().await;
+            if state.dirty_count > 0
+                && !matches!(
+                    state.status,
+                    SyncStatus::Conflict | SyncStatus::BlockedSecrets
+                )
+            {
+                let _ = app.sync_now(false).await;
             }
         }
     }
