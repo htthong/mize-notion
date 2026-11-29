@@ -8,14 +8,16 @@ use mize_domain::diff::{compute_line_diff, diff_stats};
 use mize_domain::frontmatter::{parse_main, stringify_main};
 use mize_domain::text::{new_short_id, page_folder};
 use mize_domain::{
-    ConflictDiffView, DomainError, MainFrontmatter, PendingFileChange, SyncConflict,
+    ConflictDiffView, DomainError, MainFrontmatter, PendingFileChange, SecretFinding, SyncConflict,
     SyncConflictResolution, SyncFileRecord, SyncRemote, SyncState, SyncStateStore, SyncStatus,
 };
 
 use crate::blob::{
-    git_blob_sha1, is_synced_rel_path, read_synced_file, remove_file_and_prune,
-    scan_local_workspace, write_file_atomic, DEFAULT_GITIGNORE,
+    collect_excluded_prefixes, git_blob_sha1, is_path_excluded, is_synced_rel_path,
+    read_synced_file, remove_file_and_prune, scan_local_workspace, write_file_atomic,
+    DEFAULT_GITIGNORE,
 };
+use crate::secret_scan::scan_bytes_for_secrets;
 
 #[derive(Debug, Clone)]
 pub struct SyncOutcome {
@@ -38,6 +40,7 @@ impl SyncEngine {
         root: &Path,
         store: &dyn SyncStateStore,
     ) -> Result<usize, DomainError> {
+        let excluded = collect_excluded_prefixes(root);
         let local_files = scan_local_workspace(root)?;
         let records = store.list_files().await?;
         let mut base_shas: BTreeMap<String, Option<String>> = BTreeMap::new();
@@ -55,6 +58,9 @@ impl SyncEngine {
 
         let mut dirty = 0usize;
         for path in all_paths {
+            if is_path_excluded(&path, &excluded) {
+                continue;
+            }
             let local_sha = local_files
                 .get(&path)
                 .map(|bytes| git_blob_sha1(&path, bytes));
@@ -71,12 +77,13 @@ impl SyncEngine {
         root: &Path,
         repo: &str,
         branch: &str,
+        allow_secrets: bool,
     ) -> Result<SyncOutcome, DomainError> {
-        match self.sync_attempt(root, repo, branch).await {
+        match self.sync_attempt(root, repo, branch, allow_secrets).await {
             Ok(outcome) => Ok(outcome),
             Err(DomainError::NonFastForward(_)) => {
                 // Retry once against the updated remote HEAD without overwriting remote commits.
-                self.sync_attempt(root, repo, branch).await
+                self.sync_attempt(root, repo, branch, allow_secrets).await
             }
             Err(e) => Err(e),
         }
@@ -87,6 +94,7 @@ impl SyncEngine {
         root: &Path,
         repo: &str,
         branch: &str,
+        allow_secrets: bool,
     ) -> Result<SyncOutcome, DomainError> {
         let repo = repo.trim();
         let branch = branch.trim();
@@ -102,6 +110,7 @@ impl SyncEngine {
             self.store.clear_all().await?;
         }
 
+        let excluded = collect_excluded_prefixes(root);
         let mut local_files = scan_local_workspace(root)?;
         let snapshot = self.remote.fetch_tree(repo, branch).await?;
         let initial_empty_remote = snapshot.head.is_none();
@@ -135,6 +144,9 @@ impl SyncEngine {
         let mut conflicts = Vec::new();
 
         for path in all_paths {
+            if is_path_excluded(&path, &excluded) {
+                continue;
+            }
             let local_bytes = local_files.get(&path);
             let local_sha = local_bytes.map(|b| git_blob_sha1(&path, b));
             let remote_sha = remote_shas.get(&path).cloned();
@@ -202,6 +214,32 @@ impl SyncEngine {
                     )
                     .await?;
                 conflicts.push(conflict);
+            }
+        }
+
+        if !allow_secrets && !pending_push.is_empty() {
+            let mut secret_warnings: Vec<SecretFinding> = Vec::new();
+            for (path, _, content) in &pending_push {
+                if let Some(bytes) = content.as_deref() {
+                    secret_warnings.extend(scan_bytes_for_secrets(path, bytes));
+                }
+            }
+            if !secret_warnings.is_empty() {
+                let last_sync_at = self.store.get_meta("last_sync_at").await?;
+                return Ok(SyncOutcome {
+                    state: SyncState {
+                        status: SyncStatus::BlockedSecrets,
+                        repo: Some(repo.to_string()),
+                        branch: branch.to_string(),
+                        dirty_count: pending_push.len() + conflicts.len(),
+                        last_sync_at,
+                        conflicts,
+                        secret_warnings,
+                        last_error: None,
+                    },
+                    pulled_paths,
+                    pushed_paths: Vec::new(),
+                });
             }
         }
 
@@ -284,6 +322,7 @@ impl SyncEngine {
                 dirty_count,
                 last_sync_at: Some(now),
                 conflicts,
+                secret_warnings: Vec::new(),
                 last_error: None,
             },
             pulled_paths,
@@ -441,6 +480,7 @@ impl SyncEngine {
                         created: now.clone(),
                         updated: now,
                         icon: fm.icon,
+                        no_sync: fm.no_sync,
                     };
                     let next_raw = stringify_main(&next_fm, &body);
                     let copy_path = format!("pages/{new_folder}/main.md");
@@ -477,6 +517,7 @@ impl SyncEngine {
                             created: String::new(),
                             updated: String::new(),
                             icon: None,
+                            no_sync: false,
                         },
                         text.to_string(),
                     )

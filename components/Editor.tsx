@@ -6,6 +6,8 @@ import {
   ArrowUpRight,
   Check,
   ChevronRight,
+  Cloud,
+  CloudOff,
   FileText,
   Link2,
   List,
@@ -30,6 +32,7 @@ import {
 } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/mantine";
 import { usePages } from "@/store/usePages";
+import { useSync } from "@/store/useSync";
 import { getMizeClient } from "@/src/client";
 import { useTheme } from "@/lib/theme";
 import { decideBodyApply, decideTitleApply } from "@/lib/pages/editor-sync";
@@ -250,6 +253,7 @@ export function Editor({
   const [pendingAi, setPendingAi] = useState<string | null>(null);
   const [titleNotice, setTitleNotice] = useState<string | null>(null);
   const [cardDeleteTarget, setCardDeleteTarget] = useState<{ blockId: string; childId: string; title: string } | null>(null);
+  const [togglingNoSync, setTogglingNoSync] = useState(false);
 
   const editor = useCreateBlockNote({
     schema,
@@ -890,6 +894,29 @@ export function Editor({
     [refresh, showInfo]
   );
 
+  const noSync = Boolean(pages[pageId]?.noSync);
+
+  const toggleNoSync = useCallback(async () => {
+    const id = pageIdRef.current;
+    if (!id || togglingNoSync) return;
+    const nextNoSync = !Boolean(pages[id]?.noSync);
+    setTogglingNoSync(true);
+    try {
+      await getMizeClient().updatePage(id, { noSync: nextNoSync });
+      await refresh();
+      void useSync.getState().refresh();
+      showInfo(
+        nextNoSync
+          ? "Trang này chỉ lưu trên máy (không đồng bộ lên GitHub)"
+          : "Đã bật lại đồng bộ GitHub cho trang này"
+      );
+    } catch (e) {
+      showInfo((e as Error).message);
+    } finally {
+      setTogglingNoSync(false);
+    }
+  }, [pages, refresh, showInfo, togglingNoSync]);
+
   const crumbs = (() => {
     const chain: { id: string; title: string }[] = [];
     let cur = pages[pageId];
@@ -961,6 +988,35 @@ export function Editor({
               </>
             )}
           </span>
+          <button
+            type="button"
+            disabled={togglingNoSync}
+            onClick={() => void toggleNoSync()}
+            aria-pressed={noSync}
+            aria-label={noSync ? "Không sync GitHub — bấm để bật sync" : "Đang bật sync GitHub — bấm để tắt sync"}
+            title={
+              noSync
+                ? "Chỉ lưu trên máy (không đồng bộ lên GitHub) — bấm để bật lại sync"
+                : "Đang bật đồng bộ GitHub (mặc định) — bấm để chuyển sang chỉ lưu máy"
+            }
+            className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[11.5px] font-medium transition disabled:opacity-50 ${
+              noSync
+                ? "border-amber-300/90 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-900/60"
+                : "border-zinc-200/80 bg-white text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
+            }`}
+          >
+            {noSync ? (
+              <>
+                <CloudOff className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                <span className="hidden sm:inline">Không sync</span>
+              </>
+            ) : (
+              <>
+                <Cloud className="h-3.5 w-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
+                <span className="hidden sm:inline">Sync</span>
+              </>
+            )}
+          </button>
           {tocItems.length >= 2 && (
             <div className="relative shrink-0">
               <button

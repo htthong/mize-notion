@@ -27,6 +27,9 @@ impl EventSink for TauriEventSink {
             AppEvent::SyncConflict(conflicts) => {
                 let _ = self.app.emit("sync:conflict", conflicts);
             }
+            AppEvent::SyncSecretWarning(warnings) => {
+                let _ = self.app.emit("sync:secret-warning", warnings);
+            }
         }
     }
 }

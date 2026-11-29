@@ -7,19 +7,23 @@ interface SyncStore {
   state: SyncState | null;
   busy: boolean;
   conflictModalOpen: boolean;
+  secretModalOpen: boolean;
   error: string | null;
   refresh: () => Promise<void>;
   applyState: (next: SyncState) => void;
-  syncNow: () => Promise<void>;
+  syncNow: (allowSecrets?: boolean) => Promise<void>;
   resolveConflict: (path: string, resolution: SyncConflictResolution) => Promise<void>;
   openConflicts: () => void;
   closeConflicts: () => void;
+  openSecretWarnings: () => void;
+  closeSecretWarnings: () => void;
 }
 
 export const useSync = create<SyncStore>((set) => ({
   state: null,
   busy: false,
   conflictModalOpen: false,
+  secretModalOpen: false,
   error: null,
 
   refresh: async () => {
@@ -40,19 +44,22 @@ export const useSync = create<SyncStore>((set) => ({
       error: next.lastError ?? null,
       conflictModalOpen:
         next.conflicts.length === 0 ? false : prev.conflictModalOpen,
+      secretModalOpen:
+        (next.secretWarnings?.length ?? 0) === 0 ? false : prev.secretModalOpen,
     })),
 
-  syncNow: async () => {
+  syncNow: async (allowSecrets = false) => {
     const fn = getMizeClient().syncNow;
     if (!fn) return;
     set({ busy: true, error: null });
     try {
-      const next = await fn();
+      const next = await fn(allowSecrets);
       set({
         state: next,
         busy: false,
         error: next.lastError ?? null,
         conflictModalOpen: next.conflicts.length > 0,
+        secretModalOpen: (next.secretWarnings?.length ?? 0) > 0,
       });
     } catch (e) {
       set({
@@ -87,4 +94,6 @@ export const useSync = create<SyncStore>((set) => ({
 
   openConflicts: () => set({ conflictModalOpen: true }),
   closeConflicts: () => set({ conflictModalOpen: false }),
+  openSecretWarnings: () => set({ secretModalOpen: true }),
+  closeSecretWarnings: () => set({ secretModalOpen: false }),
 }));

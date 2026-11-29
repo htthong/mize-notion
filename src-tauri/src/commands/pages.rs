@@ -12,6 +12,7 @@ pub struct PagePatchArg {
     pub body: Option<String>,
     pub parent_id: Option<String>,
     pub icon: Option<Option<String>>,
+    pub no_sync: Option<bool>,
     pub rename_folder: Option<bool>,
     pub unlink_child_id: Option<String>,
 }
@@ -61,9 +62,10 @@ pub async fn pages_update(
         && patch.parent_id.is_none()
         && patch.unlink_child_id.is_none()
         && patch.icon.is_none()
+        && patch.no_sync.is_none()
     {
         return Err(
-            "nothing to update: provide title, body, parentId, icon, and/or unlinkChildId"
+            "nothing to update: provide title, body, parentId, icon, noSync, and/or unlinkChildId"
                 .to_string(),
         );
     }
@@ -80,6 +82,15 @@ pub async fn pages_update(
     }
     if let Some(icon_opt) = patch.icon {
         meta = Some(state.app.set_icon(&id, icon_opt).await.map_err(err_str)?);
+    }
+    if let Some(no_sync) = patch.no_sync {
+        meta = Some(
+            state
+                .app
+                .set_no_sync(&id, no_sync)
+                .await
+                .map_err(err_str)?,
+        );
     }
     if let Some(body) = patch.body {
         meta = Some(state.app.update_body(&id, &body).await.map_err(err_str)?);

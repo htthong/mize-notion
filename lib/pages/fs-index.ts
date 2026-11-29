@@ -120,7 +120,7 @@ export async function rebuildIndex(root: string): Promise<IndexShape> {
     // R-T9-fixwave: one hand-edited file with unparseable YAML must not
     // abort the whole rebuild (gray-matter throws). Skip it like any
     // other invalid-frontmatter file.
-    let meta: { id: string; title: string; parentId: string; created: string; updated: string; icon?: string };
+    let meta: { id: string; title: string; parentId: string; created: string; updated: string; icon?: string; noSync?: boolean };
     let body: string;
     try {
       ({ meta, body } = parseMain(raw));
@@ -138,6 +138,7 @@ export async function rebuildIndex(root: string): Promise<IndexShape> {
       updated: meta.updated,
       linksOut: extractLinks(body).map((l) => l.id),
       ...(meta.icon ? { icon: meta.icon } : {}),
+      ...(meta.noSync ? { noSync: true } : {}),
     };
   }
   const idx: IndexShape = { version: 1, updatedAt: new Date().toISOString(), pages, trash: await readCarriedTrash(root) };

@@ -16,6 +16,7 @@ export interface PageDetail {
     created: string;
     updated: string;
     icon?: string;
+    noSync?: boolean;
   };
   body: string;
 }
@@ -25,6 +26,7 @@ export interface PagePatch {
   body?: string;
   parentId?: string;
   icon?: string | null;
+  noSync?: boolean;
   renameFolder?: boolean;
   unlinkChildId?: string;
 }
@@ -102,8 +104,18 @@ export type SyncStatus =
   | "syncing"
   | "dirty"
   | "conflict"
+  | "blockedSecrets"
   | "offline"
   | "error";
+
+export interface SecretFinding {
+  pageId?: string;
+  path: string;
+  title: string;
+  kind: string;
+  maskedMatch: string;
+  line: number;
+}
 
 export interface SyncConflict {
   pageId?: string;
@@ -122,6 +134,7 @@ export interface SyncState {
   dirtyCount: number;
   lastSyncAt?: string;
   conflicts: SyncConflict[];
+  secretWarnings?: SecretFinding[];
   lastError?: string;
 }
 
@@ -183,6 +196,7 @@ export interface MizeEventHandlers {
   onPagesChanged?: (payload: PagesChangedEvent) => void;
   onSyncStatus?: (payload: SyncState) => void;
   onSyncConflict?: (payload: SyncConflict[]) => void;
+  onSyncSecretWarning?: (payload: SecretFinding[]) => void;
 }
 
 export interface PagesClient {
@@ -230,7 +244,7 @@ export interface AiClient {
 
 export interface SyncClient {
   getSyncState?: () => Promise<SyncState>;
-  syncNow?: () => Promise<SyncState>;
+  syncNow?: (allowSecrets?: boolean) => Promise<SyncState>;
   resolveSyncConflict?: (path: string, resolution: SyncConflictResolution) => Promise<SyncState>;
   getConflictDiff?: (path: string) => Promise<ConflictDiffView>;
   listGithubRepos?: (token?: string) => Promise<GithubRepoSummary[]>;

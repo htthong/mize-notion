@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageMeta {
@@ -11,6 +15,8 @@ pub struct PageMeta {
     pub links_out: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_sync: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +29,8 @@ pub struct MainFrontmatter {
     pub updated: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_sync: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,8 +293,21 @@ pub enum SyncStatus {
     Syncing,
     Dirty,
     Conflict,
+    BlockedSecrets,
     Offline,
     Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretFinding {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_id: Option<String>,
+    pub path: String,
+    pub title: String,
+    pub kind: String,
+    pub masked_match: String,
+    pub line: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,6 +336,8 @@ pub struct SyncState {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_sync_at: Option<String>,
     pub conflicts: Vec<SyncConflict>,
+    #[serde(default)]
+    pub secret_warnings: Vec<SecretFinding>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
 }
@@ -340,6 +363,8 @@ pub enum AppEvent {
     SyncStatus(SyncState),
     #[serde(rename = "sync:conflict")]
     SyncConflict(Vec<SyncConflict>),
+    #[serde(rename = "sync:secret-warning")]
+    SyncSecretWarning(Vec<SecretFinding>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

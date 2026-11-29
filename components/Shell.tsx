@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  ShieldAlert,
   Sparkles,
   Sun,
 } from "lucide-react";
@@ -25,6 +26,7 @@ import { Chat } from "./Chat";
 import { CommandPalette } from "./CommandPalette";
 import { SettingsDialog, type SettingsTab } from "./SettingsDialog";
 import { SyncConflictModal } from "./SyncConflictModal";
+import { SyncSecretWarningModal } from "./SyncSecretWarningModal";
 import { Tree } from "./Tree";
 
 // BlockNote touches `window` at module init — client-only lazy load.
@@ -114,6 +116,7 @@ export function Shell() {
       onPagesChanged: () => void usePages.getState().refresh(),
       onSyncStatus: (syncState) => useSync.getState().applyState(syncState),
       onSyncConflict: () => useSync.getState().openConflicts(),
+      onSyncSecretWarning: () => useSync.getState().openSecretWarnings(),
     });
     return () => {
       window.removeEventListener("mize:open-settings", onOpenSettings);
@@ -258,6 +261,12 @@ export function Shell() {
       Icon = AlertTriangle;
       onClick = () => useSync.getState().openConflicts();
       title = "Bấm để xử lý xung đột đồng bộ";
+    } else if (status === "blockedSecrets") {
+      label = `Phát hiện API key (${syncState.secretWarnings?.length ?? 0})`;
+      dotCls = "bg-rose-500";
+      Icon = ShieldAlert;
+      onClick = () => useSync.getState().openSecretWarnings();
+      title = "Đồng bộ tạm dừng vì phát hiện API key — bấm để xem chi tiết";
     } else if (status === "dirty") {
       label = `Chưa đồng bộ (${syncState.dirtyCount})`;
       dotCls = "bg-amber-500";
@@ -480,6 +489,7 @@ export function Shell() {
           />
         )}
         <SyncConflictModal />
+        <SyncSecretWarningModal />
         {paletteOpen && (
           <CommandPalette
             onClose={() => setPaletteOpen(false)}
