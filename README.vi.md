@@ -2,52 +2,60 @@
 
 # Mize-Notion
 
-**Ghi chú kiểu Notion theo triết lý local-first — nơi file của bạn vẫn là Markdown thuần trên máy.**
+**Cuốn sổ ghi chú local-first nhỏ gọn mình tự làm để phục vụ việc ghi chép khi làm nghiên cứu.**
 
 [English](./README.md) | **Tiếng Việt**
 
 [![CI](https://github.com/htthong/mize-notion/actions/workflows/ci.yml/badge.svg)](https://github.com/htthong/mize-notion/actions/workflows/ci.yml)
 ![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-Workspace-000000?logo=rust&logoColor=white)
-![React 18](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
-![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
-![SQLite FTS5](https://img.shields.io/badge/Search-SQLite%20FTS5-003B57?logo=sqlite&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)
 
 <br />
 
-![Minh họa giao diện Mize-Notion](./docs/assets/mize-notion-hero.png)
+![Giao diện Mize-Notion](./docs/assets/mize-notion-hero.png)
 
 </div>
 
 ---
 
-## Vì sao chọn Mize-Notion?
+Mình viết **Mize-Notion** chủ yếu để phục vụ thói quen ghi chú của bản thân khi làm nghiên cứu — đọc paper, ghi lại log thí nghiệm, dán biểu đồ/ảnh chụp màn hình, rồi tách dần các ý lớn thành từng trang con cho đỡ rối.
 
-Viết thoải mái như một trình soạn thảo block hiện đại — tiêu đề, checklist, toggle, bảng, khối code, ảnh, trang lồng trang — còn bên dưới tất cả chỉ là **thư mục Markdown gọn gàng** trên máy bạn. Mở bằng VS Code, quản lý bằng Git, sao chép đi đâu cũng được. Không cloud bắt buộc, không tài khoản, không bị khóa dữ liệu.
-
----
-
-## Tính năng nổi bật
-
-- **Soạn thảo block kiểu Notion**
-  Dùng BlockNote với menu `/` để chèn tiêu đề, checklist, toggle, bảng, code và ảnh. Gõ `/page` để tạo thẻ trang con thật, điều hướng nhanh bằng Mục lục (TOC), và chuyển đổi giao diện Sáng / Tối / Hệ thống đồng bộ với thanh tiêu đề cửa sổ.
-- **Thư mục Markdown thuần — Không khóa dữ liệu**
-  Mỗi trang là một thư mục riêng (`pages/<slug>_<shortId>/main.md` + `assets/`) có ID ổn định, nên đổi tên hay di chuyển không bao giờ gãy liên kết `[[page:id|title]]`. Bộ theo dõi file (file watcher) tự đồng bộ khi bạn chỉnh sửa file bên ngoài app.
-- **Thùng rác an toàn & chống mất trang con**
-  Trang bị xóa được đưa vào `.trash/` để khôi phục chỉ với một chạm. Gỡ liên kết thẻ trang con khỏi trang cha chỉ tách nó thành trang độc lập chứ không xóa mất dữ liệu.
-- **Tìm kiếm toàn văn tức thì**
-  Lập chỉ mục bằng **SQLite FTS5** hỗ trợ tìm tiếng Việt không dấu (~5.5 ms trên 1.000 trang) cùng bảng lệnh nhanh `Ctrl+K` / `Cmd+K`.
-- **Trợ lý AI nổi (BYOK — dùng key của bạn)**
-  Hỗ trợ OpenAI, OpenRouter hoặc bất kỳ gateway tương thích OpenAI. Stream trực tiếp từ lõi Rust với 9 công cụ thao tác ghi chú, xem trước diff từng dòng, hỏi xác nhận trước các thao tác nhạy cảm (xóa, di chuyển, đổi tên thư mục), lưu lịch sử nhiều phiên chat trong SQLite và đính kèm tệp (PDF, DOCX, XLSX, PPTX, code, ảnh).
-- **Đồng bộ GitHub & Lá chắn chống lộ Secret**
-  Đồng bộ trực tiếp lên repository GitHub của bạn qua Git Data API (state machine 3-SHA), hỗ trợ đăng nhập OAuth Device Flow hoặc Personal Access Token, giải quyết xung đột bằng diff trực quan, gắn cờ `noSync` cho từng trang riêng tư, lưu token an toàn trong OS Keychain, và tự động **quét secret trước khi đồng bộ** để chặn việc đẩy nhầm API key hay token.
+Mình thích cảm giác gõ block thoải mái như Notion, nhưng lại không muốn ghi chú nghiên cứu bị nhốt trong một database đóng trên cloud. Thế nên toàn bộ dữ liệu ở đây chỉ là các thư mục Markdown thuần nằm ngay trên máy: mở bằng VS Code sửa trực tiếp cũng được, đẩy lên Git theo dõi lịch sử cũng tiện, không phụ thuộc tài khoản hay server nào.
 
 ---
 
-## Kiến trúc & Dữ liệu Local-First
+## Mình dùng nó vào những việc gì
 
-![Sơ đồ kiến trúc Local-First của Mize-Notion](./docs/assets/mize-notion-architecture.png)
+- **Gõ ghi chú thoải mái** — Dùng BlockNote nên chỉ cần gõ `/` là chèn tiêu đề, checklist, toggle, bảng, khối code hoặc ảnh. Gõ `/page` để tách ra một trang con thật, và có mục lục (TOC) nhảy nhanh khi bài ghi chú dài.
+- **Thư mục Markdown thuần, không gãy liên kết** — Mỗi trang là một thư mục `pages/<slug>_<shortId>/main.md` kèm thư mục `assets/` riêng. Liên kết giữa các trang dùng ID ổn định (`[[page:id|title]]`) nên đổi tên hay dời chỗ thoải mái; có file watcher tự cập nhật nếu mình chỉnh file từ VS Code.
+- **Xóa không sợ hớ** — Trang xóa đi sẽ nằm trong `.trash/` để khôi phục một chạm; gỡ thẻ trang con khỏi trang cha chỉ tách nó ra độc lập chứ không xóa mất nội dung.
+- **Tìm kiếm offline nhanh** — Dùng **SQLite FTS5** hỗ trợ tìm tiếng Việt không dấu (tầm ~5.5 ms với 1.000 trang), bấm `Ctrl+K` / `Cmd+K` là lục lại ghi chú cũ ngay.
+- **Có trợ lý AI nhỏ ngồi cạnh khi cần (dùng key riêng)** — Cắm key của mình (OpenAI, OpenRouter hoặc endpoint tương thích), stream trực tiếp từ Rust. Đọc được file đính kèm (`PDF`, `DOCX`, `XLSX`, `PPTX`, code, ảnh), gợi ý sửa nội dung kèm diff từng dòng, luôn hỏi xác nhận trước khi xóa/di chuyển, và lưu lịch sử chat vào SQLite local.
+- **Đồng bộ GitHub khi cần chuyển máy** — Đồng bộ thẳng lên repo GitHub cá nhân qua Git Data API (3-SHA), đánh dấu `noSync` cho các ghi chú nhạy cảm, lưu token trong OS Keychain, xem diff khi có xung đột, và tự quét chặn trước nếu trong ghi chú lỡ dính API key hay token.
+
+---
+
+## Dữ liệu nằm trên máy như thế nào
+
+```text
+pages/
+├── ke-hoach-q4_a1b2/
+│   └── main.md               # Nội dung Markdown + frontmatter YAML
+└── tuyen-dung_t5r6/
+    ├── main.md               # Trang con
+    └── assets/               # Ảnh & tệp đính kèm riêng của trang này
+        └── demo-banner.png
+.trash/                       # Trang đã xóa mềm (khôi phục được)
+.mize/
+├── index.json                # Chỉ mục workspace (tự tạo lại được nếu xóa)
+└── cache.db                  # Cache tìm kiếm SQLite FTS5 & lịch sử chat (đã gitignore)
+```
+
+![Kiến trúc local-first của Mize-Notion](./docs/assets/mize-notion-architecture.png)
+
+<details>
+<summary>Bên dưới chạy như thế nào (sơ đồ crate Rust + Tauri v2)</summary>
 
 ```mermaid
 flowchart LR
@@ -61,90 +69,52 @@ flowchart LR
     SYNC --> GH[("GitHub API<br/>Git Data &amp; OAuth")]
 ```
 
-### Cấu trúc thư mục trên máy
-
-```text
-pages/
-├── ke-hoach-q4_a1b2/
-│   └── main.md               # Trang "Kế hoạch Q4"
-└── tuyen-dung_t5r6/
-    ├── main.md               # Trang con "Tuyển dụng"
-    └── assets/               # Ảnh & tệp đính kèm riêng của trang này
-        └── demo-banner.png
-.trash/                       # Trang đã xóa mềm (khôi phục một chạm)
-.mize/
-├── index.json                # Chỉ mục workspace (tự động rebuild được)
-└── cache.db                  # Cache tìm kiếm SQLite FTS5 & lịch sử chat (đã gitignore)
-```
-
-Sạch sẽ, đọc được bằng mắt thường và hoạt động độc lập kể cả khi không mở app.
+</details>
 
 ---
 
-## Cài đặt & Chạy thử
+## Tự chạy trên máy
 
-### Yêu cầu môi trường
-
-- **Node.js** 20+ (khuyến nghị Node 22)
-- **Rust** bản stable (`rustc` & `cargo`)
-- **Thư viện hệ thống cho Tauri v2** theo hệ điều hành ([Tauri Prerequisites](https://v2.tauri.app/start/prerequisites/))
-
-### Chạy ở chế độ phát triển
+Cần cài sẵn **Node.js 20+** (khuyến nghị 22), **Rust** (`stable`) và các thư viện hệ thống của [Tauri v2](https://v2.tauri.app/start/prerequisites/) theo hệ điều hành.
 
 ```bash
+# Chạy bản dev
 npm install
 npm run tauri:dev
-```
 
-Repo đã có sẵn dữ liệu mẫu để bạn thử ngay các thao tác như gõ `/page`, xóa rồi khôi phục từ thùng rác, dán ảnh vào editor hoặc mở tìm kiếm nhanh `Ctrl+K` / `Cmd+K`.
-
-Để bật **Trợ lý AI** hoặc **Đồng bộ GitHub**, bấm vào **Cài đặt** ở góc dưới bên trái thanh bên — API key và GitHub token được lưu an toàn trong OS Keychain của hệ điều hành (chỉ fallback ra file local đã gitignore khi cần) và không bao giờ bị commit lên Git.
-
-### Đóng gói bộ cài Desktop
-
-```bash
-# Windows (.exe NSIS / .msi) hoặc macOS (.dmg / .app)
+# Đóng gói bộ cài (.exe / .msi trên Windows, .dmg trên macOS)
 npm run tauri:build
 
-# Script đóng gói Linux AppImage (hỗ trợ cả WSL lẫn Linux native, xuất ra dist-linux/)
+# Đóng gói AppImage cho Linux (chạy được từ Linux native hoặc WSL -> dist-linux/)
 ./scripts/build-linux-appimage.sh
 ```
 
----
+Trong `pages/` đã có sẵn vài trang mẫu để mở lên thử ngay `/page`, xóa/khôi phục, dán ảnh và tìm kiếm `Ctrl+K`. Khi muốn dùng AI chat hoặc đồng bộ GitHub, bấm **Cài đặt** ở góc dưới bên trái — API key và token được cất trong OS Keychain, không lưu vào Git.
 
-## Kiểm thử & CI/CD
-
-### Chạy kiểm tra ở máy local
+### Kiểm tra & CI
 
 ```bash
-# Kiểm tra kiểu TypeScript
-npm run typecheck
-
-# Chạy unit test Frontend (Vitest)
-npm test
-
-# Chạy toàn bộ test lõi Rust (domain, storage, app, ai, sync-github)
-cargo test --workspace
-
-# Kiểm tra tính nhất quán của dữ liệu mẫu
-node scripts/verify-seed.mjs
+npm run typecheck             # Kiểm tra kiểu TypeScript
+npm test                      # Chạy unit test Frontend (Vitest)
+cargo test --workspace        # Chạy test toàn bộ lõi Rust
+node scripts/verify-seed.mjs  # Kiểm tra tính nhất quán của dữ liệu mẫu
 ```
 
-### Quy trình GitHub Actions
-
-- **[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)** — Tự động chạy khi push vào `main` hoặc mở Pull Request vào `main` / `production` (`npm run typecheck`, `npm test`, `npm run vite:build`, `cargo test --workspace`).
-- **[`.github/workflows/release.yml`](./.github/workflows/release.yml)** — Tự động chạy khi push (merge) vào `production` hoặc chạy thủ công: chạy bước `verify` toàn diện trước, sau đó build bộ cài Windows, Linux và macOS bằng `tauri-apps/tauri-action` rồi đính lên một **Draft Release**.
+- [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) tự chạy các bài kiểm tra trên mỗi lần push vào `main` hoặc mở PR.
+- [`.github/workflows/release.yml`](./.github/workflows/release.yml) chạy toàn bộ kiểm tra rồi build bộ cài Windows, Linux, macOS thành **Draft Release** mỗi khi merge vào `production`.
 
 ---
 
-## Tài liệu chuyên sâu
+## Ghi chú thiết kế & kiến trúc
 
-- [Tổng quan kiến trúc & Trạng thái triển khai](./docs/architecture/README.md)
-- [01 — Báo cáo kiến trúc & Quyết định thiết kế (ADRs)](./docs/architecture/01-architecture-report.md)
-- [02 — Đặc tả lõi Rust & Hợp đồng Tauri IPC](./docs/architecture/02-core-and-ipc-spec.md)
-- [03 — Giao thức đồng bộ GitHub 3-SHA & Lộ trình chuyển đổi](./docs/architecture/03-github-sync-and-migration-plan.md)
-- [Ý tưởng sản phẩm & Thiết kế dữ liệu](./docs/superpowers/specs/2026-10-04-mize-notion-ideas.md)
-- [Đặc tả giao diện người dùng (UI Spec)](./docs/superpowers/specs/2026-10-04-ui-spec.md)
+Nếu bạn muốn xem mình thiết kế phần lõi và đồng bộ ra sao:
+
+- [Tổng quan kiến trúc](./docs/architecture/README.md)
+- [01 — Báo cáo kiến trúc & các quyết định thiết kế (ADRs)](./docs/architecture/01-architecture-report.md)
+- [02 — Đặc tả lõi Rust & Tauri IPC](./docs/architecture/02-core-and-ipc-spec.md)
+- [03 — Giao thức đồng bộ GitHub 3-SHA & lộ trình chuyển đổi](./docs/architecture/03-github-sync-and-migration-plan.md)
+- [Ý tưởng ban đầu & thiết kế dữ liệu](./docs/superpowers/specs/2026-10-04-mize-notion-ideas.md)
+- [Đặc tả giao diện (UI Spec)](./docs/superpowers/specs/2026-10-04-ui-spec.md)
 
 ---
 
