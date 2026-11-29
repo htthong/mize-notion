@@ -6,10 +6,11 @@ use tokio::sync::{watch, Mutex, Notify, RwLock};
 
 use mize_domain::text::fold_vi;
 use mize_domain::{
-    AppEvent, AppSettings, AssetRef, BrowseResponse, ChatMessageRecord, CleanupResult, DomainError,
-    EventSink, FullTextHit, IndexCache, IndexView, MediaInput, MediaMaintenance, MediaStore,
-    PageDetail, PageMeta, PageService, PageStore, PublicSettings, RandomIdGenerator, RebuildStats,
-    SecretStore, SettingsPatch, SyncState, SystemClock, TrashEntry, UnusedAssetItem,
+    AppEvent, AppSettings, AssetRef, BrowseResponse, ChatMessageRecord, ChatSessionSummary,
+    CleanupResult, DomainError, EventSink, FullTextHit, IndexCache, IndexView, MediaInput,
+    MediaMaintenance, MediaStore, PageDetail, PageMeta, PageService, PageStore, PublicSettings,
+    RandomIdGenerator, RebuildStats, SecretStore, SettingsPatch, SyncState, SystemClock,
+    TrashEntry, UnusedAssetItem,
 };
 use mize_storage::{browse_dir, make_dir, FsMediaStore, FsPageStore, SqliteIndexCache};
 
@@ -356,6 +357,42 @@ impl MizeApp {
         let _guard = self.write_lock.lock().await;
         let rt = self.runtime.read().await;
         rt.cache.clear_chat_history(page_id).await
+    }
+
+    pub async fn list_chat_sessions(
+        &self,
+        context_key: Option<&str>,
+    ) -> Result<Vec<ChatSessionSummary>, DomainError> {
+        let rt = self.runtime.read().await;
+        rt.cache.list_chat_sessions(context_key).await
+    }
+
+    pub async fn load_chat_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<ChatMessageRecord>, DomainError> {
+        let rt = self.runtime.read().await;
+        rt.cache.load_chat_session(session_id).await
+    }
+
+    pub async fn save_chat_session(
+        &self,
+        session_id: &str,
+        context_key: &str,
+        title: &str,
+        messages: Vec<ChatMessageRecord>,
+    ) -> Result<Option<ChatSessionSummary>, DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        rt.cache
+            .save_chat_session(session_id, context_key, title, messages)
+            .await
+    }
+
+    pub async fn delete_chat_session(&self, session_id: &str) -> Result<(), DomainError> {
+        let _guard = self.write_lock.lock().await;
+        let rt = self.runtime.read().await;
+        rt.cache.delete_chat_session(session_id).await
     }
 
     pub async fn handle_external_fs_change(&self, _paths: Vec<PathBuf>) -> Result<(), DomainError> {

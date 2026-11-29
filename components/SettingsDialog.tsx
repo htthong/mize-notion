@@ -14,9 +14,8 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import type { PublicSettings } from "@/lib/settings";
 import { useTheme } from "@/lib/theme";
-import { getMizeClient } from "@/src/client";
+import { getMizeClient, type PublicSettings } from "@/src/client";
 import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
 import { AiSettingsTab } from "./settings/AiSettingsTab";

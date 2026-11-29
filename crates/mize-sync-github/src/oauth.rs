@@ -50,6 +50,29 @@ pub fn parse_device_poll_json(val: &Value, current_interval: u64) -> RawDevicePo
     }
 }
 
+pub fn parse_device_poll_response(
+    status_code: u16,
+    body: &str,
+    current_interval: u64,
+) -> Result<RawDevicePoll, DomainError> {
+    if let Ok(val) = serde_json::from_str::<Value>(body) {
+        if val.get("access_token").is_some() || val.get("error").is_some() {
+            return Ok(parse_device_poll_json(&val, current_interval));
+        }
+    }
+
+    if !(200..300).contains(&status_code) {
+        return Err(DomainError::Network(format!(
+            "GitHub OAuth token HTTP {status_code}: {}",
+            body.trim()
+        )));
+    }
+
+    Err(DomainError::Network(
+        "Phản hồi token GitHub không hợp lệ".to_string(),
+    ))
+}
+
 pub async fn start_device_flow(client_id: &str) -> Result<DeviceFlowStart, DomainError> {
     let cid = client_id.trim();
     if cid.is_empty() {
@@ -70,6 +93,34 @@ pub async fn start_device_flow(client_id: &str) -> Result<DeviceFlowStart, Domai
 
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
+    if let Ok(val) = serde_json::from_str::<Value>(&text) {
+        if let Some(err) = val.get("error").and_then(Value::as_str) {
+            let desc = val
+                .get("error_description")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(err);
+            return Err(DomainError::Validation(format!(
+                "GitHub OAuth lỗi: {desc}"
+            )));
+        }
+        if status.is_success() {
+            let parsed: GhDeviceCodeResp = serde_json::from_value(val).map_err(|e| {
+                DomainError::Network(format!(
+                    "Thiếu trường device_code từ GitHub (hãy kiểm tra đã bật Device Flow trên OAuth App): {e}"
+                ))
+            })?;
+
+            return Ok(DeviceFlowStart {
+                device_code: parsed.device_code,
+                user_code: parsed.user_code,
+                verification_uri: parsed.verification_uri,
+                expires_in: parsed.expires_in.unwrap_or(900),
+                interval: parsed.interval.unwrap_or(5).max(5),
+            });
+        }
+    }
+
     if !status.is_success() {
         return Err(DomainError::Network(format!(
             "GitHub OAuth HTTP {}: {}",
@@ -78,31 +129,9 @@ pub async fn start_device_flow(client_id: &str) -> Result<DeviceFlowStart, Domai
         )));
     }
 
-    let val: Value = serde_json::from_str(&text)
-        .map_err(|e| DomainError::Network(format!("Phản hồi GitHub OAuth không hợp lệ: {e}")))?;
-    if let Some(err) = val.get("error").and_then(Value::as_str) {
-        let desc = val
-            .get("error_description")
-            .and_then(Value::as_str)
-            .unwrap_or(err);
-        return Err(DomainError::Validation(format!(
-            "GitHub OAuth lỗi: {desc}"
-        )));
-    }
-
-    let parsed: GhDeviceCodeResp = serde_json::from_value(val).map_err(|e| {
-        DomainError::Network(format!(
-            "Thiếu trường device_code từ GitHub (hãy kiểm tra đã bật Device Flow trên OAuth App): {e}"
-        ))
-    })?;
-
-    Ok(DeviceFlowStart {
-        device_code: parsed.device_code,
-        user_code: parsed.user_code,
-        verification_uri: parsed.verification_uri,
-        expires_in: parsed.expires_in.unwrap_or(900),
-        interval: parsed.interval.unwrap_or(5).max(5),
-    })
+    Err(DomainError::Network(
+        "Phản hồi GitHub OAuth không hợp lệ".to_string(),
+    ))
 }
 
 pub async fn poll_device_token(
@@ -134,17 +163,7 @@ pub async fn poll_device_token(
 
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
-    if !status.is_success() {
-        return Err(DomainError::Network(format!(
-            "GitHub OAuth token HTTP {}: {}",
-            status.as_u16(),
-            text.trim()
-        )));
-    }
-
-    let val: Value = serde_json::from_str(&text)
-        .map_err(|e| DomainError::Network(format!("Phản hồi token GitHub lỗi: {e}")))?;
-    Ok(parse_device_poll_json(&val, current_interval))
+    parse_device_poll_response(status.as_u16(), &text, current_interval)
 }
 
 #[derive(Deserialize)]

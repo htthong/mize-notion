@@ -16,27 +16,132 @@ use commands::DesktopState;
 use events::TauriEventSink;
 use keychain::KeychainSecretStore;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DataDirResolution {
+    dir: PathBuf,
+    single_dir_mode: bool,
+}
+
 fn looks_like_workspace(dir: &Path) -> bool {
     dir.join("pages").is_dir() && dir.join("package.json").is_file()
 }
 
-fn resolve_config_dir(app: &tauri::AppHandle) -> PathBuf {
-    if let Ok(cwd) = std::env::current_dir() {
-        if looks_like_workspace(&cwd) {
-            return cwd;
+fn resolve_against_cwd(raw: &str, cwd: Option<&Path>) -> PathBuf {
+    let p = PathBuf::from(raw);
+    if p.is_absolute() {
+        p
+    } else if let Some(base) = cwd {
+        base.join(p)
+    } else {
+        p
+    }
+}
+
+fn parse_cli_data_dir(args: &[String]) -> Option<String> {
+    let mut i = 1usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if let Some(val) = arg.strip_prefix("--data-dir=") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        } else if arg == "--data-dir" || arg == "-d" {
+            if let Some(next) = args.get(i + 1) {
+                let trimmed = next.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+            i += 1;
         }
-        if let Some(parent) = cwd.parent() {
+        i += 1;
+    }
+    None
+}
+
+fn resolve_data_dir_from(
+    args: &[String],
+    env_data_dir: Option<&str>,
+    appimage_env: Option<&str>,
+    current_exe: Option<&Path>,
+    cwd: Option<&Path>,
+    fallback_app_data_dir: PathBuf,
+) -> DataDirResolution {
+    if let Some(cli_val) = parse_cli_data_dir(args) {
+        return DataDirResolution {
+            dir: resolve_against_cwd(&cli_val, cwd),
+            single_dir_mode: true,
+        };
+    }
+
+    if let Some(env_val) = env_data_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        return DataDirResolution {
+            dir: resolve_against_cwd(env_val, cwd),
+            single_dir_mode: true,
+        };
+    }
+
+    let launcher_dir = appimage_env
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|p| Path::new(p).parent())
+        .or_else(|| current_exe.and_then(|p| p.parent()));
+
+    if let Some(base) = launcher_dir {
+        let portable = base.join("mize-data");
+        if portable.is_dir() {
+            return DataDirResolution {
+                dir: portable,
+                single_dir_mode: true,
+            };
+        }
+    }
+
+    if let Some(cwd_path) = cwd {
+        if looks_like_workspace(cwd_path) {
+            return DataDirResolution {
+                dir: cwd_path.to_path_buf(),
+                single_dir_mode: false,
+            };
+        }
+        if let Some(parent) = cwd_path.parent() {
             if looks_like_workspace(parent) {
-                return parent.to_path_buf();
+                return DataDirResolution {
+                    dir: parent.to_path_buf(),
+                    single_dir_mode: false,
+                };
             }
         }
     }
-    let data_dir = app
+
+    DataDirResolution {
+        dir: fallback_app_data_dir,
+        single_dir_mode: false,
+    }
+}
+
+fn resolve_config_dir(app: &tauri::AppHandle) -> DataDirResolution {
+    let args: Vec<String> = std::env::args().collect();
+    let env_data_dir = std::env::var("MIZE_DATA_DIR").ok();
+    let appimage_env = std::env::var("APPIMAGE").ok();
+    let current_exe = std::env::current_exe().ok();
+    let cwd = std::env::current_dir().ok();
+    let fallback = app
         .path()
         .app_data_dir()
         .unwrap_or_else(|_| std::env::temp_dir().join("mize-notion"));
-    let _ = fs::create_dir_all(&data_dir);
-    data_dir
+
+    let resolved = resolve_data_dir_from(
+        &args,
+        env_data_dir.as_deref(),
+        appimage_env.as_deref(),
+        current_exe.as_deref(),
+        cwd.as_deref(),
+        fallback,
+    );
+    let _ = fs::create_dir_all(&resolved.dir);
+    resolved
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -49,12 +154,15 @@ pub fn run() {
         })
         .setup(|app| {
             let handle = app.handle().clone();
-            let config_dir = resolve_config_dir(&handle);
-            let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecretStore);
+            let resolved = resolve_config_dir(&handle);
+            let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecretStore::new(
+                &resolved.dir,
+                resolved.single_dir_mode,
+            ));
             let sink = Arc::new(TauriEventSink::new(handle));
 
             let mize_app = Arc::new(tauri::async_runtime::block_on(MizeApp::open(
-                config_dir,
+                resolved.dir,
                 secrets,
                 sink,
             ))?);
@@ -94,6 +202,10 @@ pub fn run() {
             commands::ai::ai_chat_abort,
             commands::ai::chat_history_load,
             commands::ai::chat_history_save,
+            commands::ai::chat_sessions_list,
+            commands::ai::chat_session_load,
+            commands::ai::chat_session_save,
+            commands::ai::chat_session_delete,
             commands::sync::sync_get_state,
             commands::sync::sync_now,
             commands::sync::sync_resolve_conflict,
@@ -109,4 +221,140 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mize-Notion Desktop");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "mize-resolve-test-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn cli_data_dir_space_and_equals_forms() {
+        let cwd = PathBuf::from("/tmp/work");
+        let fallback = PathBuf::from("/tmp/fallback");
+
+        let res1 = resolve_data_dir_from(
+            &[
+                "mize".into(),
+                "--some-gtk-flag".into(),
+                "--data-dir".into(),
+                "notes-here".into(),
+            ],
+            Some("/tmp/env"),
+            None,
+            None,
+            Some(&cwd),
+            fallback.clone(),
+        );
+        assert_eq!(
+            res1,
+            DataDirResolution {
+                dir: cwd.join("notes-here"),
+                single_dir_mode: true,
+            }
+        );
+
+        let abs = std::env::temp_dir().join("mize-abs-dir");
+        let res2 = resolve_data_dir_from(
+            &["mize".into(), format!("--data-dir={}", abs.display())],
+            None,
+            None,
+            None,
+            Some(&cwd),
+            fallback,
+        );
+        assert_eq!(
+            res2,
+            DataDirResolution {
+                dir: abs,
+                single_dir_mode: true,
+            }
+        );
+    }
+
+    #[test]
+    fn env_data_dir_overrides_portable_and_fallback() {
+        let cwd = PathBuf::from("/tmp/work");
+        let fallback = PathBuf::from("/tmp/fallback");
+        let res = resolve_data_dir_from(
+            &["mize".into()],
+            Some("custom-dir"),
+            None,
+            None,
+            Some(&cwd),
+            fallback,
+        );
+        assert_eq!(
+            res,
+            DataDirResolution {
+                dir: cwd.join("custom-dir"),
+                single_dir_mode: true,
+            }
+        );
+    }
+
+    #[test]
+    fn portable_sibling_mize_data_used_when_present() {
+        let base = temp_dir("portable");
+        let portable = base.join("mize-data");
+        fs::create_dir_all(&portable).unwrap();
+        let appimage_path = base.join("Mize-Notion.AppImage");
+        let fallback = base.join("fallback");
+
+        let res = resolve_data_dir_from(
+            &["mize".into()],
+            None,
+            Some(appimage_path.to_str().unwrap()),
+            None,
+            None,
+            fallback,
+        );
+        assert_eq!(
+            res,
+            DataDirResolution {
+                dir: portable,
+                single_dir_mode: true,
+            }
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn falls_back_to_app_data_dir_when_unconfigured() {
+        let base = temp_dir("fallback");
+        let fallback = base.join("app_data");
+        let exe = base.join("bin").join("mize-desktop");
+
+        let res = resolve_data_dir_from(
+            &["mize".into()],
+            None,
+            None,
+            Some(&exe),
+            Some(&base),
+            fallback.clone(),
+        );
+        assert_eq!(
+            res,
+            DataDirResolution {
+                dir: fallback,
+                single_dir_mode: false,
+            }
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

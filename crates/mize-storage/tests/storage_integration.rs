@@ -338,3 +338,108 @@ async fn sync_state_store_roundtrip_and_clear() {
     assert_eq!(cache.get_meta("repo").await.unwrap(), None);
     assert!(cache.list_files().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn multi_session_chat_history_lifecycle_and_legacy_migration() {
+    let tmp = TempDir::new().unwrap();
+    {
+        let cache = SqliteIndexCache::open(tmp.path()).unwrap();
+
+        let s1_msgs = vec![ChatMessageRecord {
+            id: "s1-m1".into(),
+            role: "user".into(),
+            payload_json: r#"{"id":"s1-m1","role":"user","content":"Phiên 1"}"#.into(),
+            created_at: "2026-11-29T00:00:01Z".into(),
+        }];
+        let s1 = cache
+            .save_chat_session("sess-1", "p1", "Phiên 1", s1_msgs.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(s1.message_count, 1);
+
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+        let s2_msgs = vec![
+            ChatMessageRecord {
+                id: "s2-m1".into(),
+                role: "user".into(),
+                payload_json: r#"{"id":"s2-m1","role":"user","content":"Phiên 2"}"#.into(),
+                created_at: "2026-11-29T00:00:02Z".into(),
+            },
+            ChatMessageRecord {
+                id: "s2-m2".into(),
+                role: "assistant".into(),
+                payload_json: r#"{"id":"s2-m2","role":"assistant","content":"OK"}"#.into(),
+                created_at: "2026-11-29T00:00:03Z".into(),
+            },
+        ];
+        cache
+            .save_chat_session("sess-2", "p1", "Phiên 2", s2_msgs.clone())
+            .await
+            .unwrap()
+            .unwrap();
+
+        cache
+            .save_chat_session(
+                "sess-3",
+                "p2",
+                "Trang khác",
+                vec![ChatMessageRecord {
+                    id: "s3-m1".into(),
+                    role: "user".into(),
+                    payload_json: r#"{"id":"s3-m1","role":"user","content":"Trang khác"}"#.into(),
+                    created_at: "2026-11-29T00:00:04Z".into(),
+                }],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        let p1_list = cache.list_chat_sessions(Some("p1")).await.unwrap();
+        assert_eq!(p1_list.len(), 2);
+        assert_eq!(p1_list[0].id, "sess-2");
+        assert_eq!(p1_list[1].id, "sess-1");
+
+        let all_list = cache.list_chat_sessions(None).await.unwrap();
+        assert_eq!(all_list.len(), 3);
+
+        assert_eq!(cache.load_chat_session("sess-2").await.unwrap(), s2_msgs);
+
+        let updated = cache
+            .save_chat_session("sess-1", "p1", "Phiên 1 mới", s1_msgs.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.created_at, s1.created_at);
+        assert_eq!(updated.title, "Phiên 1 mới");
+
+        cache.delete_chat_session("sess-2").await.unwrap();
+        assert!(cache.load_chat_session("sess-2").await.unwrap().is_empty());
+        assert_eq!(cache.list_chat_sessions(Some("p1")).await.unwrap().len(), 1);
+
+        // Seed legacy v1 chat_threads + chat_messages for an unmigrated context_key
+        cache
+            .save_chat_history(
+                "legacy_ctx",
+                vec![ChatMessageRecord {
+                    id: "leg-m1".into(),
+                    role: "user".into(),
+                    payload_json: r#"{"id":"leg-m1","role":"user","content":"Hỏi cũ từ v1"}"#
+                        .into(),
+                    created_at: "2026-11-29T00:00:05Z".into(),
+                }],
+            )
+            .await
+            .unwrap();
+    }
+
+    let reopened = SqliteIndexCache::open(tmp.path()).unwrap();
+    let migrated = reopened.list_chat_sessions(Some("legacy_ctx")).await.unwrap();
+    assert_eq!(migrated.len(), 1);
+    assert_eq!(migrated[0].id, "legacy-legacy_ctx");
+    assert_eq!(migrated[0].title, "Hỏi cũ từ v1");
+    let loaded_leg = reopened.load_chat_session("legacy-legacy_ctx").await.unwrap();
+    assert_eq!(loaded_leg.len(), 1);
+    assert_eq!(loaded_leg[0].id, "leg-m1");
+}

@@ -1,9 +1,13 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
-import { useChat } from "@ai-sdk/react";
-import type { Message, UIMessage } from "ai";
-import { getMizeClient, type AiChatRequest, type AiStreamEvent } from "@/src/client";
+import {
+  getMizeClient,
+  type AiChatRequest,
+  type AiStreamEvent,
+  type ChatMessagePart,
+  type ChatUiMessage,
+} from "@/src/client";
 import type { ChatAttachment } from "@/lib/ai/attachments";
 
 export interface ChatBodyOptions {
@@ -12,13 +16,12 @@ export interface ChatBodyOptions {
   sessionId?: string;
 }
 
-type MessagePart = NonNullable<UIMessage["parts"]>[number];
-type ToolInvocationPart = Extract<MessagePart, { type: "tool-invocation" }>;
+type ToolInvocationPart = Extract<ChatMessagePart, { type: "tool-invocation" }>;
 
 export interface AssistantDraft {
   id: string;
   content: string;
-  parts: MessagePart[];
+  parts: ChatMessagePart[];
 }
 
 export function applyAiStreamEvent(draft: AssistantDraft, ev: AiStreamEvent): AssistantDraft {
@@ -90,14 +93,14 @@ export function applyAiStreamEvent(draft: AssistantDraft, ev: AiStreamEvent): As
   return draft;
 }
 
-function toUiMessage(draft: AssistantDraft): UIMessage {
+function toUiMessage(draft: AssistantDraft): ChatUiMessage {
   return {
     id: draft.id,
     role: "assistant",
     content: draft.content,
     parts: draft.parts,
     createdAt: new Date(),
-  } as UIMessage;
+  };
 }
 
 function makeId(prefix: string): string {
@@ -107,14 +110,10 @@ function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function useMizeChat(options: { onFinish?: (message: Message) => void }) {
+export function useMizeChat(options: { onFinish?: (message: ChatUiMessage) => void }) {
   const { onFinish } = options;
-  const web = useChat({
-    api: getMizeClient().chatEndpoint(),
-    onFinish,
-  });
 
-  const [messages, setMessages] = useState<UIMessage[]>([]);
+  const [messages, setMessages] = useState<ChatUiMessage[]>([]);
   const [input, setInput] = useState("");
   const [status, setStatus] = useState<"ready" | "submitted" | "streaming" | "error">("ready");
   const [error, setError] = useState<Error | undefined>(undefined);
@@ -125,8 +124,6 @@ export function useMizeChat(options: { onFinish?: (message: Message) => void }) 
   const runCounterRef = useRef(0);
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
-
-  const isNative = Boolean(getMizeClient().startAiChat);
 
   const handleInputChange = useCallback(
     (e: React.ChangeEvent<HTMLTextAreaElement | HTMLInputElement>) => {
@@ -143,7 +140,7 @@ export function useMizeChat(options: { onFinish?: (message: Message) => void }) 
   }, []);
 
   const runStream = useCallback(
-    async (history: UIMessage[], body?: ChatBodyOptions) => {
+    async (history: ChatUiMessage[], body?: ChatBodyOptions) => {
       const startChat = getMizeClient().startAiChat;
       if (!startChat) return;
 
@@ -183,9 +180,7 @@ export function useMizeChat(options: { onFinish?: (message: Message) => void }) 
           parts: (m.parts ?? []).map((p) =>
             p.type === "text" ? { type: "text", text: p.text } : { type: p.type }
           ),
-          experimental_attachments: (
-            m as UIMessage & { experimental_attachments?: ChatAttachment[] }
-          ).experimental_attachments,
+          experimental_attachments: m.experimental_attachments,
         })),
       };
 
@@ -246,7 +241,7 @@ export function useMizeChat(options: { onFinish?: (message: Message) => void }) 
       msg: { role: "user"; content: string },
       opts?: { body?: ChatBodyOptions; experimental_attachments?: ChatAttachment[] }
     ) => {
-      const userMsg = {
+      const userMsg: ChatUiMessage = {
         id: makeId("usr"),
         role: "user",
         content: msg.content,
@@ -255,7 +250,7 @@ export function useMizeChat(options: { onFinish?: (message: Message) => void }) 
         ...(opts?.experimental_attachments
           ? { experimental_attachments: opts.experimental_attachments }
           : {}),
-      } as UIMessage & { experimental_attachments?: ChatAttachment[] };
+      };
 
       const nextHistory = [...messagesRef.current, userMsg];
       setMessages(nextHistory);
@@ -295,10 +290,6 @@ export function useMizeChat(options: { onFinish?: (message: Message) => void }) 
     },
     [runStream]
   );
-
-  if (!isNative) {
-    return web;
-  }
 
   return {
     messages,

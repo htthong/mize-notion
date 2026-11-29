@@ -1,7 +1,74 @@
-import type { UnusedAssetItem } from "@/lib/media/ports";
-import type { FullTextHit } from "@/lib/pages/search";
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
-import type { PublicSettings, SettingsPatch } from "@/lib/settings";
+
+export interface UnusedAssetItem {
+  pageId: string;
+  pageTitle: string;
+  folder: string;
+  fileName: string;
+  sizeBytes: number;
+}
+
+export interface FullTextHit {
+  id: string;
+  title: string;
+  icon?: string;
+  parentId: string;
+  updated: string;
+  matchIn: "title" | "body" | "both";
+  snippet: string;
+}
+
+export interface PublicSyncSettings {
+  enabled: boolean;
+  repo: string;
+  branch: string;
+  autoSyncSec: number;
+  oauthClientId?: string;
+}
+
+export interface PublicSettings {
+  version: 1 | 2;
+  ai: { baseUrl: string; model: string };
+  aiKeyConfigured: boolean;
+  dataDir: string;
+  sync?: PublicSyncSettings;
+  githubTokenConfigured?: boolean;
+}
+
+export interface SettingsPatch {
+  ai?: { baseUrl?: unknown; apiKey?: unknown; model?: unknown };
+  dataDir?: unknown;
+  sync?: {
+    enabled?: unknown;
+    repo?: unknown;
+    branch?: unknown;
+    autoSyncSec?: unknown;
+    oauthClientId?: unknown;
+    githubToken?: unknown;
+  };
+}
+
+export interface ChatToolInvocation {
+  state: "partial-call" | "call" | "result";
+  step?: number;
+  toolCallId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  result?: unknown;
+}
+
+export type ChatMessagePart =
+  | { type: "text"; text: string }
+  | { type: "tool-invocation"; toolInvocation: ChatToolInvocation };
+
+export interface ChatUiMessage {
+  id: string;
+  role: "user" | "assistant" | "system" | "data";
+  content: string;
+  parts?: ChatMessagePart[];
+  createdAt?: Date | string;
+  experimental_attachments?: AiChatAttachmentInput[];
+}
 
 export interface IndexView {
   pages: PageMeta[];
@@ -91,6 +158,15 @@ export interface ChatMessageRecord {
   role: string;
   payloadJson: string;
   createdAt: string;
+}
+
+export interface ChatSessionSummary {
+  id: string;
+  contextKey: string;
+  title: string;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface PagesChangedEvent {
@@ -233,13 +309,21 @@ export interface AiClient {
   hasAiKey(): Promise<boolean>;
   listModels(input?: { baseUrl?: string; apiKey?: string }): Promise<string[]>;
   extractDocument(file: File): Promise<ExtractedDocumentResult>;
-  chatEndpoint(): string;
   startAiChat?: (
     req: AiChatRequest,
     onEvent: (ev: AiStreamEvent) => void
   ) => Promise<{ abort: () => void; done: Promise<void> }>;
   loadChatHistory?: (pageId: string) => Promise<ChatMessageRecord[]>;
   saveChatHistory?: (pageId: string, messages: ChatMessageRecord[]) => Promise<void>;
+  listChatSessions?: (contextKey?: string | null) => Promise<ChatSessionSummary[]>;
+  loadChatSession?: (sessionId: string) => Promise<ChatMessageRecord[]>;
+  saveChatSession?: (
+    sessionId: string,
+    contextKey: string,
+    title: string,
+    messages: ChatMessageRecord[]
+  ) => Promise<ChatSessionSummary | null>;
+  deleteChatSession?: (sessionId: string) => Promise<void>;
 }
 
 export interface SyncClient {

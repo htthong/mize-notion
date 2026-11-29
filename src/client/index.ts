@@ -1,8 +1,9 @@
 import type { MizeClient } from "./MizeClient";
-import { createHttpClient, httpClient } from "./httpClient";
 import { createTauriClient, isTauriRuntime } from "./tauriClient";
 
-let activeClient: MizeClient = httpClient;
+export const tauriClient: MizeClient = createTauriClient();
+
+let activeClient: MizeClient = tauriClient;
 
 export function getMizeClient(): MizeClient {
   return activeClient;
@@ -13,10 +14,10 @@ export function setMizeClient(client: MizeClient): void {
 }
 
 export function resetMizeClient(): void {
-  activeClient = httpClient;
+  activeClient = tauriClient;
 }
 
-export { createHttpClient, createTauriClient, httpClient, isTauriRuntime };
+export { createTauriClient, isTauriRuntime };
 export type {
   AiChatAttachmentInput,
   AiChatMessageInput,
@@ -24,13 +25,22 @@ export type {
   AiStreamEvent,
   BrowseEntry,
   BrowseResponse,
+  ChatMessagePart,
   ChatMessageRecord,
+  ChatSessionSummary,
+  ChatToolInvocation,
+  ChatUiMessage,
   ExtractedDocumentResult,
+  FullTextHit,
   IndexView,
   MizeClient,
   MizeEventHandlers,
   PageDetail,
   PagePatch,
   PagesChangedEvent,
+  PublicSettings,
+  PublicSyncSettings,
   RebuildResult,
+  SettingsPatch,
+  UnusedAssetItem,
 } from "./MizeClient";

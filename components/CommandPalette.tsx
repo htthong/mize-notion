@@ -2,8 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { FileText, Moon, Plus, Search, Settings, Sparkles } from "lucide-react";
-import type { FullTextHit } from "@/lib/pages/search";
-import { getMizeClient } from "@/src/client";
+import { getMizeClient, type FullTextHit } from "@/src/client";
 import { usePages } from "@/store/usePages";
 
 interface CommandPaletteProps {

@@ -8,9 +8,9 @@ Thư mục này là **tài liệu thiết kế chốt trước khi refactor** ch
 
 | Tài liệu | Nội dung chính | Đối tượng / Mục đích |
 | --- | --- | --- |
-| [01-architecture-report.md](file:///d:/Root_path_Jupyter/MyProjects/mize-notion/docs/architecture/01-architecture-report.md) | Phân tích kiến trúc hiện tại (As-Is), kiến trúc mục tiêu **Multi-crate Microkernel + Hexagonal + CQRS nhẹ + Event-Driven IPC**, 7 quyết định kiến trúc (ADRs) và ma trận rủi ro | Đánh giá tổng thể, chốt ranh giới module và lý do kỹ thuật |
-| [02-core-and-ipc-spec.md](file:///d:/Root_path_Jupyter/MyProjects/mize-notion/docs/architecture/02-core-and-ipc-spec.md) | Cấu trúc Rust Workspace, phụ thuộc từng crate, Models/Ports/Errors của `mize-domain`, định dạng đĩa tương thích ngược, Schema SQLite (`.mize/cache.db`), hợp đồng Tauri IPC & `MizeClient`, đặc tả `mize-ai` | Làm chuẩn implement cho `crates/*`, `src-tauri/` và lớp frontend `MizeClient` |
-| [03-github-sync-and-migration-plan.md](file:///d:/Root_path_Jupyter/MyProjects/mize-notion/docs/architecture/03-github-sync-and-migration-plan.md) | Đặc tả giao thức đồng bộ GitHub Git Data API (3-SHA State Machine, xử lý conflict từng trang, sync cadence, edge cases) và lộ trình refactor 6 Phase không đứt gãy kèm Checklist nghiệm thu | Triển khai `mize-sync-github` và thực thi từng bước từ codebase v2 |
+| [01-architecture-report.md](./01-architecture-report.md) | Phân tích kiến trúc hiện tại (As-Is), kiến trúc mục tiêu **Multi-crate Microkernel + Hexagonal + CQRS nhẹ + Event-Driven IPC**, 7 quyết định kiến trúc (ADRs) và ma trận rủi ro | Đánh giá tổng thể, chốt ranh giới module và lý do kỹ thuật |
+| [02-core-and-ipc-spec.md](./02-core-and-ipc-spec.md) | Cấu trúc Rust Workspace, phụ thuộc từng crate, Models/Ports/Errors của `mize-domain`, định dạng đĩa tương thích ngược, Schema SQLite (`.mize/cache.db`), hợp đồng Tauri IPC & `MizeClient`, đặc tả `mize-ai` | Làm chuẩn implement cho `crates/*`, `src-tauri/` và lớp frontend `MizeClient` |
+| [03-github-sync-and-migration-plan.md](./03-github-sync-and-migration-plan.md) | Đặc tả giao thức đồng bộ GitHub Git Data API (3-SHA State Machine, xử lý conflict từng trang, sync cadence, edge cases) và lộ trình refactor 6 Phase không đứt gãy kèm Checklist nghiệm thu | Triển khai `mize-sync-github` và thực thi từng bước từ codebase v2 |
 
 ---
 
@@ -39,7 +39,7 @@ Thư mục này là **tài liệu thiết kế chốt trước khi refactor** ch
 Toàn bộ 6 Phase đã triển khai và nghiệm thu tự động:
 
 1. **Benchmark hiệu năng 1.000 trang (`cargo test --release -p mize-app --test phase6_e2e_bench`)**:
-   - File test: [phase6_e2e_bench.rs](file:///d:/Root_path_Jupyter/MyProjects/mize-notion/crates/mize-app/tests/phase6_e2e_bench.rs)
+   - File test: [phase6_e2e_bench.rs](../../crates/mize-app/tests/phase6_e2e_bench.rs)
    - `rebuild_index()` trên 1.000 trang tiếng Việt: **129.14 ms** (mục tiêu DoD `< 500 ms`)
    - `search_content()` FTS5 trên 1.000 trang (20 lượt): trung bình **5.46 ms**, tối đa **6.40 ms** (mục tiêu DoD `< 20 ms`)
    - E2E tương thích workspace v2 (migrate `settings.json`, đọc `.trash/` cũ thiếu `trash.json`, resolve `./assets/`) và bảo toàn dữ liệu khi ghi đồng thời + AI guards + GitHub dirty tracking: **3/3 passed**.

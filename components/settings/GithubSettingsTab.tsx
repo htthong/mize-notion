@@ -39,6 +39,12 @@ const GITHUB_TOKEN_CREATE_URL =
   "https://github.com/settings/tokens/new?description=Mize-Notion&scopes=repo";
 const GITHUB_DEV_SETTINGS_URL = "https://github.com/settings/developers";
 
+function errorMessage(e: unknown, fallback: string): string {
+  if (e instanceof Error && e.message.trim()) return e.message;
+  if (typeof e === "string" && e.trim()) return e;
+  return fallback;
+}
+
 export function GithubSettingsTab({
   syncEnabled,
   setSyncEnabled,
