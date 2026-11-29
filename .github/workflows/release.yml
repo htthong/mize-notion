@@ -3,6 +3,10 @@ name: Build & Release
 on:
   push:
     branches: [production]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
   workflow_dispatch:
 
 concurrency:
