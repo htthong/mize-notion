@@ -18,10 +18,14 @@ import {
   Sun,
 } from "lucide-react";
 import { LEFT_DEFAULT, clampLeftWidth } from "@/lib/layout";
+import { pageWidthContainerClass, usePageWidth } from "@/lib/page-width";
 import { nextThemePref, useTheme } from "@/lib/theme";
 import { getMizeClient } from "@/src/client";
 import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
+import { useAiCapture } from "@/store/useAiCapture";
+import { hasActiveAiStreams, useChatRuntime } from "@/store/useChatRuntime";
+import { handlePdfRenderRequest } from "@/lib/ai/pdf-renderer";
 import { Chat } from "./Chat";
 import { CommandPalette } from "./CommandPalette";
 import { SettingsDialog, type SettingsTab } from "./SettingsDialog";
@@ -32,9 +36,9 @@ import { Tree } from "./Tree";
 // BlockNote touches `window` at module init — client-only lazy load.
 const LazyEditor = lazy(() => import("./Editor").then((m) => ({ default: m.Editor })));
 
-function EditorSkeleton() {
+function EditorSkeleton({ widthClass }: { widthClass: string }) {
   return (
-    <div className="mx-auto max-w-[740px] px-8 py-14 sm:px-14">
+    <div className={`mx-auto w-full ${widthClass} px-4 py-10 sm:px-10 sm:py-14 md:px-14`}>
       <div className="h-8 w-56 animate-pulse rounded-md bg-zinc-200/70 dark:bg-white/[0.06]" />
       <div className="mt-6 space-y-3">
         <div className="h-4 w-full animate-pulse rounded bg-zinc-100 dark:bg-white/[0.04]" />
@@ -69,6 +73,7 @@ function themeLabel(pref: "system" | "light" | "dark") {
 export function Shell() {
   const { pages, currentId, refresh, select } = usePages();
   const { pref: themePref, effective: effectiveTheme, setPref: setThemePref } = useTheme();
+  const { pref: pageWidthPref } = usePageWidth();
   const [viewport, setViewport] = useState<ViewportMode>("desktop");
   const [mobileTab, setMobileTab] = useState<MobileTab>("page");
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -83,6 +88,10 @@ export function Shell() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [mounted, setMounted] = useState(false);
   const persisted = useRef(false);
+  const captureActive = useAiCapture((s) => s.active);
+  const aiBackgroundBusy = useChatRuntime((s) => hasActiveAiStreams(s.sessions));
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
 
   const openSettings = useCallback((tab: SettingsTab = "general") => {
     setSettingsTab(tab);
@@ -107,7 +116,16 @@ export function Shell() {
 
   useEffect(() => {
     const onOpenSettings = () => openSettings("ai");
+    const onOpenAi = () => {
+      if (viewportRef.current === "mobile") {
+        setMobileTab("ai");
+      } else {
+        window.localStorage.setItem("mize:rightOpen", "1");
+        setRightOpen(true);
+      }
+    };
     window.addEventListener("mize:open-settings", onOpenSettings);
+    window.addEventListener("mize:open-ai", onOpenAi);
     const client = getMizeClient();
     if (client.getSyncState) {
       void useSync.getState().refresh();
@@ -117,12 +135,22 @@ export function Shell() {
       onSyncStatus: (syncState) => useSync.getState().applyState(syncState),
       onSyncConflict: () => useSync.getState().openConflicts(),
       onSyncSecretWarning: () => useSync.getState().openSecretWarnings(),
+      onPdfRenderRequest: (req) => {
+        void handlePdfRenderRequest(req).then((res) => getMizeClient().respondPdfRender?.(res));
+      },
     });
     return () => {
       window.removeEventListener("mize:open-settings", onOpenSettings);
+      window.removeEventListener("mize:open-ai", onOpenAi);
       unsubscribe?.();
     };
   }, [openSettings]);
+
+  useEffect(() => {
+    if (captureActive && viewport === "mobile") {
+      setMobileTab("page");
+    }
+  }, [captureActive, viewport]);
 
   const onResizeMove = useCallback((e: MouseEvent) => {
     setLeftW(clampLeftWidth(e.clientX));
@@ -191,12 +219,22 @@ export function Shell() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && rightOpen && !settingsOpen && !paletteOpen) {
+      if (e.key === "Escape" && rightOpen && !settingsOpen && !paletteOpen && !captureActive) {
         closeAi();
         return;
       }
       if (!(e.ctrlKey || e.metaKey)) return;
       const key = e.key.toLowerCase();
+      if (e.shiftKey && key === "x") {
+        if (currentId) {
+          e.preventDefault();
+          if (viewport === "mobile") setMobileTab("page");
+          useAiCapture
+            .getState()
+            .startCapture("region", rightOpen || (viewport === "mobile" && mobileTab === "ai"));
+        }
+        return;
+      }
       if (key === "b") {
         e.preventDefault();
         toggleLeft();
@@ -213,7 +251,18 @@ export function Shell() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [toggleLeft, toggleRight, closeAi, rightOpen, settingsOpen, paletteOpen]);
+  }, [
+    toggleLeft,
+    toggleRight,
+    closeAi,
+    rightOpen,
+    settingsOpen,
+    paletteOpen,
+    captureActive,
+    currentId,
+    viewport,
+    mobileTab,
+  ]);
 
   const createQuickPage = useCallback(
     async (title: string) => {
@@ -376,10 +425,11 @@ export function Shell() {
   }
 
   function renderMainContent() {
+    const skeletonWidthClass = pageWidthContainerClass(pageWidthPref);
     if (current) {
-      if (!mounted) return <EditorSkeleton />;
+      if (!mounted) return <EditorSkeleton widthClass={skeletonWidthClass} />;
       return (
-        <Suspense fallback={<EditorSkeleton />}>
+        <Suspense fallback={<EditorSkeleton widthClass={skeletonWidthClass} />}>
           <LazyEditor
             key={current.id}
             pageId={current.id}
@@ -447,13 +497,22 @@ export function Shell() {
           <button
             type="button"
             onClick={toggleRight}
-            aria-label="Mở Trợ lý AI"
-            title="Trợ lý AI (Ctrl/Cmd+J)"
+            aria-label={aiBackgroundBusy ? "Mở Trợ lý AI (đang trả lời nền)" : "Mở Trợ lý AI"}
+            title={aiBackgroundBusy ? "Mize AI đang trả lời… (Ctrl/Cmd+J)" : "Trợ lý AI (Ctrl/Cmd+J)"}
             className="group relative flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 via-violet-500 to-purple-600 text-white shadow-[0_8px_24px_-4px_rgba(99,102,241,0.5)] ring-1 ring-white/25 transition-all duration-200 hover:scale-105 hover:shadow-[0_12px_28px_-4px_rgba(99,102,241,0.65)] active:scale-95 dark:ring-white/15"
           >
             <Sparkles className="h-5 w-5" strokeWidth={1.85} />
+            {aiBackgroundBusy && (
+              <span
+                aria-hidden="true"
+                className="absolute right-0.5 top-0.5 flex h-3 w-3 items-center justify-center"
+              >
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-300 opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-white dark:ring-[#16161a]" />
+              </span>
+            )}
             <span className="pointer-events-none absolute right-14 whitespace-nowrap rounded-lg border border-zinc-200/80 bg-white/95 px-2.5 py-1 text-[11.5px] font-medium text-zinc-700 opacity-0 shadow-soft backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100 dark:border-white/[0.1] dark:bg-[#1c1c21]/95 dark:text-zinc-200">
-              Mize AI · Ctrl+J
+              {aiBackgroundBusy ? "Mize AI đang trả lời… · Ctrl+J" : "Mize AI · Ctrl+J"}
             </span>
           </button>
         </div>
@@ -463,11 +522,12 @@ export function Shell() {
     return (
       <section
         aria-label="Trợ lý AI"
+        aria-hidden={captureActive}
         className={`fixed bottom-5 right-6 z-20 flex animate-pop-in flex-col overflow-hidden rounded-2xl border border-zinc-200/90 bg-white/95 shadow-[0_20px_60px_-12px_rgba(0,0,0,0.22)] backdrop-blur-xl transition-[width] duration-200 dark:border-white/[0.1] dark:bg-[#16161a]/95 dark:shadow-[0_24px_64px_-12px_rgba(0,0,0,0.65)] ${
           aiExpanded
             ? "h-[min(740px,calc(100vh-4.5rem))] w-[560px] max-w-[calc(100vw-2rem)]"
             : "h-[min(600px,calc(100vh-5rem))] w-[410px] max-w-[calc(100vw-2rem)]"
-        }`}
+        } ${captureActive ? "pointer-events-none invisible opacity-0" : ""}`}
       >
         <Chat
           onClose={closeAi}
@@ -498,9 +558,22 @@ export function Shell() {
               if (viewport === "mobile") setMobileTab("page");
               if (viewport === "tablet") setDrawerOpen(false);
             }}
-              onCreatePage={(t) => void createQuickPage(t)}
-              onOpenSettings={() => openSettings("general")}
-              onToggleAI={toggleRight}
+            onCreatePage={(t) => void createQuickPage(t)}
+            onOpenSettings={() => openSettings("general")}
+            onToggleAI={toggleRight}
+            onCaptureToAI={
+              current
+                ? () => {
+                    if (viewport === "mobile") setMobileTab("page");
+                    useAiCapture
+                      .getState()
+                      .startCapture(
+                        "region",
+                        rightOpen || (viewport === "mobile" && mobileTab === "ai")
+                      );
+                  }
+                : undefined
+            }
             onCycleTheme={() => setThemePref(nextThemePref(themePref))}
           />
         )}
@@ -570,7 +643,12 @@ export function Shell() {
                   : "text-zinc-500 dark:text-zinc-400"
               }`}
             >
-              {tab.label}
+              <span className="inline-flex items-center gap-1">
+                <span>{tab.label}</span>
+                {tab.id === "ai" && aiBackgroundBusy && mobileTab !== "ai" && (
+                  <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                )}
+              </span>
             </button>
           ))}
         </nav>

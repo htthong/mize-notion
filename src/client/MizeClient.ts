@@ -8,6 +8,82 @@ export interface UnusedAssetItem {
   sizeBytes: number;
 }
 
+export interface PageAssetInfo {
+  fileName: string;
+  relPath: string;
+  mime: string;
+  sizeBytes: number;
+  referenced: boolean;
+  alt?: string;
+}
+
+export interface ExtractedDocumentImage {
+  name: string;
+  mime: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  sourceLabel?: string;
+}
+
+export interface CachedChatFileMeta {
+  fileId: string;
+  fileName: string;
+  kind: string;
+  mime: string;
+  sizeBytes: number;
+  totalPages: number;
+  isScanned: boolean;
+  createdAt: string;
+  lastAccessedAt: string;
+}
+
+export interface CachedDocumentPage {
+  page: number;
+  label: string;
+  text: string;
+}
+
+export interface CachedDocumentPutResult {
+  meta: CachedChatFileMeta;
+  manifest: string;
+}
+
+export interface ChatCacheStats {
+  fileCount: number;
+  totalBytes: number;
+}
+
+export interface NormalizedCrop {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface DocumentRenderRequest {
+  requestId: string;
+  fileId: string;
+  page: number;
+  crop?: NormalizedCrop;
+  showGrid: boolean;
+  autoTrim: boolean;
+  scale?: number;
+}
+
+export interface DocumentRenderResponse {
+  requestId: string;
+  ok: boolean;
+  mime?: string;
+  bytesBase64?: string;
+  width?: number;
+  height?: number;
+  page?: number;
+  totalPages?: number;
+  error?: string;
+}
+
 export interface FullTextHit {
   id: string;
   title: string;
@@ -123,6 +199,9 @@ export interface ExtractedDocumentResult {
   text: string;
   truncated?: boolean;
   sizeBytes?: number;
+  pageCount?: number;
+  images?: ExtractedDocumentImage[];
+  totalImagesFound?: number;
 }
 
 export type AiStreamEvent =
@@ -142,13 +221,14 @@ export interface AiChatAttachmentInput {
 export interface AiChatMessageInput {
   role: string;
   content?: string;
-  parts?: Array<{ type: string; text?: string }>;
+  parts?: Array<{ type: string; text?: string; toolName?: string; summary?: string }>;
   experimental_attachments?: AiChatAttachmentInput[];
 }
 
 export interface AiChatRequest {
   pageId: string | null;
   includeTree: boolean;
+  includePageImages?: boolean;
   sessionId?: string;
   messages: AiChatMessageInput[];
 }
@@ -273,6 +353,7 @@ export interface MizeEventHandlers {
   onSyncStatus?: (payload: SyncState) => void;
   onSyncConflict?: (payload: SyncConflict[]) => void;
   onSyncSecretWarning?: (payload: SecretFinding[]) => void;
+  onPdfRenderRequest?: (payload: DocumentRenderRequest) => void;
 }
 
 export interface PagesClient {
@@ -290,6 +371,7 @@ export interface MediaClient {
   saveMedia(input: { pageId: string; filename: string; mime: string; base64: string }): Promise<{ path: string }>;
   scanUnusedMedia(): Promise<{ items: UnusedAssetItem[]; totalBytes: number }>;
   deleteUnusedMedia(items: { pageId: string; fileName: string }[]): Promise<{ deletedCount: number; freedBytes: number }>;
+  listPageAssets?: (pageId: string) => Promise<PageAssetInfo[]>;
   mediaUrl(pageId: string, assetName: string): string;
   toDisplayBody(body: string, pageId: string): string;
   toStoredBody(body: string, pageId: string): string;
@@ -308,7 +390,10 @@ export interface SettingsClient {
 export interface AiClient {
   hasAiKey(): Promise<boolean>;
   listModels(input?: { baseUrl?: string; apiKey?: string }): Promise<string[]>;
-  extractDocument(file: File): Promise<ExtractedDocumentResult>;
+  extractDocument(
+    file: File,
+    options?: { extractImages?: boolean; maxImages?: number }
+  ): Promise<ExtractedDocumentResult>;
   startAiChat?: (
     req: AiChatRequest,
     onEvent: (ev: AiStreamEvent) => void
@@ -324,6 +409,18 @@ export interface AiClient {
     messages: ChatMessageRecord[]
   ) => Promise<ChatSessionSummary | null>;
   deleteChatSession?: (sessionId: string) => Promise<void>;
+  cacheChatDocument?: (input: {
+    filename: string;
+    mimeType?: string;
+    bytes: Uint8Array;
+    pages?: CachedDocumentPage[];
+    totalPages?: number;
+    isScanned?: boolean;
+  }) => Promise<CachedDocumentPutResult>;
+  readCachedChatFileBytes?: (fileId: string) => Promise<Uint8Array>;
+  getChatCacheStats?: () => Promise<ChatCacheStats>;
+  clearChatCache?: () => Promise<{ deletedCount: number; freedBytes: number }>;
+  respondPdfRender?: (res: DocumentRenderResponse) => Promise<void>;
 }
 
 export interface SyncClient {

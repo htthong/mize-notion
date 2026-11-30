@@ -5,10 +5,11 @@ use chrono::{SecondsFormat, Utc};
 
 use crate::error::DomainError;
 use crate::models::{
-    AppEvent, AssetRef, CleanupResult, FullTextHit, GithubRepoSummary, GithubUserProfile,
-    GithubVerifyResult, IndexView, MediaInput, PageDetail, PageMeta, PendingFileChange,
-    RebuildStats, RemoteBranchHead, RemoteTreeSnapshot, SyncFileRecord, TrashEntry,
-    UnusedAssetItem,
+    AppEvent, AssetRef, CachedChatFileMeta, CachedDocumentPage, ChatCacheStats, CleanupResult,
+    DocumentRenderRequest, FullTextHit, GithubRepoSummary, GithubUserProfile, GithubVerifyResult,
+    IndexView, MediaInput, PageAssetData, PageAssetInfo, PageDetail, PageMeta, PendingFileChange,
+    RebuildStats, RemoteBranchHead, RemoteTreeSnapshot, RenderedDocumentImage, SyncFileRecord,
+    TrashEntry, UnusedAssetItem,
 };
 use crate::text::new_short_id;
 
@@ -56,6 +57,12 @@ pub trait MediaStore: Send + Sync {
         page_id: &str,
         rel_segs: &[String],
     ) -> Result<Option<PathBuf>, DomainError>;
+    async fn list_assets(&self, page_id: &str) -> Result<Vec<PageAssetInfo>, DomainError>;
+    async fn read_asset(
+        &self,
+        page_id: &str,
+        asset_name: &str,
+    ) -> Result<Option<PageAssetData>, DomainError>;
 }
 
 #[async_trait]
@@ -120,6 +127,55 @@ pub trait AiWorkspacePort: Send + Sync {
         query: &str,
         limit: usize,
     ) -> Result<Vec<FullTextHit>, DomainError>;
+    async fn list_page_assets(&self, page_id: &str) -> Result<Vec<PageAssetInfo>, DomainError>;
+    async fn read_page_asset(
+        &self,
+        page_id: &str,
+        asset_name: &str,
+    ) -> Result<Option<PageAssetData>, DomainError>;
+    async fn save_page_media(&self, page_id: &str, file: MediaInput) -> Result<String, DomainError>;
+    async fn get_cached_file_meta(
+        &self,
+        file_id: &str,
+    ) -> Result<Option<CachedChatFileMeta>, DomainError>;
+    async fn read_cached_file_pages(
+        &self,
+        file_id: &str,
+    ) -> Result<Option<Vec<CachedDocumentPage>>, DomainError>;
+    async fn read_cached_file_bytes(&self, file_id: &str) -> Result<Option<Vec<u8>>, DomainError>;
+    async fn render_document_page(
+        &self,
+        req: DocumentRenderRequest,
+    ) -> Result<RenderedDocumentImage, DomainError>;
+}
+
+#[async_trait]
+pub trait ChatFileCachePort: Send + Sync {
+    #[allow(clippy::too_many_arguments)]
+    async fn put_file(
+        &self,
+        file_name: &str,
+        kind: &str,
+        mime: &str,
+        bytes: Vec<u8>,
+        pages: Vec<CachedDocumentPage>,
+        total_pages: usize,
+        is_scanned: bool,
+    ) -> Result<CachedChatFileMeta, DomainError>;
+    async fn get_meta(&self, file_id: &str) -> Result<Option<CachedChatFileMeta>, DomainError>;
+    async fn read_source_bytes(&self, file_id: &str) -> Result<Option<Vec<u8>>, DomainError>;
+    async fn read_pages(&self, file_id: &str)
+        -> Result<Option<Vec<CachedDocumentPage>>, DomainError>;
+    async fn stats(&self) -> Result<ChatCacheStats, DomainError>;
+    async fn clear(&self) -> Result<CleanupResult, DomainError>;
+}
+
+#[async_trait]
+pub trait DocumentRenderPort: Send + Sync {
+    async fn render_pdf_page(
+        &self,
+        req: DocumentRenderRequest,
+    ) -> Result<RenderedDocumentImage, DomainError>;
 }
 
 #[async_trait]

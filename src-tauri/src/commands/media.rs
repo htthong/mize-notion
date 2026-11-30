@@ -3,7 +3,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use mize_domain::{AssetRef, CleanupResult, MediaInput, UnusedAssetItem};
+use mize_domain::{AssetRef, CleanupResult, MediaInput, PageAssetInfo, UnusedAssetItem};
 
 use super::{err_str, DesktopState};
 
@@ -69,4 +69,12 @@ pub async fn media_delete_unused(
     items: Vec<AssetRef>,
 ) -> Result<CleanupResult, String> {
     state.app.delete_unused_media(items).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn media_list_page_assets(
+    state: State<'_, DesktopState>,
+    page_id: String,
+) -> Result<Vec<PageAssetInfo>, String> {
+    state.app.list_page_assets(&page_id).await.map_err(err_str)
 }

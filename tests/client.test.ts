@@ -72,6 +72,12 @@ describe("tauri client helpers", () => {
       type: "tool-call",
       toolCallId: "tc1",
       toolName: "updateContent",
+      args: { _streaming: true, _streamingBytes: 512 },
+    });
+    draft = applyAiStreamEvent(draft, {
+      type: "tool-call",
+      toolCallId: "tc1",
+      toolName: "updateContent",
       args: { pageId: "a1b2" },
     });
     draft = applyAiStreamEvent(draft, {
@@ -94,6 +100,44 @@ describe("tauri client helpers", () => {
         toolName: "updateContent",
         result: { body: "mới", prevBody: "cũ" },
       },
+    });
+  });
+
+  it("does not overwrite a completed tool result when another tool-call reuses the same toolCallId", () => {
+    let draft: AssistantDraft = { id: "m2", content: "", parts: [] };
+    draft = applyAiStreamEvent(draft, {
+      type: "tool-call",
+      toolCallId: "tc-dup",
+      toolName: "updateContent",
+      args: { pageId: "p1" },
+    });
+    draft = applyAiStreamEvent(draft, {
+      type: "tool-result",
+      toolCallId: "tc-dup",
+      toolName: "updateContent",
+      result: { body: "first" },
+    });
+    draft = applyAiStreamEvent(draft, {
+      type: "tool-call",
+      toolCallId: "tc-dup",
+      toolName: "updateContent",
+      args: { pageId: "p1", second: true },
+    });
+    draft = applyAiStreamEvent(draft, {
+      type: "tool-result",
+      toolCallId: "tc-dup",
+      toolName: "updateContent",
+      result: { body: "second" },
+    });
+
+    expect(draft.parts).toHaveLength(2);
+    expect(draft.parts[0]).toMatchObject({
+      type: "tool-invocation",
+      toolInvocation: { state: "result", toolCallId: "tc-dup", result: { body: "first" } },
+    });
+    expect(draft.parts[1]).toMatchObject({
+      type: "tool-invocation",
+      toolInvocation: { state: "result", toolCallId: "tc-dup", result: { body: "second" } },
     });
   });
 });

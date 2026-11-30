@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use rand::Rng;
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::models::PageLink;
+use crate::models::{PageImageRef, PageLink};
 
 fn is_combining_mark(c: char) -> bool {
     matches!(c as u32, 0x0300..=0x036F)
@@ -92,6 +93,121 @@ pub fn extract_links(body: &str) -> Vec<PageLink> {
             Some(PageLink { id, title })
         })
         .collect()
+}
+
+fn percent_decode_asset(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn normalize_asset_filename(raw: &str) -> Option<String> {
+    let stripped = raw
+        .trim()
+        .trim_matches(|c| c == '<' || c == '>')
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let without_prefix = stripped
+        .strip_prefix("./assets/")
+        .or_else(|| stripped.strip_prefix("assets/"))
+        .unwrap_or(stripped);
+    let decoded = percent_decode_asset(without_prefix).trim().to_string();
+    if decoded.is_empty()
+        || decoded == "."
+        || decoded.contains("..")
+        || decoded.contains('/')
+        || decoded.contains('\\')
+        || decoded.contains('\0')
+    {
+        return None;
+    }
+    Some(decoded)
+}
+
+pub fn extract_image_refs(body: &str) -> Vec<PageImageRef> {
+    static RE_MD_IMG: OnceLock<Regex> = OnceLock::new();
+    static RE_HTML_IMG: OnceLock<Regex> = OnceLock::new();
+    static RE_HTML_ALT: OnceLock<Regex> = OnceLock::new();
+
+    let re_md = RE_MD_IMG.get_or_init(|| {
+        Regex::new(
+            r#"!\[([^\]]*)\]\(\s*(?:<(\./assets/[^>\r\n]+)>|(\./assets/[^)\r\n]+?))(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)"#,
+        )
+        .expect("valid markdown image regex")
+    });
+    let re_html = RE_HTML_IMG.get_or_init(|| {
+        Regex::new(
+            r#"(?is)<img\b[^>]*?\bsrc\s*=\s*(?:"(\./assets/[^"]+)"|'(\./assets/[^']+)')[^>]*>"#,
+        )
+        .expect("valid html img regex")
+    });
+    let re_alt = RE_HTML_ALT.get_or_init(|| {
+        Regex::new(r#"(?is)\balt\s*=\s*(?:"([^"]*)"|'([^']*)')"#).expect("valid html alt regex")
+    });
+
+    let mut raw_hits: Vec<(usize, &str, Option<&str>)> = Vec::new();
+    for cap in re_md.captures_iter(body) {
+        let Some(full) = cap.get(0) else { continue };
+        let Some(path_m) = cap.get(2).or_else(|| cap.get(3)) else {
+            continue;
+        };
+        let alt = cap.get(1).map(|m| m.as_str());
+        raw_hits.push((full.start(), path_m.as_str(), alt));
+    }
+    for cap in re_html.captures_iter(body) {
+        let Some(full) = cap.get(0) else { continue };
+        let Some(path_m) = cap.get(1).or_else(|| cap.get(2)) else {
+            continue;
+        };
+        let alt = re_alt
+            .captures(full.as_str())
+            .and_then(|c| c.get(1).or_else(|| c.get(2)))
+            .map(|m| m.as_str());
+        raw_hits.push((full.start(), path_m.as_str(), alt));
+    }
+
+    raw_hits.sort_by_key(|(pos, _, _)| *pos);
+
+    let mut out: Vec<PageImageRef> = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for (_, raw_path, raw_alt) in raw_hits {
+        let Some(file_name) = normalize_asset_filename(raw_path) else {
+            continue;
+        };
+        let clean_alt = raw_alt
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(&idx) = seen.get(&file_name) {
+            if out[idx].alt.is_none() && clean_alt.is_some() {
+                out[idx].alt = clean_alt;
+            }
+            continue;
+        }
+        seen.insert(file_name.clone(), out.len());
+        out.push(PageImageRef {
+            rel_path: format!("./assets/{file_name}"),
+            file_name,
+            alt: clean_alt,
+        });
+    }
+    out
 }
 
 pub fn strip_markdown_for_search(body: &str) -> String {

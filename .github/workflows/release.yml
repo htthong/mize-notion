@@ -8,6 +8,12 @@ on:
       - "docs/**"
       - "LICENSE"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Phiên bản tùy chọn (vd: 1.0.0). Để trống để tự động tính từ Git tag & commit."
+        required: false
+        type: string
+        default: ""
 
 concurrency:
   group: release-${{ github.ref }}
@@ -19,9 +25,15 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.resolve-version.outputs.version }}
+      tag: ${{ steps.resolve-version.outputs.tag }}
+      notes: ${{ steps.resolve-version.outputs.notes }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Install Linux system dependencies
         run: |
@@ -42,6 +54,17 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm ci
+
+      - name: Resolve release version
+        id: resolve-version
+        env:
+          OVERRIDE_VERSION: ${{ inputs.version }}
+        run: node scripts/release-version.mjs --resolve
+
+      - name: Apply resolved version for verification
+        env:
+          RELEASE_VERSION: ${{ steps.resolve-version.outputs.version }}
+        run: node scripts/release-version.mjs --apply
 
       - name: TypeScript typecheck
         run: npm run typecheck
@@ -90,6 +113,11 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Apply resolved version
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: node scripts/release-version.mjs --apply
+
       - name: Build Tauri app and upload to Draft Release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -98,7 +126,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Mize-Notion v__VERSION__"
-          releaseBody: "Bộ cài đặt tự động build từ nhánh `production` (Windows `.exe`/`.msi`, Linux `.AppImage`/`.deb`, macOS `.dmg`)."
+          releaseBody: ${{ needs.verify.outputs.notes }}
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}

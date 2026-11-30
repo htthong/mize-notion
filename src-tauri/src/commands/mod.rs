@@ -9,15 +9,19 @@ use std::sync::{Arc, Mutex};
 
 use mize_app::{MizeApp, WorkspaceWatcher};
 
+use crate::pdf_render::TauriDocumentRenderer;
+
 pub struct DesktopState {
     pub app: Arc<MizeApp>,
+    pub pdf_renderer: Arc<TauriDocumentRenderer>,
     watcher: Mutex<Option<WorkspaceWatcher>>,
 }
 
 impl DesktopState {
-    pub fn new(app: Arc<MizeApp>) -> Self {
+    pub fn new(app: Arc<MizeApp>, pdf_renderer: Arc<TauriDocumentRenderer>) -> Self {
         Self {
             app,
+            pdf_renderer,
             watcher: Mutex::new(None),
         }
     }

@@ -3,11 +3,11 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde::Serialize;
 
-use mize_domain::{MainFrontmatter, PageMeta};
+use mize_domain::{MainFrontmatter, PageAssetInfo, PageImageRef, PageMeta};
 
 pub const TREE_SNAPSHOT_LIMIT: usize = 100;
 pub const BODY_CONTEXT_LIMIT: usize = 8000;
-pub const CLIENT_USER_AGENT: &str = "Mize-Notion/0.1.0";
+pub const CLIENT_USER_AGENT: &str = concat!("Mize-Notion/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,7 +93,10 @@ QUY TẮC BẮT BUỘC:
 5. Sau khi createSubPage thành công, KHÔNG tự chèn dòng [[page:id|title]] vào trang cha (client tự chèn). Chỉ thông báo kết quả.
 6. Khi trả lời về nội dung đã đọc, hãy trích dẫn trang (tiêu đề + id) để user kiểm chứng.
 7. Không bao giờ bịa id trang — chỉ dùng id có trong cây hoặc do tool trả về. Tìm trang bằng searchPages hoặc searchContent trước khi đoán.
-8. Khi user đính kèm tệp ([TỆP ĐÍNH KÈM: ...]) hoặc hình ảnh, hãy phân tích chính xác nội dung tệp đó và nêu rõ tên tệp khi trả lời hoặc khi ghi nội dung vào trang."#
+8. Khi user đính kèm tệp hoặc hình ảnh:
+   - Nếu là `[TỆP TÀI LIỆU ĐÍNH KÈM]` có `fileId`, hãy dùng `searchDocument` hoặc `readDocumentPages` để tìm và đọc chính xác từng trang (không bị giới hạn văn bản), dùng `renderDocumentPage` để quan sát trực quan trang PDF (kể cả trang scan, công thức, biểu đồ, bảng biểu, slide) với **tối đa 6–8 trang mỗi bước**, và nêu rõ tên tệp + số trang khi trả lời.
+   - Quy trình cắt đúng khung ảnh từ tài liệu chèn vào note: (a) trước tiên kiểm tra danh sách ảnh đã có sẵn trong `assets/` (nếu ngữ cảnh liệt kê hoặc dùng `listPageImages`) để tái sử dụng, tránh cắt trùng lặp; (b) gọi `renderDocumentPage(fileId, page, showGrid=true)` để nhìn toàn trang cùng lưới tọa độ `0.0..1.0`; (c) ước lượng khung hình `crop: {x, y, width, height}` và kiểm tra thử bằng `renderDocumentPage(..., crop)` trước khi lưu để tránh tạo nhiều bản cắt dư thừa; (d) gọi `saveDocumentImageToPage(fileId, page, targetPageId, crop, alt, appendToPage)` — nếu đặt `appendToPage=false` để chèn ảnh đúng mục tiêu đề, BẮT BUỘC hoàn tất gọi `updateContent` chèn các dòng `./assets/...` trước khi kết thúc lượt trả lời.
+9. Khi user hỏi về hình ảnh, biểu đồ, sơ đồ hoặc ảnh chụp màn hình nằm trong trang ghi chú, hãy dùng `listPageImages` và `readPageImage` để quan sát trực quan ảnh `./assets/...` trước khi trả lời — không đoán nội dung ảnh khi chưa đọc."#
 }
 
 pub fn build_context_block(
@@ -101,15 +104,71 @@ pub fn build_context_block(
     current: Option<(&MainFrontmatter, &BodySnapshot)>,
     trash_count: usize,
 ) -> String {
+    build_context_block_with_assets(tree, current, &[], &[], trash_count)
+}
+
+pub fn build_context_block_with_images(
+    tree: &TreeSnapshot,
+    current: Option<(&MainFrontmatter, &BodySnapshot)>,
+    page_images: &[PageImageRef],
+    trash_count: usize,
+) -> String {
+    build_context_block_with_assets(tree, current, page_images, &[], trash_count)
+}
+
+pub fn build_context_block_with_assets(
+    tree: &TreeSnapshot,
+    current: Option<(&MainFrontmatter, &BodySnapshot)>,
+    page_images: &[PageImageRef],
+    unreferenced_assets: &[PageAssetInfo],
+    trash_count: usize,
+) -> String {
     let current_block = match current {
-        Some((meta, body)) => format!(
-            "Trang hiện tại (ngữ cảnh chính):\n\
-             - id: {} | tiêu đề: {} | parentId: {}\n\
-             - created: {} | updated: {} (dùng EXACTLY giá trị này cho baseUpdated khi gọi updateContent)\n\
-             - nội dung main.md:\n\
-             {}",
-            meta.id, meta.title, meta.parent_id, meta.created, meta.updated, body.text
-        ),
+        Some((meta, body)) => {
+            let images_note = if page_images.is_empty() {
+                String::new()
+            } else {
+                let mut lines = String::from(
+                    "\n- ảnh nhúng trong trang (dùng readPageImage để xem trực quan nếu cần):",
+                );
+                for img in page_images.iter().take(20) {
+                    if let Some(alt) = img.alt.as_deref().filter(|s| !s.is_empty()) {
+                        lines.push_str(&format!("\n  • {} ({}) — alt: {}", img.file_name, img.rel_path, alt));
+                    } else {
+                        lines.push_str(&format!("\n  • {} ({})", img.file_name, img.rel_path));
+                    }
+                }
+                if page_images.len() > 20 {
+                    lines.push_str(&format!("\n  • …(còn {} ảnh khác, gọi listPageImages để xem đủ)", page_images.len() - 20));
+                }
+                lines
+            };
+            let unref_note = if unreferenced_assets.is_empty() {
+                String::new()
+            } else {
+                let mut lines = String::from(
+                    "\n- ảnh đã có sẵn trong assets/ nhưng CHƯA chèn vào main.md (ưu tiên dùng ./assets/<fileName>, tránh cắt trùng):",
+                );
+                for asset in unreferenced_assets.iter().rev().take(25) {
+                    lines.push_str(&format!("\n  • {} ({})", asset.file_name, asset.rel_path));
+                }
+                if unreferenced_assets.len() > 25 {
+                    lines.push_str(&format!(
+                        "\n  • …(còn {} ảnh chưa chèn khác, gọi listPageImages để xem đủ)",
+                        unreferenced_assets.len() - 25
+                    ));
+                }
+                lines
+            };
+            format!(
+                "Trang hiện tại (ngữ cảnh chính):\n\
+                 - id: {} | tiêu đề: {} | parentId: {}\n\
+                 - created: {} | updated: {} (dùng EXACTLY giá trị này cho baseUpdated khi gọi updateContent){images_note}{unref_note}\n\
+                 - nội dung main.md:\n\
+                 {}",
+                meta.id, meta.title, meta.parent_id, meta.created, meta.updated, body.text
+            )
+        }
         None => "Không có trang hiện tại nào được mở (chỉ dùng cây trang bên dưới).".to_string(),
     };
     let cut_note = if tree.truncated { ", đã cắt bớt" } else { "" };

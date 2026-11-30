@@ -6,11 +6,15 @@ import type {
   AiChatRequest,
   AiStreamEvent,
   BrowseResponse,
+  CachedDocumentPage,
+  CachedDocumentPutResult,
+  ChatCacheStats,
   ChatMessageRecord,
   ChatSessionSummary,
   ConflictDiffView,
   DeviceFlowPollResult,
   DeviceFlowStart,
+  DocumentRenderRequest,
   ExtractedDocumentResult,
   FullTextHit,
   GithubRepoSummary,
@@ -19,6 +23,7 @@ import type {
   IndexView,
   MizeClient,
   MizeEventHandlers,
+  PageAssetInfo,
   PageDetail,
   PagePatch,
   PagesChangedEvent,
@@ -58,6 +63,16 @@ function bytesToBase64(bytes: Uint8Array): string {
     binary += chars.join("");
   }
   return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
 }
 
 export function isTauriRuntime(): boolean {
@@ -101,6 +116,9 @@ export function createTauriClient(): MizeClient {
     deleteUnusedMedia: (items) =>
       invoke<{ deletedCount: number; freedBytes: number }>("media_delete_unused", { items }),
 
+    listPageAssets: (pageId) =>
+      invoke<PageAssetInfo[]>("media_list_page_assets", { pageId }),
+
     mediaUrl: (pageId, assetName) =>
       `${getTauriMediaOrigin()}/${pageId}/assets/${assetName}`,
 
@@ -141,13 +159,15 @@ export function createTauriClient(): MizeClient {
         apiKey: input?.apiKey?.trim() || null,
       }),
 
-    extractDocument: async (file) => {
+    extractDocument: async (file, options) => {
       const buf = new Uint8Array(await file.arrayBuffer());
       const bytesBase64 = bytesToBase64(buf);
       return invoke<ExtractedDocumentResult>("ai_extract_document", {
         filename: file.name,
         mimeType: file.type || null,
         bytesBase64,
+        extractImages: options?.extractImages ?? null,
+        maxImages: options?.maxImages ?? null,
       });
     },
 
@@ -202,6 +222,35 @@ export function createTauriClient(): MizeClient {
 
     deleteChatSession: (sessionId: string) =>
       invoke<void>("chat_session_delete", { sessionId }),
+
+    cacheChatDocument: async (input) =>
+      invoke<CachedDocumentPutResult>("chat_file_cache_put", {
+        filename: input.filename,
+        mimeType: input.mimeType,
+        bytesBase64: bytesToBase64(input.bytes),
+        pages: input.pages as CachedDocumentPage[] | undefined,
+        totalPages: input.totalPages,
+        isScanned: input.isScanned,
+      }),
+    readCachedChatFileBytes: async (fileId: string) => {
+      const b64 = await invoke<string>("chat_file_read_bytes", { fileId });
+      return base64ToBytes(b64);
+    },
+    getChatCacheStats: () => invoke<ChatCacheStats>("chat_cache_stats"),
+    clearChatCache: () =>
+      invoke<{ deletedCount: number; freedBytes: number }>("chat_cache_clear"),
+    respondPdfRender: (res) =>
+      invoke<void>("ai_render_pdf_response", {
+        requestId: res.requestId,
+        ok: res.ok,
+        mime: res.mime,
+        bytesBase64: res.bytesBase64,
+        width: res.width,
+        height: res.height,
+        page: res.page,
+        totalPages: res.totalPages,
+        error: res.error,
+      }),
 
     getSyncState: () => invoke<SyncState>("sync_get_state"),
 
@@ -269,6 +318,7 @@ export function createTauriClient(): MizeClient {
       bind<SyncState>("sync:status", handlers.onSyncStatus);
       bind<SyncConflict[]>("sync:conflict", handlers.onSyncConflict);
       bind<SecretFinding[]>("sync:secret-warning", handlers.onSyncSecretWarning);
+      bind<DocumentRenderRequest>("ai:render-pdf-request", handlers.onPdfRenderRequest);
 
       return () => {
         disposed = true;
