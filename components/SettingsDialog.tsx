@@ -14,6 +14,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { usePageWidth } from "@/lib/page-width";
 import { useTheme } from "@/lib/theme";
 import { getMizeClient, type PublicSettings } from "@/src/client";
 import { usePages } from "@/store/usePages";
@@ -38,6 +39,7 @@ export function SettingsDialog({
   initialTab?: SettingsTab;
 }) {
   const { pref: themePref, setPref: setThemePref } = useTheme();
+  const { pref: pageWidthPref, setPref: setPageWidthPref } = usePageWidth();
   const [syncSupported] = useState(() => Boolean(getMizeClient().listGithubRepos));
   const [activeTab, setActiveTab] = useState<SettingsTab>(() =>
     initialTab === "github" && !getMizeClient().listGithubRepos ? "general" : initialTab
@@ -408,6 +410,8 @@ export function SettingsDialog({
                   }}
                   themePref={themePref}
                   setThemePref={setThemePref}
+                  pageWidthPref={pageWidthPref}
+                  setPageWidthPref={setPageWidthPref}
                   inputCls={inputCls}
                 />
               )}

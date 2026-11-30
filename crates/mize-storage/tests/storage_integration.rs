@@ -6,11 +6,13 @@ use image::{ImageBuffer, ImageFormat, Rgba};
 use tempfile::TempDir;
 
 use mize_domain::{
-    AssetRef, ChatMessageRecord, IndexCache, MatchIn, MediaInput, MediaMaintenance, MediaStore,
-    PageService, PageStore, RandomIdGenerator, SyncFileRecord, SyncStateStore, SystemClock,
-    TrashStore,
+    AssetRef, CachedDocumentPage, ChatFileCachePort, ChatMessageRecord, IndexCache, MatchIn,
+    MediaInput, MediaMaintenance, MediaStore, PageService, PageStore, RandomIdGenerator,
+    SyncFileRecord, SyncStateStore, SystemClock, TrashStore,
 };
-use mize_storage::{FsMediaStore, FsPageStore, SqliteIndexCache, MEDIA_MAX_BYTES};
+use mize_storage::{
+    FsChatFileCache, FsMediaStore, FsPageStore, SqliteIndexCache, MEDIA_MAX_BYTES,
+};
 
 fn make_service(root: &std::path::Path) -> (PageService, Arc<FsPageStore>, Arc<SqliteIndexCache>) {
     let fs_pages = Arc::new(FsPageStore::new(root));
@@ -284,6 +286,90 @@ async fn media_save_traversal_cleanup_and_webp_compression() {
 }
 
 #[tokio::test]
+async fn media_list_and_read_assets_respects_order_alt_and_traversal() {
+    let tmp = TempDir::new().unwrap();
+    let (svc, _, cache) = make_service(tmp.path());
+    let page = svc.create_page("Assets Page", "root").await.unwrap();
+    let media = FsMediaStore::new(tmp.path(), cache, false);
+
+    let png_1px: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+        0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+        0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+        0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    let rel_a = media
+        .save(
+            &page.id,
+            MediaInput {
+                name: "z-first-in-doc.png".into(),
+                mime: "image/png".into(),
+                data: png_1px.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    let rel_b = media
+        .save(
+            &page.id,
+            MediaInput {
+                name: "a-second-in-doc.png".into(),
+                mime: "image/png".into(),
+                data: png_1px.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    let rel_unused = media
+        .save(
+            &page.id,
+            MediaInput {
+                name: "b-unreferenced.png".into(),
+                mime: "image/png".into(),
+                data: png_1px.clone(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let name_a = rel_a.trim_start_matches("./assets/").to_string();
+    let name_b = rel_b.trim_start_matches("./assets/").to_string();
+    let name_unused = rel_unused.trim_start_matches("./assets/").to_string();
+
+    svc.update_body(
+        &page.id,
+        &format!("![Sơ đồ 1]({rel_a})\nVăn bản\n![Biểu đồ 2]({rel_b})"),
+    )
+    .await
+    .unwrap();
+
+    let listed = media.list_assets(&page.id).await.unwrap();
+    assert_eq!(listed.len(), 3);
+    assert_eq!(listed[0].file_name, name_a);
+    assert!(listed[0].referenced);
+    assert_eq!(listed[0].alt.as_deref(), Some("Sơ đồ 1"));
+    assert_eq!(listed[1].file_name, name_b);
+    assert!(listed[1].referenced);
+    assert_eq!(listed[1].alt.as_deref(), Some("Biểu đồ 2"));
+    assert_eq!(listed[2].file_name, name_unused);
+    assert!(!listed[2].referenced);
+    assert_eq!(listed[2].alt, None);
+
+    // Read by plain name and ./assets/ prefix
+    let loaded = media.read_asset(&page.id, &name_a).await.unwrap().unwrap();
+    assert_eq!(loaded.mime, "image/png");
+    assert_eq!(loaded.bytes, png_1px);
+    let loaded_rel = media.read_asset(&page.id, &rel_b).await.unwrap().unwrap();
+    assert_eq!(loaded_rel.file_name, name_b);
+
+    // Reject path traversal & missing files
+    assert!(media.read_asset(&page.id, "../main.md").await.unwrap().is_none());
+    assert!(media.read_asset(&page.id, "missing.png").await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn chat_history_roundtrip_in_sqlite() {
     let tmp = TempDir::new().unwrap();
     let cache = SqliteIndexCache::open(tmp.path()).unwrap();
@@ -442,4 +528,97 @@ async fn multi_session_chat_history_lifecycle_and_legacy_migration() {
     let loaded_leg = reopened.load_chat_session("legacy-legacy_ctx").await.unwrap();
     assert_eq!(loaded_leg.len(), 1);
     assert_eq!(loaded_leg[0].id, "leg-m1");
+
+    // Duplicate message IDs should not crash the SQLite session save transaction.
+    let saved_dup = reopened
+        .save_chat_session(
+            "sess-dup",
+            "p1",
+            "Trùng ID",
+            vec![
+                ChatMessageRecord {
+                    id: "dup-1".into(),
+                    role: "user".into(),
+                    payload_json: r#"{"id":"dup-1","role":"user","content":"1"}"#.into(),
+                    created_at: "2026-11-29T00:00:06Z".into(),
+                },
+                ChatMessageRecord {
+                    id: "dup-1".into(),
+                    role: "assistant".into(),
+                    payload_json: r#"{"id":"dup-1","role":"assistant","content":"2"}"#.into(),
+                    created_at: "2026-11-29T00:00:07Z".into(),
+                },
+            ],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved_dup.id, "sess-dup");
+    assert_eq!(saved_dup.message_count, 2);
+    let loaded_dup = reopened.load_chat_session("sess-dup").await.unwrap();
+    assert_eq!(loaded_dup.len(), 2);
+    assert_eq!(loaded_dup[0].id, "dup-1");
+    assert_eq!(loaded_dup[1].id, "dup-1__2");
+}
+
+#[tokio::test]
+async fn chat_file_cache_dedups_reads_stats_clears_and_rejects_traversal() {
+    let tmp = TempDir::new().unwrap();
+    let cache = FsChatFileCache::new(tmp.path());
+
+    let raw = b"%PDF-1.4\nSample PDF bytes".to_vec();
+    let pages = vec![
+        CachedDocumentPage {
+            page: 1,
+            label: "Trang 1".into(),
+            text: "Giới thiệu Apriori".into(),
+        },
+        CachedDocumentPage {
+            page: 2,
+            label: "Trang 2".into(),
+            text: "Confidence & Lift".into(),
+        },
+    ];
+
+    let m1 = cache
+        .put_file(
+            "unit6.pdf",
+            "pdf",
+            "application/pdf",
+            raw.clone(),
+            pages.clone(),
+            2,
+            false,
+        )
+        .await
+        .unwrap();
+    let m2 = cache
+        .put_file(
+            "unit6-copy.pdf",
+            "pdf",
+            "application/pdf",
+            raw.clone(),
+            pages.clone(),
+            2,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(m1.file_id, m2.file_id);
+    assert!(m1.file_id.starts_with("cf_"));
+
+    assert_eq!(cache.read_source_bytes(&m1.file_id).await.unwrap().unwrap(), raw);
+    assert_eq!(cache.read_pages(&m1.file_id).await.unwrap().unwrap(), pages);
+    assert!(cache.get_meta("../secret").await.unwrap().is_none());
+    assert!(cache.read_source_bytes("cf_bad/path").await.unwrap().is_none());
+
+    let st = cache.stats().await.unwrap();
+    assert_eq!(st.file_count, 1);
+    assert!(st.total_bytes >= raw.len() as u64);
+
+    let cleared = cache.clear().await.unwrap();
+    assert_eq!(cleared.deleted_count, 1);
+    assert!(cleared.freed_bytes > 0);
+    assert_eq!(cache.stats().await.unwrap().file_count, 0);
+    assert!(cache.get_meta(&m1.file_id).await.unwrap().is_none());
 }

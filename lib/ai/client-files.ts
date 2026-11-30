@@ -10,6 +10,8 @@ import {
   type AttachmentKind,
   type ChatAttachment,
 } from "./attachments";
+import { makeCaptureFilename } from "./capture";
+import { extractPdfPagesInBrowser } from "./pdf-renderer";
 
 export interface PreparedAttachment {
   id: string;
@@ -21,6 +23,11 @@ export interface PreparedAttachment {
   previewUrl?: string;
   attachment: ChatAttachment;
   truncated?: boolean;
+}
+
+export interface PrepareChatFileOptions {
+  extractImages?: boolean;
+  maxImages?: number;
 }
 
 const MAX_IMAGE_DIM = 1536;
@@ -139,9 +146,45 @@ export async function compressImageFile(file: File): Promise<{
   }
 }
 
-export async function prepareChatFile(file: File): Promise<PreparedAttachment> {
+export function createCaptureAttachment(input: {
+  dataUrl: string;
+  contentType: string;
+  width: number;
+  height: number;
+  name?: string;
+  label?: string;
+}): PreparedAttachment {
+  const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const name = input.name?.trim() || makeCaptureFilename();
+  const bytes = estimateBase64Bytes(input.dataUrl);
+  const label =
+    input.label?.trim() ||
+    (input.width > 0 && input.height > 0 ? `${input.width}×${input.height}` : "Ảnh chụp");
+
+  return {
+    id,
+    name,
+    kind: "image",
+    label,
+    sizeBytes: bytes,
+    originalBytes: bytes,
+    previewUrl: input.dataUrl,
+    attachment: {
+      name,
+      contentType: input.contentType,
+      url: input.dataUrl,
+    },
+  };
+}
+
+export async function prepareChatFileBundle(
+  file: File,
+  options?: PrepareChatFileOptions
+): Promise<PreparedAttachment[]> {
   if (file.size > MAX_UPLOAD_BYTES) {
-    throw new Error(`Tệp “${file.name}” quá lớn (${formatFileSize(file.size)}, tối đa 10 MB).`);
+    throw new Error(
+      `Tệp “${file.name}” quá lớn (${formatFileSize(file.size)}, tối đa ${formatFileSize(MAX_UPLOAD_BYTES)}).`
+    );
   }
 
   const kind = classifyFile(file.name, file.type);
@@ -151,25 +194,27 @@ export async function prepareChatFile(file: File): Promise<PreparedAttachment> {
     );
   }
 
-  const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const makeId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
   if (kind === "image") {
     const img = await compressImageFile(file);
     const dimLabel = img.width && img.height ? `${img.width}×${img.height}` : "GIF";
-    return {
-      id,
-      name: file.name,
-      kind,
-      label: dimLabel,
-      sizeBytes: img.compressedBytes,
-      originalBytes: file.size,
-      previewUrl: img.dataUrl,
-      attachment: {
+    return [
+      {
+        id: makeId(),
         name: file.name,
-        contentType: img.contentType,
-        url: img.dataUrl,
+        kind,
+        label: dimLabel,
+        sizeBytes: img.compressedBytes,
+        originalBytes: file.size,
+        previewUrl: img.dataUrl,
+        attachment: {
+          name: file.name,
+          contentType: img.contentType,
+          url: img.dataUrl,
+        },
       },
-    };
+    ];
   }
 
   if (kind === "text") {
@@ -187,44 +232,176 @@ export async function prepareChatFile(file: File): Promise<PreparedAttachment> {
       sizeBytes: file.size,
       text: rawText,
     });
-    return {
-      id,
+    return [
+      {
+        id: makeId(),
+        name: file.name,
+        kind,
+        label,
+        sizeBytes: file.size,
+        originalBytes: file.size,
+        truncated: payload.includes("…(tệp dài, đã cắt ở"),
+        attachment: {
+          name: file.name,
+          contentType: "text/plain",
+          url: makeTextDataUrl(payload),
+        },
+      },
+    ];
+  }
+
+  const client = getMizeClient();
+  if (client.cacheChatDocument) {
+    if (kind === "pdf") {
+      let pdfPages: { pages: { page: number; label: string; text: string }[]; totalPages: number; isScanned: boolean; bytes: Uint8Array } | null = null;
+      try {
+        pdfPages = await extractPdfPagesInBrowser(file);
+      } catch {
+        pdfPages = null;
+      }
+
+      const bytes = pdfPages?.bytes ?? new Uint8Array(await file.arrayBuffer());
+      const cached = await client.cacheChatDocument({
+        filename: file.name,
+        mimeType: file.type || "application/pdf",
+        bytes,
+        pages: pdfPages?.pages,
+        totalPages: pdfPages?.totalPages,
+        isScanned: pdfPages?.isScanned,
+      });
+      const label = cached.meta.isScanned
+        ? `PDF (Scan) · ${cached.meta.totalPages} trang`
+        : `PDF · ${cached.meta.totalPages} trang`;
+      return [
+        {
+          id: makeId(),
+          name: file.name,
+          kind,
+          label,
+          sizeBytes: file.size,
+          originalBytes: file.size,
+          attachment: {
+            name: file.name,
+            contentType: "text/plain",
+            url: makeTextDataUrl(cached.manifest),
+          },
+        },
+      ];
+    }
+
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const cached = await client.cacheChatDocument({
+      filename: file.name,
+      mimeType: file.type || undefined,
+      bytes,
+    });
+    const unit = kind === "pptx" ? "slide" : kind === "xlsx" ? "sheet" : "phần";
+    const kindUpper = kind.toUpperCase();
+    const label =
+      cached.meta.totalPages > 0 ? `${kindUpper} · ${cached.meta.totalPages} ${unit}` : kindUpper;
+    return [
+      {
+        id: makeId(),
+        name: file.name,
+        kind,
+        label,
+        sizeBytes: file.size,
+        originalBytes: file.size,
+        attachment: {
+          name: file.name,
+          contentType: "text/plain",
+          url: makeTextDataUrl(cached.manifest),
+        },
+      },
+    ];
+  }
+
+  const data = await client.extractDocument(file, options);
+  const extractedImages = data.images ?? [];
+  const baseLabel = data.label ?? kind.toUpperCase();
+  const label =
+    extractedImages.length > 0 ? `${baseLabel} · ${extractedImages.length} ảnh` : baseLabel;
+
+  const isImageOnlyPlaceholder =
+    extractedImages.length > 0 && /^\[Tài liệu .+ không có lớp văn bản/.test(data.text.trim());
+
+  const bundle: PreparedAttachment[] = [];
+
+  if (!isImageOnlyPlaceholder && data.text.trim()) {
+    const payload = formatTextAttachmentPayload({
+      name: file.name,
+      label,
+      sizeBytes: file.size,
+      text: data.text,
+    });
+    bundle.push({
+      id: makeId(),
       name: file.name,
       kind,
       label,
       sizeBytes: file.size,
       originalBytes: file.size,
-      truncated: payload.includes("…(tệp dài, đã cắt ở"),
+      truncated: Boolean(data.truncated) || payload.includes("…(tệp dài, đã cắt ở"),
       attachment: {
         name: file.name,
         contentType: "text/plain",
         url: makeTextDataUrl(payload),
       },
-    };
+    });
   }
 
-  const data = await getMizeClient().extractDocument(file);
+  for (const img of extractedImages) {
+    const imgName = img.sourceLabel ? `${file.name} · ${img.sourceLabel}` : `${file.name} · ${img.name}`;
+    const imgLabel = img.sourceLabel
+      ? `${img.sourceLabel} · ${img.width}×${img.height}`
+      : `${img.width}×${img.height}`;
+    bundle.push({
+      id: makeId(),
+      name: imgName,
+      kind: "image",
+      label: imgLabel,
+      sizeBytes: img.sizeBytes,
+      originalBytes: img.sizeBytes,
+      previewUrl: img.dataUrl,
+      attachment: {
+        name: imgName,
+        contentType: img.mime,
+        url: img.dataUrl,
+      },
+    });
+  }
 
-  const label = data.label ?? kind.toUpperCase();
-  const payload = formatTextAttachmentPayload({
-    name: file.name,
-    label,
-    sizeBytes: file.size,
-    text: data.text,
-  });
-
-  return {
-    id,
-    name: file.name,
-    kind,
-    label,
-    sizeBytes: file.size,
-    originalBytes: file.size,
-    truncated: Boolean(data.truncated) || payload.includes("…(tệp dài, đã cắt ở"),
-    attachment: {
+  if (bundle.length === 0) {
+    const payload = formatTextAttachmentPayload({
       name: file.name,
-      contentType: "text/plain",
-      url: makeTextDataUrl(payload),
-    },
-  };
+      label,
+      sizeBytes: file.size,
+      text: data.text,
+    });
+    bundle.push({
+      id: makeId(),
+      name: file.name,
+      kind,
+      label,
+      sizeBytes: file.size,
+      originalBytes: file.size,
+      truncated: Boolean(data.truncated) || payload.includes("…(tệp dài, đã cắt ở"),
+      attachment: {
+        name: file.name,
+        contentType: "text/plain",
+        url: makeTextDataUrl(payload),
+      },
+    });
+  }
+
+  return bundle;
+}
+
+export async function prepareChatFile(
+  file: File,
+  options?: PrepareChatFileOptions
+): Promise<PreparedAttachment> {
+  const bundle = await prepareChatFileBundle(file, options);
+  return bundle[0];
 }

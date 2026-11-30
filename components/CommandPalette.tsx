@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { FileText, Moon, Plus, Search, Settings, Sparkles } from "lucide-react";
+import { Crop, FileText, Moon, Plus, Search, Settings, Sparkles } from "lucide-react";
 import { getMizeClient, type FullTextHit } from "@/src/client";
 import { usePages } from "@/store/usePages";
 
@@ -11,6 +11,7 @@ interface CommandPaletteProps {
   onCreatePage: (title: string) => void;
   onOpenSettings: () => void;
   onToggleAI: () => void;
+  onCaptureToAI?: () => void;
   onCycleTheme: () => void;
 }
 
@@ -28,15 +29,16 @@ type PaletteItem =
       kind: "action";
       id: string;
       title: string;
-      actionIcon: "plus" | "ai" | "theme" | "settings";
+      actionIcon: "plus" | "ai" | "capture" | "theme" | "settings";
       subtitle: string;
       section: "actions" | "results";
       run: () => void;
     };
 
-function ActionGlyph({ kind }: { kind: "plus" | "ai" | "theme" | "settings" }) {
+function ActionGlyph({ kind }: { kind: "plus" | "ai" | "capture" | "theme" | "settings" }) {
   if (kind === "plus") return <Plus className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
   if (kind === "ai") return <Sparkles className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
+  if (kind === "capture") return <Crop className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
   if (kind === "theme") return <Moon className="h-4 w-4 text-zinc-400" strokeWidth={1.75} />;
   return <Settings className="h-4 w-4 text-zinc-400" strokeWidth={1.75} />;
 }
@@ -47,6 +49,7 @@ export function CommandPalette({
   onCreatePage,
   onOpenSettings,
   onToggleAI,
+  onCaptureToAI,
   onCycleTheme,
 }: CommandPaletteProps) {
   const { pages } = usePages();
@@ -119,6 +122,19 @@ export function CommandPalette({
           section: "actions",
           run: onToggleAI,
         },
+        ...(onCaptureToAI
+          ? [
+              {
+                kind: "action" as const,
+                id: "__capture_ai__",
+                title: "Chụp vùng trang gửi AI",
+                actionIcon: "capture" as const,
+                subtitle: "Ctrl/Cmd+Shift+X",
+                section: "actions" as const,
+                run: onCaptureToAI,
+              },
+            ]
+          : []),
         {
           kind: "action",
           id: "__theme__",
@@ -162,7 +178,7 @@ export function CommandPalette({
     });
 
     return pageItems;
-  }, [q, hits, pages, onCreatePage, onToggleAI, onCycleTheme, onOpenSettings]);
+  }, [q, hits, pages, onCreatePage, onToggleAI, onCaptureToAI, onCycleTheme, onOpenSettings]);
 
   useEffect(() => {
     setActiveIdx(0);

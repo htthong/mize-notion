@@ -1,15 +1,48 @@
 use async_trait::async_trait;
 
 use mize_ai::{
-    extract_file_bytes, list_models, run_chat_stream, AiChatRequest, AiRuntimeConfig,
-    AiStreamEvent, ExtractedDocument, MAX_UPLOAD_BYTES,
+    build_document_manifest, classify_file, extract_document_pages,
+    extract_file_bytes_with_options, list_models, run_chat_stream, AiChatRequest, AiRuntimeConfig,
+    AiStreamEvent, AttachmentKind, ExtractOptions, ExtractedDocument, MAX_UPLOAD_BYTES,
 };
 use mize_domain::{
-    AiWorkspacePort, DomainError, FullTextHit, IndexView, PageDetail, PageMeta, TrashEntry,
+    AiWorkspacePort, CachedChatFileMeta, CachedDocumentPage, ChatFileCachePort,
+    DocumentRenderRequest, DomainError, FullTextHit, IndexView, MediaInput, PageAssetData,
+    PageAssetInfo, PageDetail, PageMeta, RenderedDocumentImage, TrashEntry,
 };
 
 use crate::app::MizeApp;
 use crate::secrets::SECRET_AI_API_KEY;
+
+fn attachment_kind_str(kind: AttachmentKind) -> &'static str {
+    match kind {
+        AttachmentKind::Pdf => "pdf",
+        AttachmentKind::Docx => "docx",
+        AttachmentKind::Xlsx => "xlsx",
+        AttachmentKind::Pptx => "pptx",
+        AttachmentKind::Text => "text",
+        AttachmentKind::Image => "image",
+        AttachmentKind::Unsupported => "unsupported",
+    }
+}
+
+fn default_mime_for_kind(kind: AttachmentKind) -> &'static str {
+    match kind {
+        AttachmentKind::Pdf => "application/pdf",
+        AttachmentKind::Docx => {
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        }
+        AttachmentKind::Xlsx => {
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        }
+        AttachmentKind::Pptx => {
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        }
+        AttachmentKind::Text => "text/plain",
+        AttachmentKind::Image => "image/png",
+        AttachmentKind::Unsupported => "application/octet-stream",
+    }
+}
 
 #[async_trait]
 impl AiWorkspacePort for MizeApp {
@@ -61,6 +94,47 @@ impl AiWorkspacePort for MizeApp {
     ) -> Result<Vec<FullTextHit>, DomainError> {
         MizeApp::search_content(self, query, limit).await
     }
+
+    async fn list_page_assets(&self, page_id: &str) -> Result<Vec<PageAssetInfo>, DomainError> {
+        MizeApp::list_page_assets(self, page_id).await
+    }
+
+    async fn read_page_asset(
+        &self,
+        page_id: &str,
+        asset_name: &str,
+    ) -> Result<Option<PageAssetData>, DomainError> {
+        MizeApp::read_page_asset(self, page_id, asset_name).await
+    }
+
+    async fn save_page_media(&self, page_id: &str, file: MediaInput) -> Result<String, DomainError> {
+        MizeApp::save_media(self, page_id, file).await
+    }
+
+    async fn get_cached_file_meta(
+        &self,
+        file_id: &str,
+    ) -> Result<Option<CachedChatFileMeta>, DomainError> {
+        MizeApp::get_cached_file_meta(self, file_id).await
+    }
+
+    async fn read_cached_file_pages(
+        &self,
+        file_id: &str,
+    ) -> Result<Option<Vec<CachedDocumentPage>>, DomainError> {
+        MizeApp::read_cached_file_pages(self, file_id).await
+    }
+
+    async fn read_cached_file_bytes(&self, file_id: &str) -> Result<Option<Vec<u8>>, DomainError> {
+        MizeApp::read_cached_file_bytes(self, file_id).await
+    }
+
+    async fn render_document_page(
+        &self,
+        req: DocumentRenderRequest,
+    ) -> Result<RenderedDocumentImage, DomainError> {
+        self.doc_renderer.render_pdf_page(req).await
+    }
 }
 
 impl MizeApp {
@@ -102,16 +176,100 @@ impl MizeApp {
         mime_type: Option<String>,
         bytes: Vec<u8>,
     ) -> Result<ExtractedDocument, DomainError> {
+        self.extract_document_with_options(filename, mime_type, bytes, ExtractOptions::default())
+            .await
+    }
+
+    pub async fn extract_document_with_options(
+        &self,
+        filename: String,
+        mime_type: Option<String>,
+        bytes: Vec<u8>,
+        options: ExtractOptions,
+    ) -> Result<ExtractedDocument, DomainError> {
         if bytes.len() > MAX_UPLOAD_BYTES {
-            return Err(DomainError::Validation(
-                "Tệp quá lớn (tối đa 10 MB).".to_string(),
-            ));
+            return Err(DomainError::Validation(format!(
+                "Tệp quá lớn (tối đa {} MB).",
+                MAX_UPLOAD_BYTES / (1024 * 1024)
+            )));
         }
         tokio::task::spawn_blocking(move || {
-            extract_file_bytes(&filename, mime_type.as_deref(), &bytes)
+            extract_file_bytes_with_options(&filename, mime_type.as_deref(), &bytes, options)
         })
         .await
         .map_err(|e| DomainError::Io(e.to_string()))?
+    }
+
+    pub async fn cache_chat_document(
+        &self,
+        filename: String,
+        mime_type: Option<String>,
+        bytes: Vec<u8>,
+        client_pages: Option<Vec<CachedDocumentPage>>,
+        client_total_pages: Option<usize>,
+        client_is_scanned: Option<bool>,
+    ) -> Result<(CachedChatFileMeta, String), DomainError> {
+        if bytes.len() > MAX_UPLOAD_BYTES {
+            return Err(DomainError::Validation(format!(
+                "Tệp quá lớn (tối đa {} MB).",
+                MAX_UPLOAD_BYTES / (1024 * 1024)
+            )));
+        }
+
+        let kind = classify_file(&filename, mime_type.as_deref().unwrap_or(""));
+        if matches!(kind, AttachmentKind::Image | AttachmentKind::Unsupported) {
+            return Err(DomainError::Validation(format!(
+                "Không thể lưu dạng tài liệu cho tệp “{filename}”."
+            )));
+        }
+
+        let (pages, is_scanned, total_pages) = match client_pages {
+            Some(p) if !p.is_empty() => {
+                let total = client_total_pages.unwrap_or(p.len()).max(p.len());
+                let scanned = client_is_scanned.unwrap_or(false);
+                (p, scanned, total)
+            }
+            _ => {
+                let fn_clone = filename.clone();
+                let mime_clone = mime_type.clone();
+                let bytes_clone = bytes.clone();
+                let (_, extracted_pages, scanned) = tokio::task::spawn_blocking(move || {
+                    extract_document_pages(&fn_clone, mime_clone.as_deref(), &bytes_clone)
+                })
+                .await
+                .map_err(|e| DomainError::Io(e.to_string()))??;
+                let total = client_total_pages
+                    .unwrap_or(extracted_pages.len())
+                    .max(extracted_pages.len());
+                let eff_scanned = client_is_scanned.unwrap_or(scanned);
+                (extracted_pages, eff_scanned, total)
+            }
+        };
+
+        let eff_mime = mime_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default_mime_for_kind(kind))
+            .to_string();
+
+        let meta = {
+            let rt = self.runtime.read().await;
+            rt.chat_cache
+                .put_file(
+                    &filename,
+                    attachment_kind_str(kind),
+                    &eff_mime,
+                    bytes,
+                    pages.clone(),
+                    total_pages,
+                    is_scanned,
+                )
+                .await?
+        };
+
+        let manifest = build_document_manifest(&meta, &pages);
+        Ok((meta, manifest))
     }
 
     pub async fn run_ai_chat<F>(

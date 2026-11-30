@@ -24,8 +24,13 @@ export default defineConfig({
       ],
     },
   },
+  optimizeDeps: {
+    esbuildOptions: {
+      target: "es2022",
+    },
+  },
   build: {
     outDir: "dist",
-    target: "es2021",
+    target: "es2022",
   },
 });

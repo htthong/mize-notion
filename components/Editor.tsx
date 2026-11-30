@@ -11,8 +11,10 @@ import {
   FileText,
   Link2,
   List,
+  MoveHorizontal,
   PanelLeft,
   RotateCcw,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -25,19 +27,75 @@ import {
 } from "@blocknote/core";
 import {
   createReactBlockSpec,
+  FormattingToolbar,
+  FormattingToolbarController,
   getDefaultReactSlashMenuItems,
+  getFormattingToolbarItems,
   SuggestionMenuController,
+  useBlockNoteEditor,
+  useComponentsContext,
   useCreateBlockNote,
   type DefaultReactSuggestionItem,
 } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/mantine";
 import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
+import { useAiCapture } from "@/store/useAiCapture";
 import { getMizeClient } from "@/src/client";
+import { CaptureOverlay } from "./CaptureOverlay";
+import {
+  nextPageWidthPref,
+  pageWidthContainerClass,
+  pageWidthLabel,
+  usePageWidth,
+} from "@/lib/page-width";
 import { useTheme } from "@/lib/theme";
 import { decideBodyApply, decideTitleApply } from "@/lib/pages/editor-sync";
 import { backlinksOf, searchPages, validParentCandidates } from "@/lib/pages/selectors";
 import { extractToc, type TocItem } from "@/lib/pages/toc";
+
+function AskAiToolbarButton() {
+  const editor = useBlockNoteEditor();
+  const Components = useComponentsContext();
+  if (!Components) return null;
+
+  const handleAsk = () => {
+    const selText = (
+      editor.getSelectedText() ||
+      (typeof window !== "undefined" ? window.getSelection()?.toString() ?? "" : "")
+    ).trim();
+    if (!selText) return;
+    useAiCapture.getState().enqueueSelection({
+      text: selText,
+      pageId: usePages.getState().currentId,
+    });
+    window.dispatchEvent(new Event("mize:open-ai"));
+  };
+
+  return (
+    <Components.FormattingToolbar.Button
+      mainTooltip="Hỏi AI về đoạn đã chọn"
+      icon={<Sparkles className="h-3.5 w-3.5 text-indigo-500" strokeWidth={2} />}
+      onClick={handleAsk}
+    >
+      Hỏi AI
+    </Components.FormattingToolbar.Button>
+  );
+}
+
+function EditorFormattingToolbar() {
+  return (
+    <FormattingToolbar>
+      <AskAiToolbarButton key="ask-ai-button" />
+      <span
+        key="ask-ai-sep"
+        aria-hidden="true"
+        className="mx-0.5 h-4 w-px self-center bg-zinc-200 dark:bg-white/[0.12]"
+      />
+      {getFormattingToolbarItems()}
+    </FormattingToolbar>
+  );
+}
 import type { PageMeta } from "@/lib/pages/types";
 import {
   diffRemovedCards,
@@ -236,6 +294,7 @@ export function Editor({
 }) {
   const { pages, trash, refresh, select } = usePages();
   const { effective: effectiveTheme } = useTheme();
+  const { pref: pageWidthPref, setPref: setPageWidthPref } = usePageWidth();
   const [title, setTitle] = useState("");
   const [icon, setIcon] = useState<string | undefined>(undefined);
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
@@ -301,6 +360,7 @@ export function Editor({
   titleRef.current = title;
   const editorRef = useRef<EditorInstance | null>(null);
   editorRef.current = editor;
+  const editorCaptureRef = useRef<HTMLDivElement | null>(null);
   const lastSavedRef = useRef<{ title: string; body: string; cardIds: string[]; updated: string }>({
     title: "",
     body: "",
@@ -1017,6 +1077,20 @@ export function Editor({
               </>
             )}
           </button>
+          <button
+            type="button"
+            onClick={() => setPageWidthPref(nextPageWidthPref(pageWidthPref))}
+            aria-label={`Độ rộng trang: ${pageWidthLabel(pageWidthPref)}`}
+            title={`Độ rộng trang: ${pageWidthLabel(pageWidthPref)} (bấm để đổi)`}
+            className={`hidden h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[11.5px] font-medium transition sm:inline-flex ${
+              pageWidthPref !== "standard"
+                ? "border-indigo-300/80 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100/70 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-300 dark:hover:bg-indigo-500/25"
+                : "border-zinc-200/80 bg-white text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
+            }`}
+          >
+            <MoveHorizontal className="h-3.5 w-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
+            <span className="hidden md:inline">{pageWidthLabel(pageWidthPref)}</span>
+          </button>
           {tocItems.length >= 2 && (
             <div className="relative shrink-0">
               <button
@@ -1064,8 +1138,11 @@ export function Editor({
           )}
         </header>
 
-        <div className="mx-auto max-w-[740px] px-8 pb-28 pt-10 sm:px-14">
-          <div className="relative flex items-center gap-2.5">
+        <div
+          ref={editorCaptureRef}
+          className={`mx-auto w-full ${pageWidthContainerClass(pageWidthPref)} px-4 pb-28 pt-6 transition-[max-width] duration-200 sm:px-10 sm:pt-10 md:px-14`}
+        >
+          <div data-mize-capture-block="title" className="relative flex items-center gap-2.5">
             <button
               type="button"
               onClick={() => setIconPickerOpen((v) => !v)}
@@ -1099,7 +1176,7 @@ export function Editor({
               }}
               placeholder="Tiêu đề trang"
               aria-label="Tiêu đề trang"
-              className="min-w-0 flex-1 bg-transparent text-[32px] font-bold leading-tight tracking-[-0.025em] text-zinc-900 outline-none placeholder:text-zinc-300 dark:text-zinc-50 dark:placeholder:text-zinc-600"
+              className="min-w-0 flex-1 bg-transparent text-2xl font-bold leading-tight tracking-[-0.025em] text-zinc-900 outline-none placeholder:text-zinc-300 dark:text-zinc-50 dark:placeholder:text-zinc-600 sm:text-[32px]"
             />
             {iconPickerOpen && (
               <>
@@ -1236,7 +1313,8 @@ export function Editor({
             </div>
           ) : (
             <div className="mize-editor mt-4" aria-label="Nội dung trang">
-              <BlockNoteView editor={editor} theme={effectiveTheme} slashMenu={false}>
+              <BlockNoteView editor={editor} theme={effectiveTheme} slashMenu={false} formattingToolbar={false}>
+                <FormattingToolbarController formattingToolbar={EditorFormattingToolbar} />
                 <SuggestionMenuController triggerCharacter="/" getItems={getSlashItems} />
                 <SuggestionMenuController triggerCharacter="[[" getItems={getWikiLinkItems} />
               </BlockNoteView>
@@ -1390,6 +1468,7 @@ export function Editor({
             </div>
           </div>
         )}
+        <CaptureOverlay containerRef={editorCaptureRef} pageTitle={title} />
       </div>
     </PageCardActionsCtx.Provider>
   );

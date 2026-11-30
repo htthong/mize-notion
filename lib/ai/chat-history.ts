@@ -78,6 +78,49 @@ function getStorage(): Storage | null {
   return null;
 }
 
+export function dedupeMessagesById(messages: ChatUiMessage[]): ChatUiMessage[] {
+  const seen = new Set<string>();
+  return messages.map((m, idx) => {
+    const base = typeof m.id === "string" && m.id.trim() ? m.id.trim() : `msg-${idx}`;
+    let uniqueId = base;
+    let suffix = 1;
+    while (seen.has(uniqueId)) {
+      suffix += 1;
+      uniqueId = `${base}__${suffix}`;
+    }
+    seen.add(uniqueId);
+    return uniqueId === m.id ? m : { ...m, id: uniqueId };
+  });
+}
+
+export function canUseCachedSession(
+  cached: { messages: ChatUiMessage[]; input: string } | undefined,
+  expectedMessageCount: number
+): boolean {
+  return cached !== undefined && (cached.messages.length > 0 || expectedMessageCount === 0);
+}
+
+export function shouldSkipSessionReload(
+  activeId: string,
+  targetId: string,
+  currentMessageCount: number,
+  expectedMessageCount: number,
+  isLoading: boolean
+): boolean {
+  return (
+    activeId === targetId &&
+    !isLoading &&
+    (currentMessageCount > 0 || expectedMessageCount === 0)
+  );
+}
+
+export function shouldMintFreshSessionOnSend(
+  activeSessionId: string,
+  messagesOwnerSessionId: string | null
+): boolean {
+  return messagesOwnerSessionId !== activeSessionId;
+}
+
 function compactMessages(messages: ChatUiMessage[]): ChatUiMessage[] {
   if (messages.length === 0) return [];
   return prepareMessagesForStorage(
@@ -88,7 +131,7 @@ function compactMessages(messages: ChatUiMessage[]): ChatUiMessage[] {
 }
 
 function toRecords(messages: ChatUiMessage[]): ChatMessageRecord[] {
-  const compact = compactMessages(messages);
+  const compact = dedupeMessagesById(compactMessages(messages));
   return compact.map((m) => ({
     id: m.id,
     role: m.role,
@@ -103,15 +146,22 @@ function toRecords(messages: ChatUiMessage[]): ChatMessageRecord[] {
 }
 
 function parseRecords(records: ChatMessageRecord[]): ChatUiMessage[] {
-  return records
+  const parsed = records
     .map((r) => {
       try {
-        return JSON.parse(r.payloadJson) as ChatUiMessage;
+        const obj = JSON.parse(r.payloadJson);
+        if (!obj || typeof obj !== "object") return null;
+        const msg = obj as ChatUiMessage;
+        if (typeof msg.id !== "string" || !msg.id.trim()) {
+          return { ...msg, id: r.id };
+        }
+        return msg;
       } catch {
         return null;
       }
     })
     .filter((m): m is ChatUiMessage => m !== null);
+  return dedupeMessagesById(parsed);
 }
 
 function readLocalIndex(storage: Storage): ChatSessionSummary[] {
@@ -167,7 +217,7 @@ function migrateLegacyLocalStorage(storage: Storage) {
       }
       if (msgs.length === 0) continue;
 
-      const compact = compactMessages(msgs);
+      const compact = dedupeMessagesById(compactMessages(msgs));
       const now = new Date().toISOString();
       const firstTs =
         typeof compact[0]?.createdAt === "string"
@@ -224,7 +274,7 @@ export async function loadSessionMessages(sessionId: string): Promise<ChatUiMess
     const raw = storage.getItem(`${SESSION_MSG_PREFIX}${sessionId}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as ChatUiMessage[]) : [];
+    return Array.isArray(parsed) ? dedupeMessagesById(parsed as ChatUiMessage[]) : [];
   } catch {
     return [];
   }
@@ -254,7 +304,7 @@ export async function saveSessionMessages(
     return null;
   }
 
-  const compact = compactMessages(messages);
+  const compact = dedupeMessagesById(compactMessages(messages));
   const now = new Date().toISOString();
   const prev = index.find((s) => s.id === sessionId);
   const summary: ChatSessionSummary = {

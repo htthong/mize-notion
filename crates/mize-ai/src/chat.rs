@@ -9,15 +9,18 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 use uuid::Uuid;
 
+use mize_domain::text::extract_image_refs;
 use mize_domain::{AiWorkspacePort, DomainError};
 
 use crate::prompt::{
-    build_context_block, build_opencode_headers, build_static_system_prompt, build_tree_snapshot,
-    truncate_body, BODY_CONTEXT_LIMIT, TREE_SNAPSHOT_LIMIT,
+    build_context_block_with_images, build_opencode_headers, build_static_system_prompt,
+    build_tree_snapshot, truncate_body, BODY_CONTEXT_LIMIT, TREE_SNAPSHOT_LIMIT,
 };
-use crate::tools::{execute_tool, tool_definitions};
+use crate::tools::{execute_tool_with_media, tool_definitions, ToolInjectedImage};
+use crate::vision::{optimize_image_data_url, prepare_vision_image, VISION_MAX_DIM};
 
-pub const MAX_STEPS: usize = 5;
+pub const MAX_STEPS: usize = 12;
+pub const MAX_AUTO_PAGE_IMAGES: usize = 4;
 pub const DEFAULT_MODEL: &str = "gpt-4o-mini";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,6 +87,8 @@ pub struct AiChatRequest {
     pub page_id: Option<String>,
     #[serde(default = "default_true")]
     pub include_tree: bool,
+    #[serde(default = "default_true")]
+    pub include_page_images: bool,
     pub session_id: Option<String>,
     pub messages: Vec<IncomingChatMessage>,
 }
@@ -132,10 +137,11 @@ fn decode_text_data_url(url: &str) -> Option<String> {
     }
 }
 
-fn build_openai_messages(
+pub fn build_openai_messages(
     system_prompt: &str,
     context_block: &str,
     incoming: &[IncomingChatMessage],
+    preloaded_images: &[(String, String)],
 ) -> Vec<Value> {
     let mut out = Vec::with_capacity(incoming.len() + 1);
     out.push(json!({
@@ -162,7 +168,7 @@ fn build_openai_messages(
             for att in atts {
                 let ct = att.content_type.as_deref().unwrap_or("");
                 if ct.starts_with("image/") && att.url.starts_with("data:image/") {
-                    image_urls.push(att.url.clone());
+                    image_urls.push(optimize_image_data_url(&att.url));
                 } else if ct.starts_with("text/") && att.url.starts_with("data:") {
                     if let Some(decoded) = decode_text_data_url(&att.url) {
                         if !text.is_empty() {
@@ -172,6 +178,18 @@ fn build_openai_messages(
                     }
                 }
             }
+        }
+
+        if Some(idx) == last_user_idx && !preloaded_images.is_empty() {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str("[ẢNH TRONG TRANG HIỆN TẠI ĐƯỢC ĐÍNH KÈM TRỰC QUAN]\n");
+            for (label, data_url) in preloaded_images {
+                text.push_str(&format!("- {label}\n"));
+                image_urls.push(data_url.clone());
+            }
+            text.push_str("[/ẢNH TRONG TRANG HIỆN TẠI]");
         }
 
         if role == "user" && !image_urls.is_empty() {
@@ -309,6 +327,39 @@ where
         build_tree_snapshot(&[], TREE_SNAPSHOT_LIMIT)
     };
 
+    let page_image_refs = detail
+        .as_ref()
+        .map(|d| extract_image_refs(&d.body))
+        .unwrap_or_default();
+
+    let mut preloaded_images: Vec<(String, String)> = Vec::new();
+    if request.include_page_images {
+        if let Some(d) = &detail {
+            for img_ref in &page_image_refs {
+                if preloaded_images.len() >= MAX_AUTO_PAGE_IMAGES {
+                    break;
+                }
+                if let Ok(Some(asset)) = app.read_page_asset(&d.meta.id, &img_ref.file_name).await {
+                    if !asset.mime.starts_with("image/") {
+                        continue;
+                    }
+                    let mime = asset.mime.clone();
+                    let bytes = asset.bytes;
+                    if let Ok(Ok(prepared)) = tokio::task::spawn_blocking(move || {
+                        prepare_vision_image(&bytes, Some(&mime), VISION_MAX_DIM)
+                    })
+                    .await
+                    {
+                        preloaded_images.push((
+                            format!("./assets/{}", img_ref.file_name),
+                            prepared.data_url,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     let current_body_snap = detail
         .as_ref()
         .map(|d| truncate_body(&d.body, BODY_CONTEXT_LIMIT));
@@ -317,9 +368,11 @@ where
         _ => None,
     };
 
-    let context_block = build_context_block(&tree, current_ctx, view.trash.len());
+    let context_block =
+        build_context_block_with_images(&tree, current_ctx, &page_image_refs, view.trash.len());
     let system_prompt = build_static_system_prompt();
-    let mut conversation = build_openai_messages(system_prompt, &context_block, &request.messages);
+    let mut conversation =
+        build_openai_messages(system_prompt, &context_block, &request.messages, &preloaded_images);
 
     let trimmed_base = config.base_url.trim();
     let base = if trimmed_base.is_empty() {
@@ -449,6 +502,7 @@ where
 
         let mut assistant_tool_calls = Vec::new();
         let mut tool_result_msgs = Vec::new();
+        let mut step_injected_images: Vec<ToolInjectedImage> = Vec::new();
 
         for (_, tc) in tool_calls {
             let call_id = if tc.id.is_empty() {
@@ -465,7 +519,13 @@ where
                 args: parsed_args.clone(),
             });
 
-            let result = execute_tool(app, &tc.name, parsed_args).await;
+            let tool_out = execute_tool_with_media(app, &tc.name, parsed_args).await;
+            let result = tool_out.result;
+            for img in tool_out.injected_images {
+                if step_injected_images.len() < 6 {
+                    step_injected_images.push(img);
+                }
+            }
 
             emit(AiStreamEvent::ToolResult {
                 tool_call_id: call_id.clone(),
@@ -495,6 +555,32 @@ where
             "tool_calls": assistant_tool_calls,
         }));
         conversation.extend(tool_result_msgs);
+
+        if !step_injected_images.is_empty() {
+            let labels: Vec<&str> = step_injected_images
+                .iter()
+                .map(|i| i.label.as_str())
+                .collect();
+            let mut img_parts = Vec::with_capacity(step_injected_images.len() + 1);
+            img_parts.push(json!({
+                "type": "text",
+                "text": format!(
+                    "[Ảnh vừa đọc từ tool: {}]",
+                    labels.join(", ")
+                ),
+            }));
+            for img in step_injected_images {
+                img_parts.push(json!({
+                    "type": "image_url",
+                    "image_url": { "url": img.data_url },
+                }));
+            }
+            conversation.push(json!({
+                "role": "user",
+                "content": img_parts,
+            }));
+        }
+
         emit(AiStreamEvent::StepFinish { step });
     }
 
