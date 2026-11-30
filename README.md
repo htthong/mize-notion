@@ -110,9 +110,8 @@ node scripts/verify-seed.mjs  # Check sample notes consistency
 Things I'm planning to build next, roughly ordered by priority:
 
 ### High priority
-- [ ] **In-app user guide & onboarding** — Offline quick-start guide, keyboard shortcuts cheatsheet (`?` button, `Ctrl+K`, `F1` / `Ctrl+/`), and a gentle welcome flow for empty workspaces.
 - [ ] **Multi-language support (i18n)** — Add English UI & AI prompts alongside Vietnamese, with a language switcher in Settings.
-- [ ] **AI image reading & region capture** — Let the AI inspect images embedded in the current note (`./assets/`) and attached documents (`DOCX`/`PPTX`/`PDF`), plus capture a selected area/block of a note as an image straight into chat.
+- [x] **AI image reading, document render/crop & region capture** — Let the AI inspect images embedded in the current note (`./assets/`) and attached documents (`DOCX`/`PPTX`/`PDF`/`XLSX` with local SHA-256 document cache), render and crop document figures straight into notes, plus capture a selected area/block of a note as an image into chat.
 - [ ] **Complete automatic GitHub sync triggers** — Sync automatically on window focus (throttled), on `Ctrl+S`, and flush cleanly before closing the app.
 - [ ] **Calendar & daily tasks (separate `tasks/` folder)** — Standalone Markdown task files synced to GitHub without touching `pages/`, two-way links with notes (`[[task:...]]` / `/task` + related tasks footer), and Today / Overdue / Inbox / Month & Week views.
 - [ ] **AI scheduling assistant** — Dedicated AI tools to create tasks from natural language, extract action items from the current note, review today's schedule, and reschedule unfinished tasks (with confirmation for destructive changes).
@@ -127,6 +126,7 @@ Things I'm planning to build next, roughly ordered by priority:
 - [ ] **Pinned favorites & frontmatter `#tags`** — Pin key pages to the top of the tree and filter by tag in `Ctrl+K`.
 - [ ] **Tablet layout polish** — `h-dvh`, smoother portrait/landscape transitions, merged topbar header, touch/stylus-sized controls, and better AI popover placement.
 - [ ] **Unified notification system** — Shared notification layer with native OS notifications, an in-app inbox, and optional minimize-to-system-tray background mode for reminders.
+- [ ] **Multi-provider AI prompt caching** — Explicit prompt caching for Anthropic/Claude and OpenRouter (`cache_control`), `prompt_cache_key` for OpenAI, and cached-token usage tracking across multi-step tool calls.
 
 ### Low priority
 - [ ] **Image upload progress & inline retry** — Blur placeholder with `%` progress and an in-block retry button if saving fails.
@@ -140,6 +140,7 @@ Things I'm planning to build next, roughly ordered by priority:
 - [ ] **Mermaid diagrams & LaTeX math** — Render `mermaid` blocks and KaTeX formulas right inside the editor while keeping plain Markdown on disk.
 - [ ] **In-app auto-updater** — Signed updates via `tauri-plugin-updater` and GitHub Releases (Windows NSIS & Linux AppImage), with a fallback release link for `.deb`.
 - [ ] **Mobile touch polish** — `h-dvh` + safe-area insets, merged mobile header, larger touch targets, toast placement above the bottom tab bar, and Sync/Theme controls in the mobile Tree tab.
+- [ ] **In-app user guide & onboarding** — Offline quick-start guide, keyboard shortcuts cheatsheet (`?` button, `Ctrl+K`, `F1` / `Ctrl+/`), and a gentle welcome flow for empty workspaces.
 
 ### Later / Long-term
 - [ ] **Android app** — Reuse the Rust workspace crates via Tauri Mobile or UniFFI.

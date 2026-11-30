@@ -110,9 +110,8 @@ node scripts/verify-seed.mjs  # Kiểm tra tính nhất quán của dữ liệu 
 Những tính năng mình dự định làm tiếp, xếp theo mức độ ưu tiên:
 
 ### Ưu tiên cao
-- [ ] **Hướng dẫn sử dụng tích hợp trong app** — Hướng dẫn bắt đầu nhanh chạy offline, bảng phím tắt (nút `?`, `Ctrl+K`, `F1` / `Ctrl+/`) và màn hình làm quen nhẹ khi workspace còn trống.
 - [ ] **Đa ngôn ngữ (i18n)** — Bổ sung giao diện và ngữ cảnh AI bằng Tiếng Anh bên cạnh Tiếng Việt, có bộ chọn ngôn ngữ trong Cài đặt.
-- [ ] **AI đọc ảnh trong trang/tệp & chụp vùng thành ảnh** — Cho phép AI đọc ảnh nhúng trong `./assets/` và tệp đính kèm (`DOCX`/`PPTX`/`PDF`), kèm chế độ khoanh vùng/block trên trang chụp thành ảnh gửi thẳng vào khung chat.
+- [x] **AI đọc ảnh trong trang/tệp, render/cắt tài liệu & chụp vùng thành ảnh** — Cho phép AI đọc ảnh nhúng trong `./assets/` và tệp đính kèm (`DOCX`/`PPTX`/`PDF`/`XLSX` kèm cache tài liệu SHA-256 cục bộ), render và cắt khung hình từ tài liệu chèn thẳng vào trang, kèm chế độ khoanh vùng/block trên trang chụp thành ảnh gửi vào khung chat.
 - [ ] **Hoàn thiện các mốc tự động đồng bộ GitHub** — Tự sync khi cửa sổ focus trở lại (có throttle), khi nhấn `Ctrl+S`, và lưu/sync an toàn trước khi đóng app.
 - [ ] **Lịch & quản lý Task trong ngày (thư mục `tasks/` riêng)** — Lưu mỗi task thành file Markdown độc lập (không đụng tới `pages/` cũ), đồng bộ GitHub, liên kết 2 chiều với trang ghi chú (`[[task:...]]` / `/task` + mục *Task liên quan* cuối trang), góc nhìn Hôm nay / Quá hạn / Inbox / Lịch tháng & tuần.
 - [ ] **Trợ lý AI đặt lịch & quản lý Task** — Bộ tool AI giúp đặt lịch bằng ngôn ngữ tự nhiên, trích xuất đầu việc từ trang đang mở, xem lịch trong ngày và dời lịch hàng loạt (luôn xác nhận trước khi xóa).
@@ -127,6 +126,7 @@ Những tính năng mình dự định làm tiếp, xếp theo mức độ ưu t
 - [ ] **Ghim trang yêu thích & nhãn `#tag` trong frontmatter** — Ghim các trang hay dùng lên đầu cây và lọc theo `#tag` trong `Ctrl+K`.
 - [ ] **Tối ưu giao diện Tablet** — Dùng `h-dvh`, xoay ngang/dọc mượt, gộp 2 thanh header chồng nhau, tăng kích thước nút chạm cho cảm ứng/bút stylus và tối ưu vị trí khung AI.
 - [ ] **Hệ thống Thông báo dùng chung** — Hỗ trợ thông báo gốc của hệ điều hành (OS Notification), hộp thông báo trong app và tùy chọn thu gọn xuống khay hệ thống (System Tray) để nhận nhắc hẹn.
+- [ ] **Prompt Caching đa nhà cung cấp cho AI** — Hỗ trợ cache prompt cho Anthropic/Claude và OpenRouter (`cache_control`), truyền `prompt_cache_key` cho OpenAI và theo dõi lượng token trúng cache khi chạy nhiều lượt tool.
 
 ### Ưu tiên thấp
 - [ ] **Tiến trình upload ảnh & thử lại tại chỗ** — Hiện placeholder mờ kèm `%` đang tải và nút thử lại ngay trên block ảnh nếu lưu lỗi.
@@ -140,6 +140,7 @@ Những tính năng mình dự định làm tiếp, xếp theo mức độ ưu t
 - [ ] **Biểu đồ Mermaid & công thức toán LaTeX/KaTeX** — Render trực tiếp trong Editor nhưng vẫn giữ Markdown chuẩn trên đĩa.
 - [ ] **Kiểm tra & tự cập nhật trong app** — Tích hợp `tauri-plugin-updater` ký số qua GitHub Releases (hỗ trợ tự cập nhật cho Windows NSIS và Linux AppImage, fallback mở link tải cho `.deb`).
 - [ ] **Tối ưu giao diện Mobile & cảm ứng** — `h-dvh` + safe-area, gộp header trên tab Trang, tăng vùng chạm, tránh toast đè tab bar đáy và hiển thị Sync/Theme trong tab Cây.
+- [ ] **Hướng dẫn sử dụng tích hợp trong app** — Hướng dẫn bắt đầu nhanh chạy offline, bảng phím tắt (nút `?`, `Ctrl+K`, `F1` / `Ctrl+/`) và màn hình làm quen nhẹ khi workspace còn trống.
 
 ### Dài hạn
 - [ ] **Ứng dụng Android** — Tái sử dụng lõi Rust qua Tauri Mobile hoặc UniFFI.
