@@ -110,6 +110,8 @@ describe("release-version helpers", () => {
     expect(notes).toContain("Thay đổi từ `v0.1.0` đến `v0.2.0`:");
     expect(notes).toContain("### Features\n- feat(ui): add wide page option");
     expect(notes).toContain("### Fixes\n- fix(sync): handle empty branch");
+    expect(notes).toContain("gh attestation verify");
+    expect(notes).toContain("SHA256SUMS.txt");
     expect(notes).not.toContain("Merge pull request");
     expect(notes).not.toContain("docs: update readme");
   });

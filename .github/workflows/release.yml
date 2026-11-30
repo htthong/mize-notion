@@ -20,11 +20,13 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify:
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.resolve-version.outputs.version }}
       tag: ${{ steps.resolve-version.outputs.tag }}
@@ -77,6 +79,10 @@ jobs:
 
   build-tauri:
     needs: verify
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -119,6 +125,7 @@ jobs:
         run: node scripts/release-version.mjs --apply
 
       - name: Build Tauri app and upload to Draft Release
+        id: tauri-build
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -130,3 +137,93 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Generate platform SHA-256 checksums
+        env:
+          ARTIFACT_PATHS: ${{ steps.tauri-build.outputs.artifactPaths }}
+        run: node scripts/release-checksums.mjs --from-env --out "checksums-${{ matrix.platform }}.txt"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-checksums: checksums-${{ matrix.platform }}.txt
+
+      - name: Upload platform checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: checksums-${{ matrix.platform }}
+          path: checksums-${{ matrix.platform }}.txt
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-checksums:
+    needs: [verify, build-tauri]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - name: Download platform checksums
+        uses: actions/download-artifact@v4
+        with:
+          pattern: checksums-*
+          path: checksums-artifacts
+          merge-multiple: true
+
+      - name: Merge SHA256SUMS.txt
+        run: node scripts/release-checksums.mjs --merge checksums-artifacts --out SHA256SUMS.txt
+
+      - name: Attest SHA256SUMS.txt build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: SHA256SUMS.txt
+
+      - name: Upload SHA256SUMS.txt to Draft Release
+        uses: actions/github-script@v7
+        env:
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+        with:
+          script: |
+            const fs = require("node:fs");
+            const tag = process.env.RELEASE_TAG;
+            const { owner, repo } = context.repo;
+            const { data: releases } = await github.rest.repos.listReleases({
+              owner,
+              repo,
+              per_page: 30,
+            });
+            const matching = releases.filter((r) => r.tag_name === tag);
+            const release = matching.find((r) => r.draft) ?? matching[0];
+            if (!release) {
+              core.setFailed(`Release not found for tag ${tag}`);
+              return;
+            }
+            const existing = (release.assets ?? []).find((a) => a.name === "SHA256SUMS.txt");
+            if (existing) {
+              await github.rest.repos.deleteReleaseAsset({
+                owner,
+                repo,
+                asset_id: existing.id,
+              });
+            }
+            const data = fs.readFileSync("SHA256SUMS.txt");
+            await github.rest.repos.uploadReleaseAsset({
+              owner,
+              repo,
+              release_id: release.id,
+              name: "SHA256SUMS.txt",
+              data,
+              headers: {
+                "content-type": "text/plain; charset=utf-8",
+                "content-length": data.length,
+              },
+            });
