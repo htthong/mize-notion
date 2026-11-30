@@ -7,6 +7,28 @@ const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)$/;
 const STRICT_TAG_RE = /^v\d+\.\d+\.\d+$/;
 const DEFAULT_INSTALLER_NOTE =
   "Bộ cài đặt tự động build từ nhánh `production` (Windows `.exe`/`.msi`, Linux `.AppImage`/`.deb`, macOS `.dmg`).";
+const DEFAULT_VERIFICATION_NOTE = [
+  "### Xác minh bộ cài (Verification)",
+  "",
+  "Toàn bộ bộ cài được build công khai trên GitHub Actions, đi kèm file checksum `SHA256SUMS.txt` và chứng thực nguồn gốc SLSA (Build Provenance):",
+  "",
+  "```bash",
+  "# 1. Xác minh bộ cài được build trực tiếp từ GitHub Actions của repo này (cần GitHub CLI)",
+  "gh attestation verify <installer-file> --repo htthong/mize-notion",
+  "",
+  "# 2. Kiểm tra mã băm SHA-256 (Linux / macOS)",
+  "sha256sum -c SHA256SUMS.txt --ignore-missing",
+  "shasum -a 256 -c SHA256SUMS.txt --ignore-missing",
+  "```",
+  "",
+  "Trên Windows PowerShell, bạn có thể đối chiếu mã băm với `SHA256SUMS.txt` bằng:",
+  "",
+  "```powershell",
+  "Get-FileHash <installer-file> -Algorithm SHA256",
+  "```",
+  "",
+  "> **Lưu ý lần chạy đầu:** Trong thời gian chờ hoàn tất chứng chỉ ký số cho Windows/macOS, hệ điều hành có thể hiện cảnh báo nhà phát hành chưa xác minh (Windows SmartScreen: *More info → Run anyway*; macOS Gatekeeper: *System Settings → Privacy & Security → Open Anyway*). Hãy luôn kiểm tra `gh attestation verify` hoặc `SHA256SUMS.txt` trước khi mở.",
+].join("\n");
 
 export function parseSemver(raw) {
   const trimmed = String(raw ?? "").trim();
@@ -143,7 +165,7 @@ export function buildReleaseNotes({ version, baseTag, commits }) {
     sections.push("", "### Other Changes", ...other);
   }
 
-  sections.push("", DEFAULT_INSTALLER_NOTE);
+  sections.push("", DEFAULT_INSTALLER_NOTE, "", DEFAULT_VERIFICATION_NOTE);
   return sections.join("\n");
 }
 
