@@ -144,7 +144,7 @@ jobs:
         run: node scripts/release-checksums.mjs --from-env --out "checksums-${{ matrix.platform }}.txt"
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-checksums: checksums-${{ matrix.platform }}.txt
 
@@ -183,7 +183,7 @@ jobs:
         run: node scripts/release-checksums.mjs --merge checksums-artifacts --out SHA256SUMS.txt
 
       - name: Attest SHA256SUMS.txt build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: SHA256SUMS.txt
 
