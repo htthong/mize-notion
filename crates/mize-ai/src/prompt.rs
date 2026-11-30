@@ -7,7 +7,7 @@ use mize_domain::{MainFrontmatter, PageMeta};
 
 pub const TREE_SNAPSHOT_LIMIT: usize = 100;
 pub const BODY_CONTEXT_LIMIT: usize = 8000;
-pub const CLIENT_USER_AGENT: &str = "Mize-Notion/0.1.0";
+pub const CLIENT_USER_AGENT: &str = concat!("Mize-Notion/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
