@@ -4,6 +4,7 @@ pub mod notifications;
 pub mod secrets;
 pub mod settings;
 pub mod sync;
+pub mod tasks;
 
 pub use app::MizeApp;
 pub use mize_ai::{

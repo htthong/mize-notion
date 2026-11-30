@@ -6,12 +6,26 @@ import { getMizeClient } from "@/src/client";
 import type { SecretFinding } from "@/src/client/MizeClient";
 import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
+import { useWorkspaceView } from "@/store/useWorkspaceView";
 
 interface GroupedFindings {
   path: string;
   pageId?: string;
   title: string;
   findings: SecretFinding[];
+}
+
+export function openSecretWarningPage(
+  pageId: string,
+  select: (id: string | null) => void,
+  close: () => void
+): void {
+  select(pageId);
+  useWorkspaceView.getState().openPage();
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("mize:open-main-view"));
+  }
+  close();
 }
 
 export function SyncSecretWarningModal() {
@@ -154,10 +168,7 @@ export function SyncSecretWarningModal() {
                     {g.pageId ? (
                       <button
                         type="button"
-                        onClick={() => {
-                          select(g.pageId!);
-                          handleClose();
-                        }}
+                        onClick={() => openSecretWarningPage(g.pageId!, select, handleClose)}
                         title="Mở trang này để chỉnh sửa"
                         className="inline-flex max-w-full items-center gap-1 text-left text-[13px] font-semibold text-zinc-900 transition hover:text-indigo-600 dark:text-zinc-100 dark:hover:text-indigo-400"
                       >

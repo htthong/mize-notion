@@ -5,6 +5,7 @@ import { Bell, Check, Clock, X } from "lucide-react";
 import { computeSnoozeIso, formatReminderRelative } from "@/lib/notifications/sound";
 import { useNotifications } from "@/store/useNotifications";
 import { usePages } from "@/store/usePages";
+import { useTasks } from "@/store/useTasks";
 import {
   ReminderTargetChip,
   formatReminderLocalTime,
@@ -30,6 +31,7 @@ export function NotificationOverlays() {
   const closeMissedPopup = useNotifications((s) => s.closeMissedPopup);
   const openTarget = useNotifications((s) => s.openTarget);
   const pages = usePages((s) => s.pages);
+  const tasks = useTasks((s) => s.tasks);
 
   useEffect(() => {
     if (missedPopup.length === 0) return;
@@ -57,7 +59,7 @@ export function NotificationOverlays() {
         >
           {liveToasts.map((item) => {
             const localTime = formatReminderLocalTime(item.fireAt);
-            const targetLabel = resolveReminderTargetLabel(item, pages);
+            const targetLabel = resolveReminderTargetLabel(item, pages, tasks);
 
             return (
               <div
@@ -176,7 +178,7 @@ export function NotificationOverlays() {
                 const localTime = formatReminderLocalTime(item.fireAt);
                 const relative = formatReminderRelative(item.fireAt);
                 const timeMeta = [localTime, relative].filter(Boolean).join(" · ");
-                const targetLabel = resolveReminderTargetLabel(item, pages);
+                const targetLabel = resolveReminderTargetLabel(item, pages, tasks);
 
                 return (
                   <li

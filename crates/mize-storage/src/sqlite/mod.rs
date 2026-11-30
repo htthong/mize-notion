@@ -3,6 +3,7 @@ mod pages;
 mod reminders;
 mod search;
 mod sync_state;
+mod tasks;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -131,6 +132,24 @@ fn init_schema(conn: &Connection) -> Result<(), DomainError> {
         );
         CREATE INDEX IF NOT EXISTS idx_reminders_status_fire
             ON reminders(status, fire_at);
+
+        CREATE TABLE IF NOT EXISTS tasks (
+            id           TEXT PRIMARY KEY,
+            file_name    TEXT NOT NULL UNIQUE,
+            title        TEXT NOT NULL,
+            title_folded TEXT NOT NULL,
+            status       TEXT NOT NULL,
+            due_date     TEXT,
+            due_time     TEXT,
+            reminder_at  TEXT,
+            page_id      TEXT,
+            notes        TEXT NOT NULL DEFAULT '',
+            completed_at TEXT,
+            created_at   TEXT NOT NULL,
+            updated_at   TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_tasks_status_due ON tasks(status, due_date, due_time);
+        CREATE INDEX IF NOT EXISTS idx_tasks_page_id ON tasks(page_id);
         "#,
     )
     .map_err(db_err)?;

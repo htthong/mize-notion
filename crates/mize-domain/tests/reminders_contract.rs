@@ -457,6 +457,19 @@ async fn snooze_rejects_past_time_and_resets_popup_acked() {
         Some("2026-11-30T08:30:00.000Z")
     );
     assert_eq!(snoozed.fire_at, "2026-11-30T10:15:00.000Z");
+
+    clock.set("2026-11-30T10:16:00Z");
+    let snoozed_twice = svc
+        .snooze(&item.id, "2026-11-30T18:00:00+07:00")
+        .await
+        .unwrap();
+    assert_eq!(snoozed_twice.status, ReminderStatus::Scheduled);
+    assert!(!snoozed_twice.popup_acked);
+    assert_eq!(
+        snoozed_twice.snoozed_from.as_deref(),
+        Some("2026-11-30T08:30:00.000Z")
+    );
+    assert_eq!(snoozed_twice.fire_at, "2026-11-30T11:00:00.000Z");
 }
 
 #[tokio::test]

@@ -34,6 +34,7 @@ export type {
   ChatSessionSummary,
   ChatToolInvocation,
   ChatUiMessage,
+  CreateTaskInput,
   DocumentRenderRequest,
   DocumentRenderResponse,
   ExtractedDocumentImage,
@@ -51,5 +52,10 @@ export type {
   PublicSyncSettings,
   RebuildResult,
   SettingsPatch,
+  TaskFilter,
+  TaskItem,
+  TasksClient,
+  TaskStatus,
   UnusedAssetItem,
+  UpdateTaskInput,
 } from "./MizeClient";

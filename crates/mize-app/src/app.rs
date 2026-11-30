@@ -12,10 +12,11 @@ use mize_domain::{
     IndexView, MediaInput, MediaMaintenance, MediaStore, NotificationChannel, PageAssetData,
     PageAssetInfo, PageDetail, PageMeta, PageService, PageStore, PublicSettings, RandomIdGenerator,
     RebuildStats, ReminderService, RenderedDocumentImage, SecretStore, SettingsPatch, SyncState,
-    SystemClock, TrashEntry, UnusedAssetItem,
+    SystemClock, TaskFilter, TaskIndexCache, TaskService, TaskStore, TrashEntry, UnusedAssetItem,
 };
 use mize_storage::{
-    browse_dir, make_dir, FsChatFileCache, FsMediaStore, FsPageStore, SqliteIndexCache,
+    browse_dir, make_dir, FsChatFileCache, FsMediaStore, FsPageStore, FsTaskStore,
+    SqliteIndexCache,
 };
 
 use crate::notifications::InAppNotificationChannel;
@@ -27,6 +28,9 @@ pub(crate) struct WorkspaceRuntime {
     pub(crate) root: PathBuf,
     pub(crate) cache: Arc<SqliteIndexCache>,
     pub(crate) pages: PageService,
+    #[allow(dead_code)]
+    pub(crate) fs_tasks: Arc<FsTaskStore>,
+    pub(crate) tasks: TaskService,
     pub(crate) media: FsMediaStore,
     pub(crate) chat_cache: FsChatFileCache,
     pub(crate) reminders: ReminderService,
@@ -35,6 +39,7 @@ pub(crate) struct WorkspaceRuntime {
 impl WorkspaceRuntime {
     async fn open(root: PathBuf) -> Result<Self, DomainError> {
         let fs_pages = Arc::new(FsPageStore::new(&root));
+        let fs_tasks = Arc::new(FsTaskStore::new(&root));
         let cache = Arc::new(SqliteIndexCache::open(&root)?);
 
         // Seamless upgrade from v2: if SQLite cache is empty while disk folders exist, rebuild once.
@@ -47,11 +52,25 @@ impl WorkspaceRuntime {
             }
         }
 
+        if TaskIndexCache::list_tasks(cache.as_ref(), &TaskFilter::default())
+            .await?
+            .is_empty()
+            && !fs_tasks.list_task_files().await?.is_empty()
+        {
+            TaskIndexCache::rebuild_tasks(cache.as_ref()).await?;
+        }
+
         let clock: Arc<dyn mize_domain::Clock> = Arc::new(SystemClock);
         let ids: Arc<dyn mize_domain::IdGenerator> = Arc::new(RandomIdGenerator);
         let pages = PageService::new(
             fs_pages.clone(),
             fs_pages.clone(),
+            cache.clone(),
+            clock.clone(),
+            ids.clone(),
+        );
+        let tasks = TaskService::new(
+            fs_tasks.clone(),
             cache.clone(),
             clock.clone(),
             ids.clone(),
@@ -64,6 +83,8 @@ impl WorkspaceRuntime {
             root,
             cache,
             pages,
+            fs_tasks,
+            tasks,
             media,
             chat_cache,
             reminders,
@@ -120,6 +141,7 @@ impl MizeApp {
         let initial_settings = settings_mgr.load_and_migrate(secrets.as_ref()).await;
         let root = settings_mgr.resolve_root(&initial_settings);
         let rt = WorkspaceRuntime::open(root).await?;
+        Self::reconcile_task_reminders_runtime(&rt).await?;
         rt.reminders.sweep_missed_on_startup().await?;
         let has_gh_token = secrets
             .get(SECRET_GITHUB_TOKEN)
@@ -284,13 +306,18 @@ impl MizeApp {
     }
 
     pub async fn rebuild_index(&self) -> Result<RebuildStats, DomainError> {
-        let _guard = self.write_lock.lock().await;
-        let rt = self.runtime.read().await;
-        let stats = rt.cache.rebuild().await?;
+        let (stats, reminders_changed) = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            let stats = rt.cache.rebuild().await?;
+            let reminders_changed = Self::reconcile_task_reminders_runtime(&rt).await?;
+            (stats, reminders_changed)
+        };
         self.event_sink.emit(AppEvent::PagesChanged {
             reason: "rebuild".to_string(),
             touched_ids: Vec::new(),
         });
+        self.emit_tasks_changed(reminders_changed);
         Ok(stats)
     }
 
@@ -413,6 +440,7 @@ impl MizeApp {
             let cur_root = self.runtime.read().await.root.clone();
             if next_root != cur_root {
                 let new_rt = WorkspaceRuntime::open(next_root).await?;
+                Self::reconcile_task_reminders_runtime(&new_rt).await?;
                 new_rt.reminders.sweep_missed_on_startup().await?;
                 let mut rt_guard = self.runtime.write().await;
                 *rt_guard = new_rt;
@@ -427,8 +455,7 @@ impl MizeApp {
         };
 
         if root_changed {
-            self.reminder_notify.notify_one();
-            self.event_sink.emit(AppEvent::NotificationsChanged);
+            self.emit_tasks_changed(true);
         }
 
         self.refresh_sync_state_from_settings(&next).await;
@@ -498,15 +525,17 @@ impl MizeApp {
     }
 
     pub async fn handle_external_fs_change(&self, _paths: Vec<PathBuf>) -> Result<(), DomainError> {
-        {
+        let reminders_changed = {
             let _guard = self.write_lock.lock().await;
             let rt = self.runtime.read().await;
             rt.cache.rebuild().await?;
-            self.event_sink.emit(AppEvent::PagesChanged {
-                reason: "watcher".to_string(),
-                touched_ids: Vec::new(),
-            });
-        }
+            Self::reconcile_task_reminders_runtime(&rt).await?
+        };
+        self.event_sink.emit(AppEvent::PagesChanged {
+            reason: "watcher".to_string(),
+            touched_ids: Vec::new(),
+        });
+        self.emit_tasks_changed(reminders_changed);
         self.notify_workspace_mutated().await;
         Ok(())
     }

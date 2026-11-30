@@ -29,8 +29,10 @@ impl WorkspaceWatcher {
     {
         let pages_dir = root.join("pages");
         let trash_dir = root.join(".trash");
+        let tasks_dir = root.join("tasks");
         fs::create_dir_all(&pages_dir).map_err(|e| DomainError::Io(e.to_string()))?;
         fs::create_dir_all(&trash_dir).map_err(|e| DomainError::Io(e.to_string()))?;
+        fs::create_dir_all(&tasks_dir).map_err(|e| DomainError::Io(e.to_string()))?;
 
         let cb = Arc::new(on_change);
         let mut debouncer = new_debouncer(
@@ -58,6 +60,10 @@ impl WorkspaceWatcher {
             .watcher()
             .watch(&trash_dir, RecursiveMode::Recursive)
             .map_err(|e| DomainError::Io(format!("watch trash failed: {e}")))?;
+        debouncer
+            .watcher()
+            .watch(&tasks_dir, RecursiveMode::Recursive)
+            .map_err(|e| DomainError::Io(format!("watch tasks failed: {e}")))?;
 
         Ok(Self {
             _debouncer: debouncer,

@@ -234,6 +234,13 @@ pub fn run() {
             commands::notifications::notifications_ack_popup,
             commands::notifications::notifications_delete,
             commands::notifications::notifications_schedule_test,
+            commands::tasks::tasks_list,
+            commands::tasks::tasks_get,
+            commands::tasks::tasks_create,
+            commands::tasks::tasks_update,
+            commands::tasks::tasks_toggle,
+            commands::tasks::tasks_reschedule_overdue,
+            commands::tasks::tasks_delete,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mize-Notion Desktop");

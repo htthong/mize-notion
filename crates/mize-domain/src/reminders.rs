@@ -254,7 +254,9 @@ impl ReminderService {
             .await?
             .ok_or_else(|| DomainError::NotFound(format!("reminder not found: {id}")))?;
 
-        item.snoozed_from = Some(item.fire_at.clone());
+        if item.snoozed_from.is_none() {
+            item.snoozed_from = Some(item.fire_at.clone());
+        }
         item.fire_at = format_utc(new_dt);
         item.status = ReminderStatus::Scheduled;
         item.popup_acked = false;
@@ -316,6 +318,14 @@ impl ReminderService {
 
     pub async fn delete(&self, id: &str) -> Result<(), DomainError> {
         self.store.delete_reminder(id).await
+    }
+
+    pub async fn find_by_source_key(&self, key: &str) -> Result<Option<ReminderItem>, DomainError> {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        self.store.find_by_source_key(trimmed).await
     }
 
     pub async fn delete_by_source_key(&self, key: &str) -> Result<bool, DomainError> {

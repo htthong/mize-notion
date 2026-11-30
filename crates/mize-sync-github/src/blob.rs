@@ -61,7 +61,8 @@ pub fn git_blob_sha1(rel_path: &str, raw: &[u8]) -> String {
 
 pub fn is_synced_rel_path(rel_path: &str) -> bool {
     let p = rel_path.trim();
-    if p.is_empty()
+    if p != rel_path
+        || p.is_empty()
         || p.starts_with('/')
         || p.starts_with('\\')
         || p.contains('\\')
@@ -85,6 +86,13 @@ pub fn is_synced_rel_path(rel_path: &str) -> bool {
     }
     if p == ".gitignore" {
         return true;
+    }
+    if segs[0] == "tasks" {
+        return segs.len() == 2
+            && !segs[1].starts_with('.')
+            && segs[1].ends_with(".md")
+            && !segs[1].contains("..")
+            && !segs[1].contains(':');
     }
     matches!(segs[0], "pages" | ".trash") && segs.len() >= 2
 }
@@ -155,6 +163,7 @@ pub fn is_path_excluded(rel_path: &str, excluded_prefixes: &BTreeSet<String>) ->
 fn collect_dir_files(
     dir: &Path,
     prefix: &str,
+    recursive: bool,
     excluded_prefixes: &BTreeSet<String>,
     out: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<(), DomainError> {
@@ -169,11 +178,14 @@ fn collect_dir_files(
         let rel = format!("{prefix}/{name}");
         let ft = entry.file_type().map_err(|e| DomainError::Io(e.to_string()))?;
         if ft.is_dir() {
+            if !recursive {
+                continue;
+            }
             let dir_prefix = format!("{rel}/");
             if excluded_prefixes.contains(&dir_prefix) {
                 continue;
             }
-            collect_dir_files(&entry.path(), &rel, excluded_prefixes, out)?;
+            collect_dir_files(&entry.path(), &rel, recursive, excluded_prefixes, out)?;
         } else if ft.is_file()
             && is_synced_rel_path(&rel)
             && !is_path_excluded(&rel, excluded_prefixes)
@@ -185,13 +197,14 @@ fn collect_dir_files(
     Ok(())
 }
 
-/// Scans ONLY synced workspace files (`pages/**`, `.trash/**`, `.gitignore`) excluding any
+/// Scans ONLY synced workspace files (`pages/**`, `.trash/**`, `tasks/*.md`, `.gitignore`) excluding any
 /// page folder marked `noSync: true` and secrets like `settings.json`, `.mize/cache.db`, or `.git/`.
 pub fn scan_local_workspace(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, DomainError> {
     let excluded = collect_excluded_prefixes(root);
     let mut files = BTreeMap::new();
-    collect_dir_files(&root.join("pages"), "pages", &excluded, &mut files)?;
-    collect_dir_files(&root.join(".trash"), ".trash", &excluded, &mut files)?;
+    collect_dir_files(&root.join("pages"), "pages", true, &excluded, &mut files)?;
+    collect_dir_files(&root.join(".trash"), ".trash", true, &excluded, &mut files)?;
+    collect_dir_files(&root.join("tasks"), "tasks", false, &excluded, &mut files)?;
     let gi = root.join(".gitignore");
     if gi.is_file() {
         let bytes = fs::read(gi).map_err(|e| DomainError::Io(e.to_string()))?;
@@ -237,9 +250,10 @@ pub fn remove_file_and_prune(root: &Path, rel_path: &str) -> Result<(), DomainEr
     }
     let pages_root = root.join("pages");
     let trash_root = root.join(".trash");
+    let tasks_root = root.join("tasks");
     let mut cur = full.parent().map(Path::to_path_buf);
     while let Some(dir) = cur {
-        if dir == root || dir == pages_root || dir == trash_root {
+        if dir == root || dir == pages_root || dir == trash_root || dir == tasks_root {
             break;
         }
         let Ok(mut entries) = fs::read_dir(&dir) else {

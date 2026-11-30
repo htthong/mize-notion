@@ -15,6 +15,7 @@ use mize_domain::{
 use crate::fs_pages::FsPageStore;
 
 use super::search::search_full_text_impl;
+use super::tasks::{replace_tasks_in_tx, scan_tasks_on_disk};
 use super::{db_err, SqliteIndexCache};
 
 struct ScannedPage {
@@ -347,6 +348,8 @@ impl IndexCache for SqliteIndexCache {
                 })
                 .collect();
 
+            let scanned_tasks = scan_tasks_on_disk(&root);
+
             let count = scanned_pages.len();
             let trash_count = scanned_trash.len();
             let rebuilt_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -422,6 +425,8 @@ impl IndexCache for SqliteIndexCache {
                         .map_err(db_err)?;
                 }
             }
+
+            replace_tasks_in_tx(&tx, &scanned_tasks)?;
 
             tx.commit().map_err(db_err)?;
 
