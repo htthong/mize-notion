@@ -4,6 +4,7 @@ pub mod notifications;
 pub mod pages;
 pub mod settings;
 pub mod sync;
+pub mod tasks;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

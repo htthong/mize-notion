@@ -9,7 +9,7 @@ use crate::models::{
     DocumentRenderRequest, FullTextHit, GithubRepoSummary, GithubUserProfile, GithubVerifyResult,
     IndexView, MediaInput, PageAssetData, PageAssetInfo, PageDetail, PageMeta, PendingFileChange,
     RebuildStats, ReminderItem, RemoteBranchHead, RemoteTreeSnapshot, RenderedDocumentImage,
-    SyncFileRecord, TrashEntry, UnusedAssetItem,
+    SyncFileRecord, TaskFilter, TaskItem, TrashEntry, UnusedAssetItem,
 };
 use crate::text::new_short_id;
 
@@ -229,4 +229,21 @@ pub trait NotificationStore: Send + Sync {
 pub trait NotificationChannel: Send + Sync {
     async fn deliver_live(&self, item: &ReminderItem) -> Result<(), DomainError>;
     async fn notify_missed_batch(&self, count: usize) -> Result<(), DomainError>;
+}
+
+#[async_trait]
+pub trait TaskStore: Send + Sync {
+    async fn read_task(&self, file_name: &str) -> Result<Option<String>, DomainError>;
+    async fn write_task(&self, file_name: &str, raw: &str) -> Result<(), DomainError>;
+    async fn delete_task(&self, file_name: &str) -> Result<bool, DomainError>;
+    async fn list_task_files(&self) -> Result<Vec<String>, DomainError>;
+}
+
+#[async_trait]
+pub trait TaskIndexCache: Send + Sync {
+    async fn list_tasks(&self, filter: &TaskFilter) -> Result<Vec<TaskItem>, DomainError>;
+    async fn get_task(&self, id: &str) -> Result<Option<TaskItem>, DomainError>;
+    async fn upsert_task(&self, item: &TaskItem) -> Result<(), DomainError>;
+    async fn delete_task(&self, id: &str) -> Result<bool, DomainError>;
+    async fn rebuild_tasks(&self) -> Result<usize, DomainError>;
 }

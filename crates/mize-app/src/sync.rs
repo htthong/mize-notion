@@ -331,6 +331,8 @@ impl MizeApp {
         }
 
         let remote = Arc::new(GithubApiClient::new(token));
+        let mut pulled_changed = false;
+        let mut reminders_changed = false;
         let sync_res = {
             let _guard = self.write_lock.lock().await;
             let rt = self.runtime.read().await;
@@ -341,14 +343,22 @@ impl MizeApp {
             if let Ok(ref ok_out) = out {
                 if !ok_out.pulled_paths.is_empty() {
                     let _ = rt.cache.rebuild().await;
-                    self.event_sink.emit(AppEvent::PagesChanged {
-                        reason: "sync".to_string(),
-                        touched_ids: Vec::new(),
-                    });
+                    reminders_changed = Self::reconcile_task_reminders_runtime(&rt)
+                        .await
+                        .unwrap_or(false);
+                    pulled_changed = true;
                 }
             }
             out
         };
+
+        if pulled_changed {
+            self.event_sink.emit(AppEvent::PagesChanged {
+                reason: "sync".to_string(),
+                touched_ids: Vec::new(),
+            });
+            self.emit_tasks_changed(reminders_changed);
+        }
 
         match sync_res {
             Ok(outcome) => Ok(self.emit_and_store_sync_state(outcome.state).await),
@@ -386,24 +396,32 @@ impl MizeApp {
         let token = self.resolve_github_token(None).await?;
         let remote = Arc::new(GithubApiClient::new(token));
 
-        let dirty_count = {
+        let (dirty_count, reminders_changed) = {
             let _guard = self.write_lock.lock().await;
             let rt = self.runtime.read().await;
             let engine = SyncEngine::new(remote, rt.cache.clone());
             engine
                 .resolve_conflict(&rt.root, &repo, &branch, path, resolution)
                 .await?;
-            if resolution != SyncConflictResolution::Overwrite {
+            let reminders_changed = if resolution != SyncConflictResolution::Overwrite {
                 rt.cache.rebuild().await?;
-                self.event_sink.emit(AppEvent::PagesChanged {
-                    reason: "sync".to_string(),
-                    touched_ids: Vec::new(),
-                });
-            }
-            SyncEngine::count_dirty(&rt.root, rt.cache.as_ref())
+                Self::reconcile_task_reminders_runtime(&rt).await?
+            } else {
+                false
+            };
+            let dirty_count = SyncEngine::count_dirty(&rt.root, rt.cache.as_ref())
                 .await
-                .unwrap_or(0)
+                .unwrap_or(0);
+            (dirty_count, reminders_changed)
         };
+
+        if resolution != SyncConflictResolution::Overwrite {
+            self.event_sink.emit(AppEvent::PagesChanged {
+                reason: "sync".to_string(),
+                touched_ids: Vec::new(),
+            });
+            self.emit_tasks_changed(reminders_changed);
+        }
 
         let mut next = self.sync_state.read().await.clone();
         next.conflicts.retain(|c| c.path != path);

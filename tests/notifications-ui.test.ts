@@ -61,9 +61,12 @@ import type {
   PublicSettings,
   ReminderItem,
   SettingsPatch,
+  TaskItem,
 } from "../src/client/MizeClient";
 import { useNotifications } from "../store/useNotifications";
 import { usePages } from "../store/usePages";
+import { useTasks } from "../store/useTasks";
+import { useWorkspaceView } from "../store/useWorkspaceView";
 
 function makeReminder(
   id: string,
@@ -99,6 +102,15 @@ function resetStores() {
     currentId: null,
     loading: false,
     error: null,
+  });
+  useTasks.setState({
+    tasks: [],
+    loading: false,
+    error: null,
+  });
+  useWorkspaceView.setState({
+    view: "page",
+    focusedTaskId: null,
   });
 }
 
@@ -269,6 +281,41 @@ describe("NotificationBell component and helpers", () => {
     expect(html).toContain("+15p");
     expect(html).toContain("+1h");
     expect(html).toContain('aria-label="Đã xem"');
+  });
+
+  it("renders task title from useTasks inside NotificationBell and NotificationOverlays", () => {
+    const task: TaskItem = {
+      id: "task_1",
+      fileName: "task_1.md",
+      title: "Nộp báo cáo quý",
+      status: "todo",
+      notes: "",
+      created: "2026-11-30T08:00:00.000Z",
+      updated: "2026-11-30T08:00:00.000Z",
+    };
+    const rem = makeReminder("rt_1", {
+      targetKind: "task",
+      targetId: "task_1",
+    });
+    const missingRem = makeReminder("rt_missing", {
+      targetKind: "task",
+      targetId: "task_missing",
+    });
+
+    useTasks.setState({ tasks: [task] });
+    useNotifications.setState({
+      bellOpen: true,
+      unread: [rem],
+      liveToasts: [rem],
+      missedPopup: [missingRem],
+    });
+
+    const bellHtml = renderToStaticMarkup(createElement(NotificationBell));
+    expect(bellHtml).toContain("Nộp báo cáo quý");
+
+    const overlaysHtml = renderToStaticMarkup(createElement(NotificationOverlays));
+    expect(overlaysHtml).toContain("Nộp báo cáo quý");
+    expect(overlaysHtml).toContain("Mở công việc");
   });
 
   it("closes bell on Escape key", () => {

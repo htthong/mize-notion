@@ -389,6 +389,50 @@ export interface NotificationSnapshot {
   scheduled: ReminderItem[];
 }
 
+export type TaskStatus = "todo" | "done";
+
+export interface TaskItem {
+  id: string;
+  fileName: string;
+  title: string;
+  status: TaskStatus;
+  dueDate?: string;
+  dueTime?: string;
+  reminderAt?: string;
+  pageId?: string;
+  notes: string;
+  completedAt?: string;
+  created: string;
+  updated: string;
+}
+
+export interface CreateTaskInput {
+  title: string;
+  dueDate?: string;
+  dueTime?: string;
+  reminderAt?: string;
+  pageId?: string;
+  notes?: string;
+}
+
+export interface UpdateTaskInput {
+  title?: string;
+  dueDate?: string | null;
+  dueTime?: string | null;
+  reminderAt?: string | null;
+  pageId?: string | null;
+  notes?: string;
+  status?: TaskStatus;
+}
+
+export interface TaskFilter {
+  status?: TaskStatus;
+  pageId?: string;
+  fromDate?: string;
+  toDate?: string;
+  includeUndated?: boolean;
+}
+
 export interface MizeEventHandlers {
   onPagesChanged?: (payload: PagesChangedEvent) => void;
   onSyncStatus?: (payload: SyncState) => void;
@@ -397,6 +441,7 @@ export interface MizeEventHandlers {
   onPdfRenderRequest?: (payload: DocumentRenderRequest) => void;
   onNotificationsChanged?: () => void;
   onReminderTriggered?: (payload: ReminderItem) => void;
+  onTasksChanged?: () => void;
 }
 
 export interface PagesClient {
@@ -497,10 +542,21 @@ export interface NotificationsClient {
   scheduleTestReminder?: (delaySecs?: number, title?: string) => Promise<ReminderItem>;
 }
 
+export interface TasksClient {
+  listTasks(filter?: TaskFilter): Promise<TaskItem[]>;
+  getTask(id: string): Promise<TaskItem | null>;
+  createTask(input: CreateTaskInput): Promise<TaskItem>;
+  updateTask(id: string, patch: UpdateTaskInput): Promise<TaskItem>;
+  toggleTask(id: string, done: boolean): Promise<TaskItem>;
+  rescheduleOverdueTasks(todayYmd: string): Promise<TaskItem[]>;
+  deleteTask(id: string): Promise<boolean>;
+}
+
 export interface MizeClient
   extends PagesClient,
     MediaClient,
     SettingsClient,
     AiClient,
     SyncClient,
-    NotificationsClient {}
+    NotificationsClient,
+    TasksClient {}

@@ -8,6 +8,7 @@ pub const EVENT_SYNC_CONFLICT: &str = "sync:conflict";
 pub const EVENT_SYNC_SECRET_WARNING: &str = "sync:secret-warning";
 pub const EVENT_NOTIFICATIONS_CHANGED: &str = "notifications:changed";
 pub const EVENT_NOTIFICATIONS_TRIGGERED: &str = "notifications:triggered";
+pub const EVENT_TASKS_CHANGED: &str = "tasks:changed";
 
 pub(crate) fn event_name(event: &AppEvent) -> &'static str {
     match event {
@@ -17,6 +18,7 @@ pub(crate) fn event_name(event: &AppEvent) -> &'static str {
         AppEvent::SyncSecretWarning(_) => EVENT_SYNC_SECRET_WARNING,
         AppEvent::NotificationsChanged => EVENT_NOTIFICATIONS_CHANGED,
         AppEvent::ReminderTriggered(_) => EVENT_NOTIFICATIONS_TRIGGERED,
+        AppEvent::TasksChanged => EVENT_TASKS_CHANGED,
     }
 }
 
@@ -55,6 +57,9 @@ impl EventSink for TauriEventSink {
             AppEvent::ReminderTriggered(item) => {
                 let _ = self.app.emit(name, item);
             }
+            AppEvent::TasksChanged => {
+                let _ = self.app.emit(name, ());
+            }
         }
     }
 }
@@ -92,6 +97,7 @@ mod tests {
             event_name(&AppEvent::ReminderTriggered(sample_reminder())),
             "notifications:triggered"
         );
+        assert_eq!(event_name(&AppEvent::TasksChanged), "tasks:changed");
     }
 
     #[test]

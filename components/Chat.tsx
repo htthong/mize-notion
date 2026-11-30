@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import { usePages } from "@/store/usePages";
 import { useAiCapture } from "@/store/useAiCapture";
+import { useWorkspaceView } from "@/store/useWorkspaceView";
 import { isSessionBusy, useChatRuntime } from "@/store/useChatRuntime";
 import { editorRemote } from "@/lib/editor/editorRemote";
 import {
@@ -227,6 +228,7 @@ export interface ChatProps {
 
 export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
   const { pages, currentId, refresh, select } = usePages();
+  const workspaceView = useWorkspaceView((s) => s.view);
   const [cropModalTarget, setCropModalTarget] = useState<PreparedAttachment | null>(null);
   const [hasKey, setHasKey] = useState<boolean | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -2010,15 +2012,27 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
                 label="Chụp vùng trên trang"
                 shortcut="Ctrl+Shift+X"
                 description={
-                  currentId
-                    ? "Khoanh vùng hoặc chọn 1 đoạn trên trang hiện tại thành ảnh để hỏi AI ngay."
-                    : "Mở một trang ghi chú để dùng tính năng chụp vùng."
+                  workspaceView !== "page"
+                    ? "Chuyển về trang ghi chú để chụp vùng gửi AI."
+                    : currentId
+                      ? "Khoanh vùng hoặc chọn 1 đoạn trên trang hiện tại thành ảnh để hỏi AI ngay."
+                      : "Mở một trang ghi chú để dùng tính năng chụp vùng."
                 }
               >
                 <button
                   type="button"
-                  disabled={!currentId || busy || pendingFiles.length >= MAX_ATTACHMENTS_PER_MESSAGE}
+                  disabled={
+                    workspaceView !== "page" ||
+                    !currentId ||
+                    busy ||
+                    pendingFiles.length >= MAX_ATTACHMENTS_PER_MESSAGE
+                  }
                   onClick={() => useAiCapture.getState().startCapture("region", true)}
+                  title={
+                    workspaceView !== "page"
+                      ? "Chuyển về trang ghi chú để chụp vùng gửi AI"
+                      : undefined
+                  }
                   aria-label="Chụp vùng hoặc block trang gửi AI"
                   className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-35 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
                 >

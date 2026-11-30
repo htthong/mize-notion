@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  CalendarDays,
   ChevronRight,
   Cloud,
   CloudOff,
@@ -14,13 +15,17 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Sun,
   Trash2,
   X,
 } from "lucide-react";
 import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
+import { useTasks } from "@/store/useTasks";
+import { useWorkspaceView } from "@/store/useWorkspaceView";
 import { getMizeClient } from "@/src/client";
 import { canReparent, treeChildren, validParentCandidates } from "@/lib/pages/selectors";
+import { countTodayBadge, todayYmd } from "@/lib/tasks/selectors";
 import {
   MIZE_PAGE_DND_MIME,
   canDropPageOnRoot,
@@ -31,10 +36,14 @@ import type { IndexShape, PageMeta, TrashEntry } from "@/lib/pages/types";
 
 interface TreeProps {
   onSelect?: (id: string) => void;
+  onNavigateView?: () => void;
 }
 
-export function Tree({ onSelect }: TreeProps = {}) {
+export function Tree({ onSelect, onNavigateView }: TreeProps = {}) {
   const { pages, trash, currentId, loading, error, refresh, select } = usePages();
+  const tasks = useTasks((s) => s.tasks);
+  const workspaceView = useWorkspaceView((s) => s.view);
+  const [tasksSectionOpen, setTasksSectionOpen] = useState(true);
   const [q, setQ] = useState("");
   const [debouncedQ, setDebouncedQ] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -124,6 +133,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
       [...Object.values(pages)].sort((a, b) => a.title.localeCompare(b.title, "vi")),
     [pages]
   );
+  const todayCount = useMemo(() => countTodayBadge(tasks, todayYmd()), [tasks]);
 
   const toggle = (id: string) =>
     setCollapsed((prev) => {
@@ -134,6 +144,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
     });
 
   const pick = (id: string) => {
+    useWorkspaceView.getState().openPage();
     select(id);
     setMenuOpen(null);
     onSelect?.(id);
@@ -306,7 +317,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
     // R-T9-t5minors: search-mode rows are leaves — no re-expand of kids.
     const kids = searching ? [] : treeChildren(idx, page.id);
     const isCollapsed = collapsed.has(page.id);
-    const selected = currentId === page.id;
+    const selected = workspaceView === "page" && currentId === page.id;
     return (
       <div key={page.id} className="relative">
         <div
@@ -692,6 +703,68 @@ export function Tree({ onSelect }: TreeProps = {}) {
                   </span>
                 </div>
                 {orphans.map((p) => renderRow(p, 1))}
+              </div>
+            )}
+          </div>
+        )}
+        {!searching && (
+          <div className="mt-3 border-t border-zinc-200/70 pt-2 dark:border-white/[0.06]">
+            <button
+              type="button"
+              onClick={() => setTasksSectionOpen((v) => !v)}
+              aria-expanded={tasksSectionOpen}
+              className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[10px] font-semibold uppercase tracking-wider text-zinc-400 transition hover:text-zinc-700 dark:hover:text-zinc-200"
+            >
+              <ChevronRight
+                className={`h-3 w-3 shrink-0 transition-transform duration-150 ${tasksSectionOpen ? "rotate-90" : ""}`}
+                strokeWidth={2}
+              />
+              <span>Lịch &amp; Việc</span>
+            </button>
+            {tasksSectionOpen && (
+              <div className="mt-0.5 space-y-0.5">
+                <button
+                  type="button"
+                  aria-current={workspaceView === "today" ? "page" : undefined}
+                  onClick={() => {
+                    useWorkspaceView.getState().openToday();
+                    setMenuOpen(null);
+                    onNavigateView?.();
+                  }}
+                  className={`flex h-[30px] w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors ${
+                    workspaceView === "today"
+                      ? "bg-black/[0.06] font-medium text-zinc-900 dark:bg-white/[0.08] dark:text-zinc-50"
+                      : "text-zinc-600 hover:bg-black/[0.04] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.05] dark:hover:text-zinc-100"
+                  }`}
+                >
+                  <Sun className="h-3.5 w-3.5 shrink-0 text-amber-500" strokeWidth={1.75} />
+                  <span className="min-w-0 flex-1 truncate">Hôm nay</span>
+                  {todayCount > 0 && (
+                    <span
+                      data-testid="tree-today-badge"
+                      className="rounded-full bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-700 dark:bg-amber-500/20 dark:text-amber-300"
+                    >
+                      {todayCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  aria-current={workspaceView === "calendar" ? "page" : undefined}
+                  onClick={() => {
+                    useWorkspaceView.getState().openCalendar();
+                    setMenuOpen(null);
+                    onNavigateView?.();
+                  }}
+                  className={`flex h-[30px] w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors ${
+                    workspaceView === "calendar"
+                      ? "bg-black/[0.06] font-medium text-zinc-900 dark:bg-white/[0.08] dark:text-zinc-50"
+                      : "text-zinc-600 hover:bg-black/[0.04] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.05] dark:hover:text-zinc-100"
+                  }`}
+                >
+                  <CalendarDays className="h-3.5 w-3.5 shrink-0 text-indigo-500" strokeWidth={1.75} />
+                  <span className="min-w-0 flex-1 truncate">Lịch</span>
+                </button>
               </div>
             )}
           </div>

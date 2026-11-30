@@ -5,9 +5,10 @@ import { createPortal } from "react-dom";
 import { Bell, Check, Clock, ExternalLink, FileText } from "lucide-react";
 import { computeSnoozeIso, formatReminderRelative } from "@/lib/notifications/sound";
 import type { PageMeta } from "@/lib/pages/types";
-import type { ReminderItem } from "@/src/client/MizeClient";
+import type { ReminderItem, TaskItem } from "@/src/client/MizeClient";
 import { useNotifications } from "@/store/useNotifications";
 import { usePages } from "@/store/usePages";
+import { useTasks } from "@/store/useTasks";
 
 export function formatUnreadBadgeCount(count: number): string | null {
   if (count <= 0) return null;
@@ -26,13 +27,15 @@ export function formatReminderLocalTime(fireAtIso: string): string {
 
 export function resolveReminderTargetLabel(
   item: ReminderItem,
-  pages: Record<string, PageMeta>
+  pages: Record<string, PageMeta>,
+  tasks?: TaskItem[]
 ): string | null {
   if (!item.targetKind || !item.targetId) return null;
   if (item.targetKind === "page") {
     return pages[item.targetId]?.title || "Mở trang";
   }
-  return "Mở công việc";
+  const task = tasks?.find((t) => t.id === item.targetId);
+  return task?.title.trim() || "Mở công việc";
 }
 
 export interface BellAnchorRect {
@@ -115,6 +118,7 @@ export function NotificationBell({ size = "sm" }: { size?: "sm" | "md" }) {
   const dismissAll = useNotifications((s) => s.dismissAll);
   const openTarget = useNotifications((s) => s.openTarget);
   const pages = usePages((s) => s.pages);
+  const tasks = useTasks((s) => s.tasks);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -238,7 +242,7 @@ export function NotificationBell({ size = "sm" }: { size?: "sm" | "md" }) {
                   const localTime = formatReminderLocalTime(item.fireAt);
                   const relative = formatReminderRelative(item.fireAt);
                   const timeMeta = [relative, localTime].filter(Boolean).join(" · ");
-                  const targetLabel = resolveReminderTargetLabel(item, pages);
+                  const targetLabel = resolveReminderTargetLabel(item, pages, tasks);
 
                   return (
                     <li

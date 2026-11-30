@@ -6,14 +6,15 @@ use async_trait::async_trait;
 use serde_json::json;
 use tempfile::TempDir;
 
+use mize_domain::task_frontmatter::parse_task;
 use mize_domain::{
     DomainError, GithubRepoSummary, GithubUserProfile, GithubVerifyResult, PendingFileChange,
     RemoteBranchHead, RemoteTreeEntry, RemoteTreeSnapshot, SyncConflictResolution, SyncFileRecord,
-    SyncRemote, SyncStateStore, SyncStatus,
+    SyncRemote, SyncStateStore, SyncStatus, TaskStatus,
 };
 use mize_sync_github::{
     git_blob_sha1, is_synced_rel_path, parse_device_poll_json, parse_device_poll_response,
-    scan_local_workspace, RawDevicePoll, SyncEngine, DEFAULT_GITIGNORE,
+    remove_file_and_prune, scan_local_workspace, RawDevicePoll, SyncEngine, DEFAULT_GITIGNORE,
 };
 
 #[derive(Default)]
@@ -705,4 +706,195 @@ async fn force_allow_secrets_pushes_when_explicitly_confirmed() {
     assert_eq!(forced.state.status, SyncStatus::Idle);
     assert!(forced.state.secret_warnings.is_empty());
     assert_eq!(forced.pushed_paths, vec!["pages/doc_d111/main.md"]);
+}
+
+fn task_md(id: &str, title: &str, due_date: Option<&str>, notes: &str) -> String {
+    let due_line = due_date
+        .map(|d| format!("dueDate: {d}\n"))
+        .unwrap_or_default();
+    format!(
+        "---\nid: {id}\ntitle: {title}\nstatus: todo\n{due_line}created: 2026-11-30T08:00:00Z\nupdated: 2026-11-30T08:00:00Z\n---\n{notes}"
+    )
+}
+
+#[test]
+fn tasks_sync_scope_scan_and_prune_preserve_tasks_root() {
+    assert!(is_synced_rel_path("tasks/mua-sua_t111.md"));
+    assert!(!is_synced_rel_path("tasks"));
+    assert!(!is_synced_rel_path("tasks/"));
+    assert!(!is_synced_rel_path("tasks/.hidden.md"));
+    assert!(!is_synced_rel_path("tasks/.tmp-abc.md"));
+    assert!(!is_synced_rel_path("tasks/mua-sua_t111.md.tmp-123"));
+    assert!(!is_synced_rel_path("tasks/.DS_Store"));
+    assert!(!is_synced_rel_path("tasks/../secret.md"));
+    assert!(!is_synced_rel_path("tasks/sub/foo.md"));
+    assert!(!is_synced_rel_path("tasks/notes.txt"));
+    assert!(!is_synced_rel_path("tasks/secret.env"));
+    assert!(!is_synced_rel_path("tasks/bad..name.md"));
+    assert!(!is_synced_rel_path(" tasks/a_1.md "));
+    assert!(!is_synced_rel_path("tasks/bad:name.md"));
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("tasks/sub")).unwrap();
+    fs::write(
+        root.join("tasks/mua-sua_t111.md"),
+        task_md("t111", "Mua sữa", Some("2026-12-01"), "2 hộp\n"),
+    )
+    .unwrap();
+    fs::write(root.join("tasks/.hidden.md"), "ignored").unwrap();
+    fs::write(root.join("tasks/mua-sua_t111.md.tmp-99"), "ignored").unwrap();
+    fs::write(root.join("tasks/sub/foo.md"), "ignored").unwrap();
+    fs::write(root.join("tasks/notes.txt"), "ignored").unwrap();
+    fs::write(root.join("tasks/secret.env"), "OPENAI=123").unwrap();
+    fs::write(root.join("tasks/bad..name.md"), "ignored").unwrap();
+
+    let scanned = scan_local_workspace(root).unwrap();
+    assert!(scanned.contains_key("tasks/mua-sua_t111.md"));
+    assert!(!scanned.contains_key("tasks/.hidden.md"));
+    assert!(!scanned.contains_key("tasks/mua-sua_t111.md.tmp-99"));
+    assert!(!scanned.contains_key("tasks/sub/foo.md"));
+    assert!(!scanned.contains_key("tasks/notes.txt"));
+    assert!(!scanned.contains_key("tasks/secret.env"));
+    assert!(!scanned.contains_key("tasks/bad..name.md"));
+
+    remove_file_and_prune(root, "tasks/mua-sua_t111.md").unwrap();
+    assert!(!root.join("tasks/mua-sua_t111.md").exists());
+    assert!(root.join("tasks").is_dir());
+}
+
+#[tokio::test]
+async fn tasks_push_pull_and_duplicate_conflict_resolution() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let remote = FakeRemote::new_empty();
+    let store = Arc::new(MemStore::default());
+    let engine = SyncEngine::new(remote.clone(), store.clone());
+
+    // Seed remote task with empty notes (tests remote_preview fallback) and local task to push.
+    remote.seed_file(
+        "main",
+        "tasks/remote-task_r111.md",
+        task_md("r111", "Họp đầu tuần", Some("2026-12-02"), "").as_bytes(),
+    );
+    fs::create_dir_all(root.join("tasks")).unwrap();
+    fs::write(
+        root.join("tasks/local-task_l222.md"),
+        task_md("l222", "Nộp báo cáo", Some("2026-12-03"), "Bản nháp\n"),
+    )
+    .unwrap();
+
+    let init = engine
+        .sync_once(root, "user/notes", "main", false)
+        .await
+        .unwrap();
+    assert_eq!(init.state.status, SyncStatus::Idle);
+    assert!(init.pulled_paths.contains(&"tasks/remote-task_r111.md".to_string()));
+    assert!(init.pushed_paths.contains(&"tasks/local-task_l222.md".to_string()));
+    assert!(root.join("tasks/remote-task_r111.md").is_file());
+    assert!(remote
+        .remote_file("main", "tasks/local-task_l222.md")
+        .is_some());
+
+    // Diverge remote-task_r111.md on both local and remote -> conflict!
+    remote.seed_file(
+        "main",
+        "tasks/remote-task_r111.md",
+        task_md("r111", "Họp đầu tuần", Some("2026-12-04"), "").as_bytes(),
+    );
+    fs::write(
+        root.join("tasks/remote-task_r111.md"),
+        task_md("r111", "Họp đầu tuần", Some("2026-12-02"), "Ghi chú cục bộ\n"),
+    )
+    .unwrap();
+
+    let conflicted = engine
+        .sync_once(root, "user/notes", "main", false)
+        .await
+        .unwrap();
+    assert_eq!(conflicted.state.status, SyncStatus::Conflict);
+    assert_eq!(conflicted.state.conflicts.len(), 1);
+    let c = &conflicted.state.conflicts[0];
+    assert_eq!(c.path, "tasks/remote-task_r111.md");
+    assert_eq!(c.title, "Họp đầu tuần");
+    assert_eq!(c.page_id, None);
+    let preview = c.remote_preview.as_deref().unwrap();
+    assert!(!preview.contains("---"));
+    assert!(preview.contains("Họp đầu tuần"));
+
+    let diff = engine
+        .compute_conflict_diff(root, "user/notes", "main", "tasks/remote-task_r111.md")
+        .await
+        .unwrap();
+    assert_eq!(diff.title, "Họp đầu tuần");
+    assert!(diff.stats.added > 0 && diff.stats.removed > 0);
+
+    // Resolve with Duplicate: creates tasks/* (bản cục bộ)_<newId>.md with new id and pulls remote.
+    engine
+        .resolve_conflict(
+            root,
+            "user/notes",
+            "main",
+            "tasks/remote-task_r111.md",
+            SyncConflictResolution::Duplicate,
+        )
+        .await
+        .unwrap();
+
+    let pulled_remote = fs::read_to_string(root.join("tasks/remote-task_r111.md")).unwrap();
+    assert!(pulled_remote.contains("2026-12-04"));
+
+    let dup_files: Vec<String> = fs::read_dir(root.join("tasks"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name.starts_with("hop-dau-tuan-ban-cuc-bo_") && name.ends_with(".md"))
+        .collect();
+    assert_eq!(dup_files.len(), 1);
+
+    let dup_raw = fs::read_to_string(root.join("tasks").join(&dup_files[0])).unwrap();
+    let (dup_fm, dup_notes) = parse_task(&dup_raw).unwrap();
+    assert_ne!(dup_fm.id, "r111");
+    assert_eq!(dup_fm.title, "Họp đầu tuần (bản cục bộ)");
+    assert_eq!(dup_fm.status, TaskStatus::Todo);
+    assert_eq!(dup_fm.due_date.as_deref(), Some("2026-12-02"));
+    assert_eq!(dup_notes, "Ghi chú cục bộ\n");
+
+    // Also verify remote_preview uses notes when present, and unparseable task uses conflict stamp fallback.
+    remote.seed_file(
+        "main",
+        "tasks/local-task_l222.md",
+        task_md("l222", "Nộp báo cáo", Some("2026-12-03"), "Ghi chú từ GitHub\n").as_bytes(),
+    );
+    fs::write(
+        root.join("tasks/local-task_l222.md"),
+        "not-yaml-frontmatter-local-edit",
+    )
+    .unwrap();
+    let c2 = engine
+        .sync_once(root, "user/notes", "main", false)
+        .await
+        .unwrap();
+    assert_eq!(c2.state.status, SyncStatus::Conflict);
+    assert_eq!(
+        c2.state.conflicts[0].remote_preview.as_deref(),
+        Some("Ghi chú từ GitHub")
+    );
+    assert_eq!(c2.state.conflicts[0].page_id, None);
+    engine
+        .resolve_conflict(
+            root,
+            "user/notes",
+            "main",
+            "tasks/local-task_l222.md",
+            SyncConflictResolution::Duplicate,
+        )
+        .await
+        .unwrap();
+    let fallback_exists = fs::read_dir(root.join("tasks"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .any(|n| n.starts_with("local-task_l222.conflict-") && n.ends_with(".md"));
+    assert!(fallback_exists);
 }

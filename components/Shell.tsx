@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   Cloud,
@@ -24,6 +24,8 @@ import { getMizeClient, type MizeClient, type MizeEventHandlers } from "@/src/cl
 import { useNotifications } from "@/store/useNotifications";
 import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
+import { useTasks } from "@/store/useTasks";
+import { useWorkspaceView, type WorkspaceViewKind } from "@/store/useWorkspaceView";
 import { useAiCapture } from "@/store/useAiCapture";
 import { hasActiveAiStreams, useChatRuntime } from "@/store/useChatRuntime";
 import { handlePdfRenderRequest } from "@/lib/ai/pdf-renderer";
@@ -38,14 +40,94 @@ import { Tree } from "./Tree";
 
 // BlockNote touches `window` at module init — client-only lazy load.
 const LazyEditor = lazy(() => import("./Editor").then((m) => ({ default: m.Editor })));
+const LazyTodayView = lazy(() =>
+  import("./tasks/TodayView").then((m) => ({ default: m.TodayView }))
+);
+const LazyCalendarView = lazy(() =>
+  import("./tasks/CalendarView").then((m) => ({ default: m.CalendarView }))
+);
 
-function EditorSkeleton({ widthClass }: { widthClass: string }) {
+function SkeletonHeader({
+  leftCollapsed = false,
+  onOpenLeft,
+  headerRightSlot,
+}: {
+  leftCollapsed?: boolean;
+  onOpenLeft?: () => void;
+  headerRightSlot?: ReactNode;
+}) {
+  if (!leftCollapsed && !headerRightSlot) return null;
   return (
-    <div className={`mx-auto w-full ${widthClass} px-4 py-10 sm:px-10 sm:py-14 md:px-14`}>
-      <div className="h-8 w-56 animate-pulse rounded-md bg-zinc-200/70 dark:bg-white/[0.06]" />
-      <div className="mt-6 space-y-3">
-        <div className="h-4 w-full animate-pulse rounded bg-zinc-100 dark:bg-white/[0.04]" />
-        <div className="h-4 w-4/5 animate-pulse rounded bg-zinc-100 dark:bg-white/[0.04]" />
+    <header className="sticky top-0 z-10 flex h-11 shrink-0 items-center justify-between border-b border-zinc-200/60 bg-white/95 px-4 backdrop-blur-md dark:border-white/[0.06] dark:bg-[#141416]/95">
+      {leftCollapsed && onOpenLeft ? (
+        <button
+          type="button"
+          onClick={onOpenLeft}
+          aria-label="Mở cây trang"
+          title="Mở cây trang (Ctrl/Cmd+B)"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
+        >
+          <PanelLeft className="h-4 w-4" strokeWidth={1.75} />
+        </button>
+      ) : (
+        <div className="h-4 w-32 animate-pulse rounded bg-zinc-200/70 dark:bg-white/[0.06]" />
+      )}
+      {headerRightSlot}
+    </header>
+  );
+}
+
+function EditorSkeleton({
+  widthClass,
+  leftCollapsed,
+  onOpenLeft,
+  headerRightSlot,
+}: {
+  widthClass: string;
+  leftCollapsed?: boolean;
+  onOpenLeft?: () => void;
+  headerRightSlot?: ReactNode;
+}) {
+  return (
+    <div className="flex min-h-full flex-col">
+      <SkeletonHeader
+        leftCollapsed={leftCollapsed}
+        onOpenLeft={onOpenLeft}
+        headerRightSlot={headerRightSlot}
+      />
+      <div className={`mx-auto w-full ${widthClass} px-4 py-10 sm:px-10 sm:py-14 md:px-14`}>
+        <div className="h-8 w-56 animate-pulse rounded-md bg-zinc-200/70 dark:bg-white/[0.06]" />
+        <div className="mt-6 space-y-3">
+          <div className="h-4 w-full animate-pulse rounded bg-zinc-100 dark:bg-white/[0.04]" />
+          <div className="h-4 w-4/5 animate-pulse rounded bg-zinc-100 dark:bg-white/[0.04]" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TaskViewSkeleton({
+  leftCollapsed,
+  onOpenLeft,
+  headerRightSlot,
+}: {
+  leftCollapsed?: boolean;
+  onOpenLeft?: () => void;
+  headerRightSlot?: ReactNode;
+}) {
+  return (
+    <div className="flex min-h-full flex-col">
+      <SkeletonHeader
+        leftCollapsed={leftCollapsed}
+        onOpenLeft={onOpenLeft}
+        headerRightSlot={headerRightSlot}
+      />
+      <div className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-8">
+        <div className="h-16 w-full animate-pulse rounded-xl bg-zinc-200/70 dark:bg-white/[0.06]" />
+        <div className="mt-6 space-y-3">
+          <div className="h-10 w-full animate-pulse rounded-lg bg-zinc-100 dark:bg-white/[0.04]" />
+          <div className="h-10 w-5/6 animate-pulse rounded-lg bg-zinc-100 dark:bg-white/[0.04]" />
+        </div>
       </div>
     </div>
   );
@@ -87,6 +169,19 @@ export function initShellNotifications(client: MizeClient): void {
     .catch(() => {});
 }
 
+export function shouldHideChatForCapture(
+  captureActive: boolean,
+  workspaceView: WorkspaceViewKind
+): boolean {
+  return captureActive && workspaceView === "page";
+}
+
+export function initShellTasks(client: MizeClient): void {
+  if (typeof client.listTasks === "function") {
+    void useTasks.getState().refresh();
+  }
+}
+
 export function buildShellEventHandlers(): MizeEventHandlers {
   return {
     onPagesChanged: () => void usePages.getState().refresh(),
@@ -98,6 +193,7 @@ export function buildShellEventHandlers(): MizeEventHandlers {
     },
     onNotificationsChanged: () => void useNotifications.getState().refresh(),
     onReminderTriggered: (item) => useNotifications.getState().handleTriggered(item),
+    onTasksChanged: () => void useTasks.getState().refresh(),
   };
 }
 
@@ -113,6 +209,7 @@ export function Shell({
   initialLeftOpen = true,
 }: ShellProps) {
   const { pages, currentId, refresh, select } = usePages();
+  const workspaceView = useWorkspaceView((s) => s.view);
   const { pref: themePref, effective: effectiveTheme, setPref: setThemePref } = useTheme();
   const { pref: pageWidthPref } = usePageWidth();
   const [viewport, setViewport] = useState<ViewportMode>(initialViewport);
@@ -165,26 +262,40 @@ export function Shell({
         setRightOpen(true);
       }
     };
+    const onOpenMainView = () => {
+      if (viewportRef.current === "mobile") {
+        setMobileTab("page");
+      } else if (viewportRef.current === "tablet") {
+        setDrawerOpen(false);
+      }
+    };
     window.addEventListener("mize:open-settings", onOpenSettings);
     window.addEventListener("mize:open-ai", onOpenAi);
+    window.addEventListener("mize:open-main-view", onOpenMainView);
     const client = getMizeClient();
     if (client.getSyncState) {
       void useSync.getState().refresh();
     }
     initShellNotifications(client);
+    initShellTasks(client);
     const unsubscribe = client.subscribeEvents?.(buildShellEventHandlers());
     return () => {
       window.removeEventListener("mize:open-settings", onOpenSettings);
       window.removeEventListener("mize:open-ai", onOpenAi);
+      window.removeEventListener("mize:open-main-view", onOpenMainView);
       unsubscribe?.();
     };
   }, [openSettings]);
 
   useEffect(() => {
+    if (captureActive && workspaceView !== "page") {
+      useAiCapture.getState().cancelCapture();
+      return;
+    }
     if (captureActive && viewport === "mobile") {
       setMobileTab("page");
     }
-  }, [captureActive, viewport]);
+  }, [captureActive, viewport, workspaceView]);
 
   const onResizeMove = useCallback((e: MouseEvent) => {
     setLeftW(clampLeftWidth(e.clientX));
@@ -268,7 +379,7 @@ export function Shell({
       if (!(e.ctrlKey || e.metaKey)) return;
       const key = e.key.toLowerCase();
       if (e.shiftKey && key === "x") {
-        if (currentId) {
+        if (workspaceView === "page" && currentId) {
           e.preventDefault();
           if (viewport === "mobile") setMobileTab("page");
           useAiCapture
@@ -302,6 +413,7 @@ export function Shell({
     paletteOpen,
     captureActive,
     currentId,
+    workspaceView,
     viewport,
     mobileTab,
   ]);
@@ -311,8 +423,10 @@ export function Shell({
       try {
         const meta = await getMizeClient().createPage(title.trim() || "Trang mới", "root");
         await refresh();
+        useWorkspaceView.getState().openPage();
         select(meta.id);
         if (viewport === "mobile") setMobileTab("page");
+        if (viewport === "tablet") setDrawerOpen(false);
       } catch {
         /* ignore */
       }
@@ -438,7 +552,7 @@ export function Shell({
           </div>
         </div>
         <div className="min-h-0 flex-1">
-          <Tree onSelect={onPickPage} />
+          <Tree onSelect={onPickPage} onNavigateView={onPickPage} />
         </div>
         {renderSyncStatusBar()}
         <div className="flex items-center gap-1 border-t border-zinc-200/70 px-2 py-1.5 dark:border-white/[0.07]">
@@ -467,17 +581,78 @@ export function Shell({
   }
 
   function renderMainContent() {
+    const leftCollapsed = viewport === "desktop" && !leftOpen;
+    const bellSlot = viewport === "desktop" ? <NotificationBell /> : undefined;
+
+    if (workspaceView === "today") {
+      return (
+        <Suspense
+          fallback={
+            <TaskViewSkeleton
+              leftCollapsed={leftCollapsed}
+              onOpenLeft={toggleLeft}
+              headerRightSlot={bellSlot}
+            />
+          }
+        >
+          <LazyTodayView
+            leftCollapsed={leftCollapsed}
+            onOpenLeft={toggleLeft}
+            headerRightSlot={bellSlot}
+          />
+        </Suspense>
+      );
+    }
+
+    if (workspaceView === "calendar") {
+      return (
+        <Suspense
+          fallback={
+            <TaskViewSkeleton
+              leftCollapsed={leftCollapsed}
+              onOpenLeft={toggleLeft}
+              headerRightSlot={bellSlot}
+            />
+          }
+        >
+          <LazyCalendarView
+            leftCollapsed={leftCollapsed}
+            onOpenLeft={toggleLeft}
+            headerRightSlot={bellSlot}
+          />
+        </Suspense>
+      );
+    }
+
     const skeletonWidthClass = pageWidthContainerClass(pageWidthPref);
     if (current) {
-      if (!mounted) return <EditorSkeleton widthClass={skeletonWidthClass} />;
+      if (!mounted) {
+        return (
+          <EditorSkeleton
+            widthClass={skeletonWidthClass}
+            leftCollapsed={leftCollapsed}
+            onOpenLeft={toggleLeft}
+            headerRightSlot={bellSlot}
+          />
+        );
+      }
       return (
-        <Suspense fallback={<EditorSkeleton widthClass={skeletonWidthClass} />}>
+        <Suspense
+          fallback={
+            <EditorSkeleton
+              widthClass={skeletonWidthClass}
+              leftCollapsed={leftCollapsed}
+              onOpenLeft={toggleLeft}
+              headerRightSlot={bellSlot}
+            />
+          }
+        >
           <LazyEditor
             key={current.id}
             pageId={current.id}
-            leftCollapsed={viewport === "desktop" && !leftOpen}
+            leftCollapsed={leftCollapsed}
             onOpenLeft={toggleLeft}
-            headerRightSlot={viewport === "desktop" ? <NotificationBell /> : undefined}
+            headerRightSlot={bellSlot}
           />
         </Suspense>
       );
@@ -573,15 +748,19 @@ export function Shell({
       );
     }
 
+    const captureOverlayActive = shouldHideChatForCapture(
+      captureActive,
+      workspaceView
+    );
     return (
       <section
         aria-label="Trợ lý AI"
-        aria-hidden={captureActive}
+        aria-hidden={captureOverlayActive}
         className={`fixed bottom-5 right-6 z-20 flex animate-pop-in flex-col overflow-hidden rounded-2xl border border-zinc-200/90 bg-white/95 shadow-[0_20px_60px_-12px_rgba(0,0,0,0.22)] backdrop-blur-xl transition-[width] duration-200 dark:border-white/[0.1] dark:bg-[#16161a]/95 dark:shadow-[0_24px_64px_-12px_rgba(0,0,0,0.65)] ${
           aiExpanded
             ? "h-[min(740px,calc(100vh-4.5rem))] w-[560px] max-w-[calc(100vw-2rem)]"
             : "h-[min(600px,calc(100vh-5rem))] w-[410px] max-w-[calc(100vw-2rem)]"
-        } ${captureActive ? "pointer-events-none invisible opacity-0" : ""}`}
+        } ${captureOverlayActive ? "pointer-events-none invisible opacity-0" : ""}`}
       >
         <Chat
           onClose={closeAi}
@@ -609,15 +788,26 @@ export function Shell({
           <CommandPalette
             onClose={() => setPaletteOpen(false)}
             onSelectPage={(id) => {
+              useWorkspaceView.getState().openPage();
               select(id);
               if (viewport === "mobile") setMobileTab("page");
               if (viewport === "tablet") setDrawerOpen(false);
             }}
             onCreatePage={(t) => void createQuickPage(t)}
+            onOpenToday={() => {
+              useWorkspaceView.getState().openToday();
+              if (viewport === "mobile") setMobileTab("page");
+              if (viewport === "tablet") setDrawerOpen(false);
+            }}
+            onOpenCalendar={() => {
+              useWorkspaceView.getState().openCalendar();
+              if (viewport === "mobile") setMobileTab("page");
+              if (viewport === "tablet") setDrawerOpen(false);
+            }}
             onOpenSettings={() => openSettings("general")}
             onToggleAI={toggleRight}
             onCaptureToAI={
-              current
+              workspaceView === "page" && current
                 ? () => {
                     if (viewport === "mobile") setMobileTab("page");
                     useAiCapture
@@ -636,13 +826,20 @@ export function Shell({
     );
   }
 
+  const mainViewTitle =
+    workspaceView === "today"
+      ? "Hôm nay"
+      : workspaceView === "calendar"
+        ? "Lịch"
+        : current?.title ?? "Trang";
+
   if (viewport === "mobile") {
     return (
       <div className="flex h-screen w-full flex-col overflow-x-hidden bg-white dark:bg-[#141416]">
         <header className="flex h-11 shrink-0 items-center justify-between border-b border-zinc-200/60 bg-white/95 px-3 dark:border-white/[0.06] dark:bg-[#141416]/95">
           <span className="text-xs font-semibold tracking-tight text-zinc-700 dark:text-zinc-200">Mize</span>
           <span className="min-w-0 flex-1 truncate px-2 text-center text-[13px] font-medium text-zinc-800 dark:text-zinc-100">
-            {mobileTab === "tree" ? "Cây trang" : mobileTab === "ai" ? "Trợ lý AI" : current?.title ?? "Trang"}
+            {mobileTab === "tree" ? "Cây trang" : mobileTab === "ai" ? "Trợ lý AI" : mainViewTitle}
           </span>
           <div className="flex items-center gap-1">
             <button
@@ -667,7 +864,10 @@ export function Shell({
         <div className="min-h-0 flex-1 overflow-y-auto">
           {mobileTab === "tree" && (
             <div className="flex h-full flex-col bg-[#f7f7f5] pt-2 dark:bg-[#101012]">
-              <Tree onSelect={() => setMobileTab("page")} />
+              <Tree
+                onSelect={() => setMobileTab("page")}
+                onNavigateView={() => setMobileTab("page")}
+              />
             </div>
           )}
           {mobileTab === "page" && renderMainContent()}
@@ -727,7 +927,11 @@ export function Shell({
             Cây
           </button>
           <span className="truncate px-3 text-[13px] font-medium text-zinc-700 dark:text-zinc-200">
-            {current?.title ?? "Mize"}
+            {workspaceView === "today"
+              ? "Hôm nay"
+              : workspaceView === "calendar"
+                ? "Lịch"
+                : current?.title ?? "Mize"}
           </span>
           <div className="flex min-w-[2.5rem] items-center justify-end">
             <NotificationBell />

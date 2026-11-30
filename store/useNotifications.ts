@@ -3,6 +3,7 @@ import { playReminderChime } from "@/lib/notifications/sound";
 import { getMizeClient } from "@/src/client";
 import type { ReminderItem } from "@/src/client/MizeClient";
 import { usePages } from "./usePages";
+import { useWorkspaceView } from "./useWorkspaceView";
 
 const MAX_LIVE_TOASTS = 3;
 
@@ -193,6 +194,15 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
   openTarget: (item) => {
     if (item.targetKind === "page" && item.targetId) {
       usePages.getState().select(item.targetId);
+      useWorkspaceView.getState().openPage();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("mize:open-main-view"));
+      }
+    } else if (item.targetKind === "task" && item.targetId) {
+      useWorkspaceView.getState().openToday(item.targetId);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("mize:open-main-view"));
+      }
     }
     set((prev) => ({
       bellOpen: false,

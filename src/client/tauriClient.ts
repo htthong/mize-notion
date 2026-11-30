@@ -12,6 +12,7 @@ import type {
   ChatMessageRecord,
   ChatSessionSummary,
   ConflictDiffView,
+  CreateTaskInput,
   DeviceFlowPollResult,
   DeviceFlowStart,
   DocumentRenderRequest,
@@ -36,7 +37,10 @@ import type {
   SyncConflict,
   SyncConflictResolution,
   SyncState,
+  TaskFilter,
+  TaskItem,
   UnusedAssetItem,
+  UpdateTaskInput,
   UpsertReminderInput,
 } from "./MizeClient";
 
@@ -330,6 +334,25 @@ export function createTauriClient(): MizeClient {
         title: title ?? null,
       }),
 
+    listTasks: (filter?: TaskFilter) =>
+      invoke<TaskItem[]>("tasks_list", { filter: filter ?? null }),
+
+    getTask: (id: string) => invoke<TaskItem | null>("tasks_get", { id }),
+
+    createTask: (input: CreateTaskInput) =>
+      invoke<TaskItem>("tasks_create", { input }),
+
+    updateTask: (id: string, patch: UpdateTaskInput) =>
+      invoke<TaskItem>("tasks_update", { id, patch }),
+
+    toggleTask: (id: string, done: boolean) =>
+      invoke<TaskItem>("tasks_toggle", { id, done }),
+
+    rescheduleOverdueTasks: (todayYmd: string) =>
+      invoke<TaskItem[]>("tasks_reschedule_overdue", { todayYmd }),
+
+    deleteTask: (id: string) => invoke<boolean>("tasks_delete", { id }),
+
     subscribeEvents: (handlers: MizeEventHandlers) => {
       let disposed = false;
       const unlisteners: UnlistenFn[] = [];
@@ -356,6 +379,12 @@ export function createTauriClient(): MizeClient {
           : undefined
       );
       bind<ReminderItem>("notifications:triggered", handlers.onReminderTriggered);
+      bind<unknown>(
+        "tasks:changed",
+        handlers.onTasksChanged
+          ? () => handlers.onTasksChanged?.()
+          : undefined
+      );
 
       return () => {
         disposed = true;
