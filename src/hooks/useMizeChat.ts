@@ -9,6 +9,7 @@ import {
   type ChatUiMessage,
 } from "@/src/client";
 import type { ChatAttachment } from "@/lib/ai/attachments";
+import { serializeMessagesForAi } from "@/lib/ai/chat-activity";
 
 export interface ChatBodyOptions {
   pageId?: string | null;
@@ -39,6 +40,26 @@ export function applyAiStreamEvent(draft: AssistantDraft, ev: AiStreamEvent): As
   }
 
   if (ev.type === "tool-call") {
+    const idx = draft.parts.findIndex(
+      (p) =>
+        p.type === "tool-invocation" &&
+        p.toolInvocation.toolCallId === ev.toolCallId &&
+        p.toolInvocation.state !== "result"
+    );
+    if (idx >= 0) {
+      const existing = draft.parts[idx] as ToolInvocationPart;
+      const parts = [...draft.parts];
+      parts[idx] = {
+        type: "tool-invocation",
+        toolInvocation: {
+          ...existing.toolInvocation,
+          state: "call",
+          toolName: ev.toolName || existing.toolInvocation.toolName,
+          args: ev.args,
+        },
+      };
+      return { ...draft, parts };
+    }
     const part: ToolInvocationPart = {
       type: "tool-invocation",
       toolInvocation: {
@@ -55,7 +76,12 @@ export function applyAiStreamEvent(draft: AssistantDraft, ev: AiStreamEvent): As
   if (ev.type === "tool-result") {
     let matched = false;
     const parts = draft.parts.map((p) => {
-      if (p.type === "tool-invocation" && p.toolInvocation.toolCallId === ev.toolCallId) {
+      if (
+        !matched &&
+        p.type === "tool-invocation" &&
+        p.toolInvocation.toolCallId === ev.toolCallId &&
+        p.toolInvocation.state !== "result"
+      ) {
         matched = true;
         return {
           type: "tool-invocation" as const,
@@ -94,9 +120,9 @@ export function applyAiStreamEvent(draft: AssistantDraft, ev: AiStreamEvent): As
   return draft;
 }
 
-function toUiMessage(draft: AssistantDraft): ChatUiMessage {
+function toUiMessage(draft: AssistantDraft, stableId?: string): ChatUiMessage {
   return {
-    id: draft.id,
+    id: stableId ?? draft.id,
     role: "assistant",
     content: draft.content,
     parts: draft.parts,
@@ -153,25 +179,24 @@ export function useMizeChat(options: { onFinish?: (message: ChatUiMessage) => vo
       setError(undefined);
       setStatus("submitted");
 
+      const stableId = makeId("asst");
       let draft: AssistantDraft = {
-        id: makeId("asst"),
+        id: stableId,
         content: "",
         parts: [],
       };
       let hasStreamed = false;
 
-      const upsertDraft = (prev: ChatUiMessage[], prevId: string, msg: ChatUiMessage): ChatUiMessage[] => {
-        const exists = prev.some((m) => m.id === prevId || m.id === msg.id);
-        return exists
-          ? prev.map((m) => (m.id === prevId || m.id === msg.id ? msg : m))
-          : [...prev, msg];
+      const upsertDraft = (prev: ChatUiMessage[], msg: ChatUiMessage): ChatUiMessage[] => {
+        const exists = prev.some((m) => m.id === msg.id);
+        return exists ? prev.map((m) => (m.id === msg.id ? msg : m)) : [...prev, msg];
       };
 
-      const syncAssistant = (prevId: string) => {
+      const syncAssistant = () => {
         if (runSeq !== runCounterRef.current) return;
         hasStreamed = true;
-        const msg = toUiMessage(draft);
-        setMessages((prev) => upsertDraft(prev, prevId, msg));
+        const msg = toUiMessage(draft, stableId);
+        setMessages((prev) => upsertDraft(prev, msg));
       };
 
       const req: AiChatRequest = {
@@ -179,14 +204,7 @@ export function useMizeChat(options: { onFinish?: (message: ChatUiMessage) => vo
         includeTree: body?.includeTree !== false,
         includePageImages: body?.includePageImages !== false,
         sessionId: body?.sessionId,
-        messages: history.map((m) => ({
-          role: m.role,
-          content: m.content,
-          parts: (m.parts ?? []).map((p) =>
-            p.type === "text" ? { type: "text", text: p.text } : { type: p.type }
-          ),
-          experimental_attachments: m.experimental_attachments,
-        })),
+        messages: serializeMessagesForAi(history),
       };
 
       let streamErr: string | null = null;
@@ -199,17 +217,19 @@ export function useMizeChat(options: { onFinish?: (message: ChatUiMessage) => vo
             streamErr = ev.message;
             return;
           }
+          if (ev.type === "step-finish") {
+            return;
+          }
           setStatus("streaming");
-          const prevId = draft.id;
           draft = applyAiStreamEvent(draft, ev);
           if (ev.type === "done") {
             finishedDone = true;
             hasStreamed = true;
-            const finalMsg = toUiMessage(draft);
-            setMessages((prev) => upsertDraft(prev, prevId, finalMsg));
+            const finalMsg = toUiMessage(draft, stableId);
+            setMessages((prev) => upsertDraft(prev, finalMsg));
             return;
           }
-          syncAssistant(prevId);
+          syncAssistant();
         });
 
         if (runSeq !== runCounterRef.current) {
@@ -228,7 +248,7 @@ export function useMizeChat(options: { onFinish?: (message: ChatUiMessage) => vo
 
         setStatus("ready");
         if (finishedDone || hasStreamed) {
-          onFinishRef.current?.(toUiMessage(draft));
+          onFinishRef.current?.(toUiMessage(draft, stableId));
         }
       } catch (e) {
         if (runSeq !== runCounterRef.current) return;

@@ -14,6 +14,8 @@ interface PagesState {
   select: (id: string | null) => void;
 }
 
+let refreshSeq = 0;
+
 export const usePages = create<PagesState>()((set) => ({
   pages: {},
   trash: [],
@@ -21,13 +23,16 @@ export const usePages = create<PagesState>()((set) => ({
   loading: false,
   error: null,
   refresh: async (q = "") => {
+    const seq = ++refreshSeq;
     set({ loading: true, error: null });
     try {
       const data = await getMizeClient().listPages(q);
+      if (seq !== refreshSeq) return;
       const pages: Record<string, PageMeta> = {};
       for (const p of data.pages) pages[p.id] = p;
       set({ pages, trash: data.trash, loading: false });
     } catch (e) {
+      if (seq !== refreshSeq) return;
       set({ loading: false, error: (e as Error).message });
     }
   },
