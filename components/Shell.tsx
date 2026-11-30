@@ -24,6 +24,7 @@ import { getMizeClient } from "@/src/client";
 import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
 import { useAiCapture } from "@/store/useAiCapture";
+import { hasActiveAiStreams, useChatRuntime } from "@/store/useChatRuntime";
 import { handlePdfRenderRequest } from "@/lib/ai/pdf-renderer";
 import { Chat } from "./Chat";
 import { CommandPalette } from "./CommandPalette";
@@ -88,6 +89,7 @@ export function Shell() {
   const [mounted, setMounted] = useState(false);
   const persisted = useRef(false);
   const captureActive = useAiCapture((s) => s.active);
+  const aiBackgroundBusy = useChatRuntime((s) => hasActiveAiStreams(s.sessions));
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
 
@@ -495,13 +497,22 @@ export function Shell() {
           <button
             type="button"
             onClick={toggleRight}
-            aria-label="Mở Trợ lý AI"
-            title="Trợ lý AI (Ctrl/Cmd+J)"
+            aria-label={aiBackgroundBusy ? "Mở Trợ lý AI (đang trả lời nền)" : "Mở Trợ lý AI"}
+            title={aiBackgroundBusy ? "Mize AI đang trả lời… (Ctrl/Cmd+J)" : "Trợ lý AI (Ctrl/Cmd+J)"}
             className="group relative flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 via-violet-500 to-purple-600 text-white shadow-[0_8px_24px_-4px_rgba(99,102,241,0.5)] ring-1 ring-white/25 transition-all duration-200 hover:scale-105 hover:shadow-[0_12px_28px_-4px_rgba(99,102,241,0.65)] active:scale-95 dark:ring-white/15"
           >
             <Sparkles className="h-5 w-5" strokeWidth={1.85} />
+            {aiBackgroundBusy && (
+              <span
+                aria-hidden="true"
+                className="absolute right-0.5 top-0.5 flex h-3 w-3 items-center justify-center"
+              >
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-300 opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-white dark:ring-[#16161a]" />
+              </span>
+            )}
             <span className="pointer-events-none absolute right-14 whitespace-nowrap rounded-lg border border-zinc-200/80 bg-white/95 px-2.5 py-1 text-[11.5px] font-medium text-zinc-700 opacity-0 shadow-soft backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100 dark:border-white/[0.1] dark:bg-[#1c1c21]/95 dark:text-zinc-200">
-              Mize AI · Ctrl+J
+              {aiBackgroundBusy ? "Mize AI đang trả lời… · Ctrl+J" : "Mize AI · Ctrl+J"}
             </span>
           </button>
         </div>
@@ -632,7 +643,12 @@ export function Shell() {
                   : "text-zinc-500 dark:text-zinc-400"
               }`}
             >
-              {tab.label}
+              <span className="inline-flex items-center gap-1">
+                <span>{tab.label}</span>
+                {tab.id === "ai" && aiBackgroundBusy && mobileTab !== "ai" && (
+                  <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                )}
+              </span>
             </button>
           ))}
         </nav>

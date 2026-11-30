@@ -12,12 +12,14 @@ use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
 use mize_ai::{
-    build_context_block_with_images, build_document_manifest, build_opencode_headers,
-    build_openai_messages, build_tree_snapshot, execute_tool, execute_tool_with_media,
-    extract_document_pages, extract_file_bytes, extract_file_bytes_with_options,
-    is_opencode_base_url, optimize_image_data_url, prepare_vision_image, truncate_body,
-    AttachmentKind, ExtractOptions, IncomingChatMessage, BODY_CONTEXT_LIMIT, TREE_SNAPSHOT_LIMIT,
-    VISION_MAX_DIM,
+    build_compacted_continuation, build_context_block_with_assets, build_context_block_with_images,
+    build_document_manifest, build_opencode_headers, build_openai_messages, build_tree_snapshot,
+    execute_tool, execute_tool_with_media, extract_document_pages, extract_file_bytes,
+    extract_file_bytes_with_options, is_opencode_base_url, optimize_image_data_url,
+    prepare_vision_image, prune_old_tool_images, tool_action_group, truncate_body, AttachmentKind,
+    ExtractOptions, IncomingChatMessage, ProgressLedger, StallDetector, StepBudget,
+    BODY_CONTEXT_LIMIT, MAX_AUTO_COMPACTS, MAX_RAW_ROUNDS, MAX_SAME_GROUP_MERGE, MAX_STEPS,
+    TREE_SNAPSHOT_LIMIT, VISION_MAX_DIM,
 };
 use mize_domain::frontmatter::parse_main;
 use mize_domain::text::{extract_image_refs, extract_links, fold_vi, make_snippet};
@@ -1109,4 +1111,241 @@ async fn document_cache_tools_search_read_render_crop_and_insert_into_note() {
     assert!(!scanned);
     assert_eq!(pptx_pages.len(), 1);
     assert_eq!(pptx_pages[0].label, "Slide 1");
+}
+
+#[test]
+fn step_budget_merges_same_action_group_and_enforces_limits() {
+    assert_eq!(tool_action_group("renderDocumentPage"), "render_document");
+    assert_eq!(tool_action_group("saveDocumentImageToPage"), "save_document_image");
+    assert_eq!(tool_action_group("updateContent"), "edit_notes");
+
+    let mut budget = StepBudget::default();
+    assert_eq!(budget.record_tool_round(&["renderDocumentPage", "renderDocumentPage"]), 1);
+    assert_eq!(budget.raw_rounds, 1);
+
+    // Consecutive rounds of the same action group merge into the same logical step (up to MAX_SAME_GROUP_MERGE)
+    for _ in 0..MAX_SAME_GROUP_MERGE {
+        assert_eq!(budget.record_tool_round(&["renderDocumentPage"]), 1);
+    }
+    assert_eq!(budget.raw_rounds, 1 + MAX_SAME_GROUP_MERGE);
+
+    // Once streak saturates, next same-group round starts a new logical step
+    assert_eq!(budget.record_tool_round(&["renderDocumentPage"]), 2);
+
+    // Mixed action group increments logical steps and resets streak
+    assert_eq!(budget.record_tool_round(&["getPage", "saveDocumentImageToPage"]), 3);
+    assert_eq!(budget.record_tool_round(&["saveDocumentImageToPage"]), 4);
+    assert_eq!(budget.record_tool_round(&["saveDocumentImageToPage", "saveDocumentImageToPage"]), 4);
+    assert!(!budget.is_exhausted());
+
+    while !budget.is_exhausted() {
+        budget.record_tool_round(&["getPage", "updateContent"]);
+    }
+    assert!(budget.should_warn_near_limit());
+    assert!(budget.logical_steps <= MAX_STEPS && budget.raw_rounds <= MAX_RAW_ROUNDS);
+    assert!(budget.logical_steps == MAX_STEPS || budget.raw_rounds == MAX_RAW_ROUNDS);
+}
+
+#[test]
+fn context_lists_unreferenced_assets_and_openai_messages_keep_tool_summaries() {
+    let snap = build_tree_snapshot(&[], TREE_SNAPSHOT_LIMIT);
+    let fm = MainFrontmatter {
+        id: "zc3e".to_string(),
+        title: "Unit 6".to_string(),
+        parent_id: "root".to_string(),
+        created: "2026-11-30T00:00:00Z".to_string(),
+        updated: "2026-11-30T00:00:00Z".to_string(),
+        icon: None,
+        no_sync: false,
+    };
+    let body_snap = truncate_body("Nội dung chưa chèn ảnh", BODY_CONTEXT_LIMIT);
+    let unref = vec![
+        PageAssetInfo {
+            file_name: "fig-6-1.webp".to_string(),
+            rel_path: "./assets/fig-6-1.webp".to_string(),
+            mime: "image/webp".to_string(),
+            size_bytes: 12345,
+            referenced: false,
+            alt: None,
+        },
+    ];
+    let ctx = build_context_block_with_assets(&snap, Some((&fm, &body_snap)), &[], &unref, 0);
+    assert!(ctx.contains("CHƯA chèn vào main.md"));
+    assert!(ctx.contains("fig-6-1.webp (./assets/fig-6-1.webp)"));
+
+    let history: Vec<IncomingChatMessage> = serde_json::from_value(json!([
+        {
+            "role": "user",
+            "content": "Update mấy ảnh trong slide giúp mình"
+        },
+        {
+            "role": "assistant",
+            "content": "",
+            "parts": [
+                { "type": "tool-invocation" },
+                {
+                    "type": "tool-summary",
+                    "toolName": "saveDocumentImageToPage",
+                    "summary": "saveDocumentImageToPage: đã lưu ảnh tài liệu trang 20 vào ./assets/fig-6-1.webp (appendToPage=false, CHƯA chèn vào main.md)"
+                }
+            ]
+        },
+        {
+            "role": "user",
+            "content": "update chưa"
+        }
+    ]))
+    .unwrap();
+
+    let openai = build_openai_messages("sys", &ctx, &history, &[]);
+    assert_eq!(openai.len(), 4);
+    let prev_assistant_text = openai[2]["content"].as_str().unwrap();
+    assert!(prev_assistant_text.contains("[Thao tác đã thực hiện ở lượt trước:"));
+    assert!(prev_assistant_text.contains("./assets/fig-6-1.webp"));
+}
+
+#[test]
+fn step_budget_handles_empty_and_unknown_tools_and_openai_merges_user_turns() {
+    let mut b = StepBudget::default();
+    assert_eq!(b.record_tool_round(&[]), 1);
+    assert_eq!(tool_action_group("unknownToolX"), "other");
+    assert_eq!(b.record_tool_round(&["unknownToolX"]), 2);
+
+    let history: Vec<IncomingChatMessage> = serde_json::from_value(json!([
+        { "role": "user", "content": "Câu 1 bị ngắt" },
+        { "role": "user", "content": "Câu 2 tiếp theo" },
+        {
+            "role": "assistant",
+            "content": "Mình đã kiểm tra.",
+            "parts": [
+                { "type": "text", "text": "Mình đã kiểm tra." },
+                {
+                    "type": "tool-summary",
+                    "toolName": "updateContent",
+                    "summary": "đã cập nhật zc3e"
+                }
+            ]
+        },
+        { "role": "user", "content": "Tốt lắm" }
+    ]))
+    .unwrap();
+
+    let openai = build_openai_messages("sys", "CTX", &history, &[]);
+    // Consecutive user turns merge into one; system role in history would be skipped.
+    assert_eq!(openai.len(), 4); // system, merged user, assistant, user
+    let merged_user = openai[1]["content"].as_str().unwrap();
+    assert!(merged_user.contains("Câu 1 bị ngắt"));
+    assert!(merged_user.contains("Câu 2 tiếp theo"));
+    let asst = openai[2]["content"].as_str().unwrap();
+    assert!(asst.contains("Mình đã kiểm tra."));
+    assert!(asst.contains("updateContent: đã cập nhật zc3e"));
+}
+
+#[test]
+fn prune_old_tool_images_keeps_user_uploads_and_recent_tool_frames() {
+    let mut conv = vec![
+        json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "[NGỮ CẢNH HIỆN TẠI]\nXem ảnh đính kèm của mình" },
+                { "type": "image_url", "image_url": { "url": "data:image/png;base64,USER" } }
+            ]
+        }),
+        json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "[Ảnh vừa đọc từ tool: doc.pdf · Trang 1]" },
+                { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,OLD1" } }
+            ]
+        }),
+        json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "[Ảnh vừa đọc từ tool: doc.pdf · Trang 2]" },
+                { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,KEEP1" } }
+            ]
+        }),
+        json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "[Ảnh vừa đọc từ tool: doc.pdf · Trang 3]" },
+                { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,KEEP2" } }
+            ]
+        }),
+    ];
+
+    prune_old_tool_images(&mut conv, 2);
+
+    // Regular user image upload must remain an array untouched
+    assert!(conv[0]["content"].is_array());
+    // Oldest tool-injected image turn compacted to plain string keeping header
+    let old_text = conv[1]["content"].as_str().unwrap();
+    assert!(old_text.contains("[Ảnh vừa đọc từ tool: doc.pdf · Trang 1]"));
+    assert!(old_text.contains("tự động rút gọn"));
+    // Two most recent tool-injected turns keep their image arrays
+    assert!(conv[2]["content"].is_array());
+    assert!(conv[3]["content"].is_array());
+}
+
+#[test]
+fn progress_ledger_compacted_continuation_and_stall_detector_work() {
+    let mut ledger = ProgressLedger::default();
+    let args_render = json!({ "page": 20 });
+    let res_render = json!({ "fileName": "unit6.pdf", "page": 20 });
+    let args_save = json!({ "page": 20, "targetPageId": "zc3e" });
+    let res_save = json!({
+        "pageId": "zc3e",
+        "sourcePage": 20,
+        "fileName": "fig-6-1.webp",
+        "relPath": "./assets/fig-6-1.webp",
+        "appended": false
+    });
+    let res_upd = json!({ "meta": { "id": "zc3e" }, "body": "ok" });
+
+    ledger.record_round(
+        "Đã cắt xong hình 6.1, tiếp tục chèn.",
+        &[
+            ("renderDocumentPage", &args_render, &res_render),
+            ("saveDocumentImageToPage", &args_save, &res_save),
+            ("updateContent", &json!({}), &res_upd),
+        ],
+    );
+    assert_eq!(ledger.saved_image_count(), 1);
+
+    let orig: Vec<IncomingChatMessage> = serde_json::from_value(json!([
+        { "role": "user", "content": "Cắt hết ảnh slide vào note" }
+    ]))
+    .unwrap();
+    let compacted = build_compacted_continuation(
+        "sys",
+        "FRESH_CTX(baseUpdated=2026-11-30T10:00:00Z)",
+        &orig,
+        &ledger,
+        1,
+        MAX_AUTO_COMPACTS,
+    );
+    // system -> original user -> compacted assistant progress -> system continuation user
+    assert_eq!(compacted.len(), 4);
+    assert_eq!(compacted[0]["role"], "system");
+    assert_eq!(compacted[1]["role"], "user");
+    assert!(compacted[1]["content"].as_str().unwrap().contains("FRESH_CTX"));
+    assert_eq!(compacted[2]["role"], "assistant");
+    let asst_summary = compacted[2]["content"].as_str().unwrap();
+    assert!(asst_summary.contains("unit6.pdf: trang 20"));
+    assert!(asst_summary.contains("./assets/fig-6-1.webp"));
+    assert!(asst_summary.contains("updateContent: trang zc3e"));
+    assert_eq!(compacted[3]["role"], "user");
+    assert!(compacted[3]["content"].as_str().unwrap().contains("nén ngữ cảnh & tiếp tục (1/"));
+
+    // Stall detector triggers after 3 identical rounds or 3 all-error rounds
+    let mut stall = StallDetector::default();
+    let err_res = json!({ "error": "stale" });
+    assert!(!stall.record_round(&[("updateContent", &args_save, &json!({ "ok": true }))]));
+    assert!(!stall.record_round(&[("updateContent", &args_save, &json!({ "ok": true }))]));
+    assert!(stall.record_round(&[("updateContent", &args_save, &json!({ "ok": true }))]));
+
+    let mut err_stall = StallDetector::default();
+    assert!(!err_stall.record_round(&[("a", &json!({ "p": 1 }), &err_res)]));
+    assert!(!err_stall.record_round(&[("a", &json!({ "p": 2 }), &err_res)]));
+    assert!(err_stall.record_round(&[("a", &json!({ "p": 3 }), &err_res)]));
 }

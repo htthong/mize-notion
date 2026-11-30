@@ -20,5 +20,7 @@
 /dist-linux/
 # internal implementation plans
 /docs/superpowers/plans/
+# local build helper script
+/scripts/build-local.ps1
 
 

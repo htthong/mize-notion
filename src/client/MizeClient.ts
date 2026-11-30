@@ -221,7 +221,7 @@ export interface AiChatAttachmentInput {
 export interface AiChatMessageInput {
   role: string;
   content?: string;
-  parts?: Array<{ type: string; text?: string }>;
+  parts?: Array<{ type: string; text?: string; toolName?: string; summary?: string }>;
   experimental_attachments?: AiChatAttachmentInput[];
 }
 

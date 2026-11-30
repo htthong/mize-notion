@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -13,15 +13,307 @@ use mize_domain::text::extract_image_refs;
 use mize_domain::{AiWorkspacePort, DomainError};
 
 use crate::prompt::{
-    build_context_block_with_images, build_opencode_headers, build_static_system_prompt,
+    build_context_block_with_assets, build_opencode_headers, build_static_system_prompt,
     build_tree_snapshot, truncate_body, BODY_CONTEXT_LIMIT, TREE_SNAPSHOT_LIMIT,
 };
 use crate::tools::{execute_tool_with_media, tool_definitions, ToolInjectedImage};
 use crate::vision::{optimize_image_data_url, prepare_vision_image, VISION_MAX_DIM};
 
-pub const MAX_STEPS: usize = 12;
+pub const MAX_STEPS: usize = 24;
+pub const MAX_RAW_ROUNDS: usize = 48;
+pub const MAX_SAME_GROUP_MERGE: usize = 6;
+pub const MAX_STEP_INJECTED_IMAGES: usize = 8;
+pub const MAX_AUTO_COMPACTS: usize = 2;
+pub const MAX_RECENT_TOOL_IMAGE_TURNS: usize = 2;
 pub const MAX_AUTO_PAGE_IMAGES: usize = 4;
 pub const DEFAULT_MODEL: &str = "gpt-4o-mini";
+const MAX_STALL_STREAK: usize = 3;
+
+pub fn tool_action_group(tool_name: &str) -> &'static str {
+    match tool_name {
+        "renderDocumentPage" => "render_document",
+        "searchDocument" | "readDocumentPages" => "read_document",
+        "saveDocumentImageToPage" => "save_document_image",
+        "listPageImages" | "readPageImage" => "inspect_page_image",
+        "getPage" | "searchPages" | "searchContent" => "read_notes",
+        "updateContent" | "createSubPage" | "renamePage" | "movePage" | "moveToTrash"
+        | "restorePage" => "edit_notes",
+        _ => "other",
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct StepBudget {
+    pub logical_steps: usize,
+    pub raw_rounds: usize,
+    pub last_group: Option<&'static str>,
+    pub same_group_streak: usize,
+}
+
+impl StepBudget {
+    pub fn record_tool_round(&mut self, tool_names: &[&str]) -> usize {
+        self.raw_rounds += 1;
+        let uniform_group = tool_names.first().and_then(|first| {
+            let g = tool_action_group(first);
+            if tool_names.iter().all(|t| tool_action_group(t) == g) {
+                Some(g)
+            } else {
+                None
+            }
+        });
+
+        match (uniform_group, self.last_group) {
+            (Some(g), Some(prev))
+                if g == prev && self.same_group_streak < MAX_SAME_GROUP_MERGE =>
+            {
+                self.same_group_streak += 1;
+            }
+            _ => {
+                self.logical_steps += 1;
+                self.last_group = uniform_group;
+                self.same_group_streak = 0;
+            }
+        }
+        self.logical_steps
+    }
+
+    pub fn should_warn_near_limit(&self) -> bool {
+        self.logical_steps + 2 >= MAX_STEPS || self.raw_rounds + 2 >= MAX_RAW_ROUNDS
+    }
+
+    pub fn is_exhausted(&self) -> bool {
+        self.logical_steps >= MAX_STEPS || self.raw_rounds >= MAX_RAW_ROUNDS
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct ProgressLedger {
+    pub rendered_pages: BTreeMap<String, Vec<u64>>,
+    pub saved_images: Vec<String>,
+    pub mutations: Vec<String>,
+    pub last_note: Option<String>,
+}
+
+impl ProgressLedger {
+    pub fn record_round(&mut self, step_text: &str, calls: &[(&str, &Value, &Value)]) {
+        let trimmed_note = step_text.trim();
+        if !trimmed_note.is_empty() {
+            let truncated: String = trimmed_note.chars().take(240).collect();
+            self.last_note = Some(if trimmed_note.chars().count() > 240 {
+                format!("{truncated}…")
+            } else {
+                truncated
+            });
+        }
+
+        for &(name, args, result) in calls {
+            let obj = result.as_object();
+            if let Some(o) = obj {
+                if o.get("error").and_then(Value::as_str).is_some()
+                    || o.get("needsConfirm").and_then(Value::as_bool) == Some(true)
+                {
+                    continue;
+                }
+            }
+            match name {
+                "renderDocumentPage" => {
+                    let file = obj
+                        .and_then(|o| o.get("fileName"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("tài liệu")
+                        .to_string();
+                    if let Some(page) = obj
+                        .and_then(|o| o.get("page"))
+                        .and_then(Value::as_u64)
+                        .or_else(|| args.get("page").and_then(Value::as_u64))
+                    {
+                        let list = self.rendered_pages.entry(file).or_default();
+                        if !list.contains(&page) {
+                            list.push(page);
+                            list.sort_unstable();
+                        }
+                    }
+                }
+                "saveDocumentImageToPage" => {
+                    if let Some(o) = obj {
+                        let page = o.get("sourcePage").and_then(Value::as_u64).unwrap_or(0);
+                        let rel = o
+                            .get("relPath")
+                            .and_then(Value::as_str)
+                            .or_else(|| o.get("fileName").and_then(Value::as_str))
+                            .unwrap_or("");
+                        if !rel.is_empty() {
+                            let appended = o.get("appended").and_then(Value::as_bool) == Some(true);
+                            self.saved_images.push(format!(
+                                "trang {page} -> {rel} ({})",
+                                if appended {
+                                    "đã chèn vào note"
+                                } else {
+                                    "chưa chèn vào main.md"
+                                }
+                            ));
+                        }
+                    }
+                }
+                "updateContent" => {
+                    if let Some(id) = obj
+                        .and_then(|o| o.get("meta"))
+                        .and_then(|m| m.get("id"))
+                        .and_then(Value::as_str)
+                    {
+                        self.mutations.push(format!("updateContent: trang {id}"));
+                    }
+                }
+                "createSubPage" | "renamePage" | "movePage" | "moveToTrash" | "restorePage" => {
+                    let title_or_id = obj
+                        .and_then(|o| o.get("title").or_else(|| o.get("id")))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    self.mutations.push(format!("{name}: {title_or_id}"));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn saved_image_count(&self) -> usize {
+        self.saved_images.len()
+    }
+
+    pub fn render_summary(&self, compact_attempt: usize, max_compacts: usize) -> String {
+        let mut lines = vec![format!(
+            "[TÓM TẮT TIẾN ĐỘ TRƯỚC KHI NÉN NGỮ CẢNH ({compact_attempt}/{max_compacts})]"
+        )];
+        if !self.rendered_pages.is_empty() {
+            lines.push("- Trang tài liệu đã xem:".to_string());
+            for (file, pages) in &self.rendered_pages {
+                let page_strs: Vec<String> = pages.iter().map(u64::to_string).collect();
+                lines.push(format!("  • {file}: trang {}", page_strs.join(", ")));
+            }
+        }
+        if !self.saved_images.is_empty() {
+            lines.push(format!(
+                "- Ảnh đã cắt & lưu vào assets/ ({} ảnh):",
+                self.saved_images.len()
+            ));
+            let skip = self.saved_images.len().saturating_sub(30);
+            if skip > 0 {
+                lines.push(format!("  • …({skip} ảnh đầu đã tóm tắt)"));
+            }
+            for item in self.saved_images.iter().skip(skip) {
+                lines.push(format!("  • {item}"));
+            }
+        }
+        if !self.mutations.is_empty() {
+            lines.push("- Thay đổi trang đã thực hiện:".to_string());
+            let skip = self.mutations.len().saturating_sub(15);
+            for m in self.mutations.iter().skip(skip) {
+                lines.push(format!("  • {m}"));
+            }
+        }
+        if let Some(note) = &self.last_note {
+            lines.push(format!("- Ghi chú gần nhất của bạn: {note}"));
+        }
+        lines.join("\n")
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct StallDetector {
+    pub last_signature: Option<String>,
+    pub repeat_streak: usize,
+    pub error_round_streak: usize,
+}
+
+impl StallDetector {
+    pub fn record_round(&mut self, calls: &[(&str, &Value, &Value)]) -> bool {
+        if calls.is_empty() {
+            self.last_signature = None;
+            self.repeat_streak = 0;
+            self.error_round_streak = 0;
+            return false;
+        }
+        let sig = calls
+            .iter()
+            .map(|(name, args, _)| {
+                format!(
+                    "{name}:{}",
+                    serde_json::to_string(args).unwrap_or_else(|_| "{}".to_string())
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+
+        if self.last_signature.as_deref() == Some(&sig) {
+            self.repeat_streak += 1;
+        } else {
+            self.last_signature = Some(sig);
+            self.repeat_streak = 1;
+        }
+
+        let all_errored = calls.iter().all(|(_, _, res)| {
+            res.as_object()
+                .and_then(|o| o.get("error"))
+                .and_then(Value::as_str)
+                .is_some()
+        });
+        if all_errored {
+            self.error_round_streak += 1;
+        } else {
+            self.error_round_streak = 0;
+        }
+
+        self.repeat_streak >= MAX_STALL_STREAK || self.error_round_streak >= MAX_STALL_STREAK
+    }
+}
+
+pub fn prune_old_tool_images(conversation: &mut [Value], keep_recent: usize) {
+    let mut tool_img_indices: Vec<usize> = Vec::new();
+    for (idx, msg) in conversation.iter().enumerate() {
+        if msg.get("role").and_then(Value::as_str) != Some("user") {
+            continue;
+        }
+        let Some(parts) = msg.get("content").and_then(Value::as_array) else {
+            continue;
+        };
+        let is_tool_img = parts.first().and_then(|p| p.get("type")).and_then(Value::as_str)
+            == Some("text")
+            && parts
+                .first()
+                .and_then(|p| p.get("text"))
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.starts_with("[Ảnh vừa đọc từ tool:"))
+            && parts
+                .iter()
+                .any(|p| p.get("type").and_then(Value::as_str) == Some("image_url"));
+        if is_tool_img {
+            tool_img_indices.push(idx);
+        }
+    }
+
+    if tool_img_indices.len() <= keep_recent {
+        return;
+    }
+    let prune_count = tool_img_indices.len() - keep_recent;
+    for &idx in &tool_img_indices[..prune_count] {
+        let header = conversation[idx]
+            .get("content")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(|p| p.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or("[Ảnh vừa đọc từ tool]")
+            .to_string();
+        if let Some(obj) = conversation[idx].as_object_mut() {
+            obj.insert(
+                "content".to_string(),
+                Value::String(format!(
+                    "{header}\n(Ảnh cũ đã tự động rút gọn để tiết kiệm ngữ cảnh; gọi lại tool nếu cần xem lại.)"
+                )),
+            );
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -69,6 +361,10 @@ pub struct IncomingPart {
     #[serde(rename = "type")]
     pub kind: String,
     pub text: Option<String>,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -154,11 +450,39 @@ pub fn build_openai_messages(
 
     for (idx, msg) in incoming.iter().enumerate() {
         let role = match msg.role.as_str() {
-            "user" | "assistant" | "system" => msg.role.as_str(),
+            "user" | "assistant" => msg.role.as_str(),
             _ => continue,
         };
 
         let mut text = extract_text_from_message(msg);
+        if role == "assistant" {
+            if let Some(parts) = &msg.parts {
+                let summaries: Vec<String> = parts
+                    .iter()
+                    .filter(|p| p.kind == "tool-summary" || p.summary.is_some())
+                    .filter_map(|p| {
+                        let s = p.summary.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+                        match p.tool_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                            Some(tn) if !s.starts_with(tn) => Some(format!("{tn}: {s}")),
+                            _ => Some(s.to_string()),
+                        }
+                    })
+                    .take(25)
+                    .collect();
+                if !summaries.is_empty() {
+                    if !text.is_empty() {
+                        text.push_str("\n\n");
+                    }
+                    text.push_str("[Thao tác đã thực hiện ở lượt trước:\n");
+                    for s in &summaries {
+                        text.push_str("- ");
+                        text.push_str(s);
+                        text.push('\n');
+                    }
+                    text.push(']');
+                }
+            }
+        }
         if Some(idx) == last_user_idx {
             text = format!("{prefix}{text}");
         }
@@ -192,6 +516,48 @@ pub fn build_openai_messages(
             text.push_str("[/ẢNH TRONG TRANG HIỆN TẠI]");
         }
 
+        let can_merge_user = role == "user"
+            && out
+                .last()
+                .and_then(|m| m.get("role"))
+                .and_then(Value::as_str)
+                == Some("user");
+
+        if can_merge_user {
+            if let Some(prev_obj) = out.last_mut().and_then(Value::as_object_mut) {
+                let mut merged_parts: Vec<Value> = match prev_obj.get("content") {
+                    Some(Value::String(s)) if !s.is_empty() => {
+                        vec![json!({ "type": "text", "text": s })]
+                    }
+                    Some(Value::Array(arr)) => arr.clone(),
+                    _ => Vec::new(),
+                };
+                if !text.is_empty() {
+                    merged_parts.push(json!({ "type": "text", "text": text }));
+                }
+                for url in image_urls {
+                    merged_parts.push(json!({
+                        "type": "image_url",
+                        "image_url": { "url": url }
+                    }));
+                }
+                let all_text_only = merged_parts
+                    .iter()
+                    .all(|p| p.get("type").and_then(Value::as_str) == Some("text"));
+                if all_text_only {
+                    let combined = merged_parts
+                        .iter()
+                        .filter_map(|p| p.get("text").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    prev_obj.insert("content".to_string(), Value::String(combined));
+                } else {
+                    prev_obj.insert("content".to_string(), Value::Array(merged_parts));
+                }
+                continue;
+            }
+        }
+
         if role == "user" && !image_urls.is_empty() {
             let mut content_parts = Vec::new();
             if !text.is_empty() {
@@ -218,17 +584,91 @@ pub fn build_openai_messages(
     out
 }
 
+pub fn build_compacted_continuation(
+    system_prompt: &str,
+    fresh_context_block: &str,
+    original_messages: &[IncomingChatMessage],
+    ledger: &ProgressLedger,
+    attempt: usize,
+    max_attempts: usize,
+) -> Vec<Value> {
+    let mut conv =
+        build_openai_messages(system_prompt, fresh_context_block, original_messages, &[]);
+    let summary = ledger.render_summary(attempt, max_attempts);
+
+    if conv
+        .last()
+        .and_then(|m| m.get("role"))
+        .and_then(Value::as_str)
+        == Some("assistant")
+    {
+        if let Some(obj) = conv.last_mut().and_then(Value::as_object_mut) {
+            let prev = obj
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let merged = if prev.is_empty() {
+                summary
+            } else {
+                format!("{prev}\n\n{summary}")
+            };
+            obj.insert("content".to_string(), Value::String(merged));
+        }
+    } else {
+        conv.push(json!({
+            "role": "assistant",
+            "content": summary,
+        }));
+    }
+
+    conv.push(json!({
+        "role": "user",
+        "content": format!(
+            "[Hệ thống — Tự động nén ngữ cảnh & tiếp tục ({attempt}/{max_attempts})]: Ngữ cảnh các bước trước đã được rút gọn và trạng thái trang hiện tại đã được làm mới. Hãy tiếp tục hoàn tất phần còn lại của yêu cầu ban đầu; KHÔNG lặp lại các trang đã xem hoặc cắt trùng các ảnh đã lưu ở trên; nếu đã đủ ảnh thì gọi updateContent ngay với baseUpdated mới nhất rồi tóm tắt kết quả cho người dùng."
+        ),
+    }));
+
+    conv
+}
+
 #[derive(Default)]
 struct PendingToolCall {
-    id: String,
+    provider_id: String,
+    stream_id: String,
     name: String,
     arguments: String,
+    emitted_call: bool,
+    last_progress_bytes: usize,
+}
+
+const STREAM_TOOL_PROGRESS_STEP_BYTES: usize = 1536;
+
+fn allocate_unique_stream_id(base: &str, seen_stream_ids: &mut HashSet<String>) -> String {
+    let seed = if base.trim().is_empty() {
+        format!("call_{}", Uuid::new_v4().simple())
+    } else {
+        base.to_string()
+    };
+    if seen_stream_ids.insert(seed.clone()) {
+        return seed;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{seed}#{suffix}");
+        if seen_stream_ids.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
 }
 
 fn process_sse_data_line(
     data_str: &str,
     step_text: &mut String,
     tool_calls: &mut BTreeMap<usize, PendingToolCall>,
+    seen_stream_ids: &mut HashSet<String>,
     emit: &mut dyn FnMut(AiStreamEvent),
 ) -> Result<bool, DomainError> {
     let trimmed = data_str.trim();
@@ -273,7 +713,7 @@ fn process_sse_data_line(
                 let entry = tool_calls.entry(idx).or_default();
                 if let Some(id) = tc.get("id").and_then(Value::as_str) {
                     if !id.is_empty() {
-                        entry.id = id.to_string();
+                        entry.provider_id = id.to_string();
                     }
                 }
                 if let Some(func) = tc.get("function") {
@@ -286,6 +726,30 @@ fn process_sse_data_line(
                         entry.arguments.push_str(arg_chunk);
                     }
                 }
+                if !entry.name.is_empty() && !entry.arguments.is_empty() {
+                    if entry.stream_id.is_empty() {
+                        entry.stream_id =
+                            allocate_unique_stream_id(&entry.provider_id, seen_stream_ids);
+                    }
+                    let cur_len = entry.arguments.len();
+                    if !entry.emitted_call
+                        || cur_len
+                            >= entry
+                                .last_progress_bytes
+                                .saturating_add(STREAM_TOOL_PROGRESS_STEP_BYTES)
+                    {
+                        entry.emitted_call = true;
+                        entry.last_progress_bytes = cur_len;
+                        emit(AiStreamEvent::ToolCall {
+                            tool_call_id: entry.stream_id.clone(),
+                            tool_name: entry.name.clone(),
+                            args: json!({
+                                "_streaming": true,
+                                "_streamingBytes": cur_len,
+                            }),
+                        });
+                    }
+                }
             }
         }
     }
@@ -293,29 +757,24 @@ fn process_sse_data_line(
     Ok(false)
 }
 
-pub async fn run_chat_stream<F>(
-    app: &dyn AiWorkspacePort,
-    config: &AiRuntimeConfig,
-    request: AiChatRequest,
-    mut cancel_rx: watch::Receiver<bool>,
-    mut emit: F,
-) -> Result<(), DomainError>
-where
-    F: FnMut(AiStreamEvent),
-{
-    if config.api_key.trim().is_empty() {
-        return Err(DomainError::AuthRequired(
-            "missing API key — thêm trong Cài đặt (⚙)".to_string(),
-        ));
-    }
-    if request.messages.is_empty() {
-        return Err(DomainError::Validation("messages are required".to_string()));
-    }
+struct LoadedChatContext {
+    context_block: String,
+    preloaded_images: Vec<(String, String)>,
+}
 
+async fn load_chat_context(
+    app: &dyn AiWorkspacePort,
+    request: &AiChatRequest,
+    require_page_exists: bool,
+    load_preloaded_images: bool,
+) -> Result<LoadedChatContext, DomainError> {
     let detail = match request.page_id.as_deref().filter(|s| !s.is_empty()) {
         Some(pid) => match app.get_page(pid).await? {
             Some(d) => Some(d),
-            None => return Err(DomainError::NotFound(format!("page not found: {pid}"))),
+            None if require_page_exists => {
+                return Err(DomainError::NotFound(format!("page not found: {pid}")));
+            }
+            None => None,
         },
         None => None,
     };
@@ -333,7 +792,7 @@ where
         .unwrap_or_default();
 
     let mut preloaded_images: Vec<(String, String)> = Vec::new();
-    if request.include_page_images {
+    if load_preloaded_images && request.include_page_images {
         if let Some(d) = &detail {
             for img_ref in &page_image_refs {
                 if preloaded_images.len() >= MAX_AUTO_PAGE_IMAGES {
@@ -360,6 +819,17 @@ where
         }
     }
 
+    let unreferenced_assets = match &detail {
+        Some(d) => app
+            .list_page_assets(&d.meta.id)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|a| a.mime.starts_with("image/") && !a.referenced)
+            .collect(),
+        None => Vec::new(),
+    };
+
     let current_body_snap = detail
         .as_ref()
         .map(|d| truncate_body(&d.body, BODY_CONTEXT_LIMIT));
@@ -368,11 +838,47 @@ where
         _ => None,
     };
 
-    let context_block =
-        build_context_block_with_images(&tree, current_ctx, &page_image_refs, view.trash.len());
+    let context_block = build_context_block_with_assets(
+        &tree,
+        current_ctx,
+        &page_image_refs,
+        &unreferenced_assets,
+        view.trash.len(),
+    );
+
+    Ok(LoadedChatContext {
+        context_block,
+        preloaded_images,
+    })
+}
+
+pub async fn run_chat_stream<F>(
+    app: &dyn AiWorkspacePort,
+    config: &AiRuntimeConfig,
+    request: AiChatRequest,
+    mut cancel_rx: watch::Receiver<bool>,
+    mut emit: F,
+) -> Result<(), DomainError>
+where
+    F: FnMut(AiStreamEvent),
+{
+    if config.api_key.trim().is_empty() {
+        return Err(DomainError::AuthRequired(
+            "missing API key — thêm trong Cài đặt (⚙)".to_string(),
+        ));
+    }
+    if request.messages.is_empty() {
+        return Err(DomainError::Validation("messages are required".to_string()));
+    }
+
+    let initial_ctx = load_chat_context(app, &request, true, true).await?;
     let system_prompt = build_static_system_prompt();
-    let mut conversation =
-        build_openai_messages(system_prompt, &context_block, &request.messages, &preloaded_images);
+    let mut conversation = build_openai_messages(
+        system_prompt,
+        &initial_ctx.context_block,
+        &request.messages,
+        &initial_ctx.preloaded_images,
+    );
 
     let trimmed_base = config.base_url.trim();
     let base = if trimmed_base.is_empty() {
@@ -399,9 +905,21 @@ where
 
     let client = reqwest::Client::new();
     let tools_schema = tool_definitions();
+    let mut budget = StepBudget::default();
+    let mut ledger = ProgressLedger::default();
+    let mut stall = StallDetector::default();
+    let mut auto_compacts: usize = 0;
+    let mut warned_near_limit = false;
+    let mut hit_step_limit = false;
+    let mut stalled = false;
+    let mut seen_stream_ids: HashSet<String> = HashSet::new();
 
-    for step in 0..MAX_STEPS {
+    loop {
         if *cancel_rx.borrow() {
+            return Ok(());
+        }
+        if budget.is_exhausted() {
+            hit_step_limit = true;
             break;
         }
 
@@ -480,8 +998,13 @@ where
                 line_buf.drain(..=nl_pos);
 
                 if let Some(data_part) = raw_line.strip_prefix("data:") {
-                    if process_sse_data_line(data_part, &mut step_text, &mut tool_calls, &mut emit)?
-                    {
+                    if process_sse_data_line(
+                        data_part,
+                        &mut step_text,
+                        &mut tool_calls,
+                        &mut seen_stream_ids,
+                        &mut emit,
+                    )? {
                         done_stream = true;
                         break;
                     }
@@ -491,8 +1014,13 @@ where
 
         if !done_stream && !line_buf.trim().is_empty() {
             if let Some(data_part) = line_buf.trim().strip_prefix("data:") {
-                let _ =
-                    process_sse_data_line(data_part, &mut step_text, &mut tool_calls, &mut emit)?;
+                let _ = process_sse_data_line(
+                    data_part,
+                    &mut step_text,
+                    &mut tool_calls,
+                    &mut seen_stream_ids,
+                    &mut emit,
+                )?;
             }
         }
 
@@ -503,38 +1031,77 @@ where
         let mut assistant_tool_calls = Vec::new();
         let mut tool_result_msgs = Vec::new();
         let mut step_injected_images: Vec<ToolInjectedImage> = Vec::new();
+        let mut round_records: Vec<(String, Value, Value)> = Vec::with_capacity(tool_calls.len());
 
         for (_, tc) in tool_calls {
-            let call_id = if tc.id.is_empty() {
-                format!("call_{}", Uuid::new_v4().simple())
+            if *cancel_rx.borrow() {
+                return Ok(());
+            }
+            let api_call_id = if tc.provider_id.is_empty() {
+                if tc.stream_id.is_empty() {
+                    format!("call_{}", Uuid::new_v4().simple())
+                } else {
+                    tc.stream_id.clone()
+                }
             } else {
-                tc.id
+                tc.provider_id.clone()
+            };
+            let stream_call_id = if tc.stream_id.is_empty() {
+                allocate_unique_stream_id(&api_call_id, &mut seen_stream_ids)
+            } else {
+                tc.stream_id
             };
             let parsed_args: Value = serde_json::from_str(tc.arguments.trim())
                 .unwrap_or_else(|_| Value::Object(serde_json::Map::new()));
 
             emit(AiStreamEvent::ToolCall {
-                tool_call_id: call_id.clone(),
+                tool_call_id: stream_call_id.clone(),
                 tool_name: tc.name.clone(),
                 args: parsed_args.clone(),
             });
 
-            let tool_out = execute_tool_with_media(app, &tc.name, parsed_args).await;
-            let result = tool_out.result;
-            for img in tool_out.injected_images {
-                if step_injected_images.len() < 6 {
+            let tool_out = tokio::select! {
+                _ = cancel_rx.changed() => {
+                    return Ok(());
+                }
+                out = execute_tool_with_media(app, &tc.name, parsed_args.clone()) => out,
+            };
+            let mut result = tool_out.result;
+            if !tool_out.injected_images.is_empty() {
+                let remaining_slots =
+                    MAX_STEP_INJECTED_IMAGES.saturating_sub(step_injected_images.len());
+                let take_count = tool_out.injected_images.len().min(remaining_slots);
+                let omitted = tool_out.injected_images.len().saturating_sub(take_count);
+                for img in tool_out.injected_images.into_iter().take(take_count) {
                     step_injected_images.push(img);
+                }
+                if omitted > 0 {
+                    if let Some(obj) = result.as_object_mut() {
+                        obj.insert("loaded".to_string(), json!(false));
+                        obj.insert("imageOmitted".to_string(), json!(true));
+                        let hint = if tc.name == "readPageImage" {
+                            format!(
+                                "Đã đạt giới hạn tối đa {MAX_STEP_INJECTED_IMAGES} ảnh/bước nên ảnh này chưa được đính kèm. Hãy gọi lại readPageImage ở bước sau (tối đa {MAX_STEP_INJECTED_IMAGES} ảnh/bước)."
+                            )
+                        } else {
+                            format!(
+                                "Đã đạt giới hạn tối đa {MAX_STEP_INJECTED_IMAGES} ảnh/bước nên ảnh này chưa được đính kèm. Hãy gọi lại {} ở bước sau (khuyến nghị tối đa {MAX_STEP_INJECTED_IMAGES} ảnh/bước).",
+                                tc.name
+                            )
+                        };
+                        obj.insert("note".to_string(), json!(hint));
+                    }
                 }
             }
 
             emit(AiStreamEvent::ToolResult {
-                tool_call_id: call_id.clone(),
+                tool_call_id: stream_call_id,
                 tool_name: tc.name.clone(),
                 result: result.clone(),
             });
 
             assistant_tool_calls.push(json!({
-                "id": call_id,
+                "id": api_call_id,
                 "type": "function",
                 "function": {
                     "name": tc.name,
@@ -544,48 +1111,247 @@ where
 
             tool_result_msgs.push(json!({
                 "role": "tool",
-                "tool_call_id": call_id,
+                "tool_call_id": api_call_id,
                 "content": serde_json::to_string(&result).unwrap_or_else(|_| "{}".to_string()),
             }));
+            round_records.push((tc.name, parsed_args, result));
         }
 
         conversation.push(json!({
             "role": "assistant",
-            "content": if step_text.is_empty() { Value::Null } else { Value::String(step_text) },
+            "content": if step_text.is_empty() { Value::Null } else { Value::String(step_text.clone()) },
             "tool_calls": assistant_tool_calls,
         }));
         conversation.extend(tool_result_msgs);
+
+        let round_refs: Vec<(&str, &Value, &Value)> = round_records
+            .iter()
+            .map(|(n, a, r)| (n.as_str(), a, r))
+            .collect();
+        let round_name_refs: Vec<&str> = round_refs.iter().map(|(n, _, _)| *n).collect();
+        ledger.record_round(&step_text, &round_refs);
+        let is_stalled = stall.record_round(&round_refs);
+        let logical_step = budget.record_tool_round(&round_name_refs);
+
+        let near_limit_note = if !is_stalled
+            && !budget.is_exhausted()
+            && !warned_near_limit
+            && budget.should_warn_near_limit()
+        {
+            warned_near_limit = true;
+            if auto_compacts < MAX_AUTO_COMPACTS {
+                Some("[Hệ thống: Nhịp bước hiện tại sắp được tự động nén ngữ cảnh để tiếp tục; nếu bạn đã xong việc khảo sát hoặc lưu ảnh thì hãy thực hiện bước tiếp theo, không cần lặp lại thao tác cũ.]")
+            } else {
+                Some("[Hệ thống: Bạn sắp chạm giới hạn bước tối đa cuối cùng của lượt này. Hãy hoàn tất thao tác ghi nội dung (như updateContent) ngay ở bước kế tiếp và tóm tắt kết quả cho người dùng.]")
+            }
+        } else {
+            None
+        };
 
         if !step_injected_images.is_empty() {
             let labels: Vec<&str> = step_injected_images
                 .iter()
                 .map(|i| i.label.as_str())
                 .collect();
-            let mut img_parts = Vec::with_capacity(step_injected_images.len() + 1);
-            img_parts.push(json!({
+            let mut header = format!("[Ảnh vừa đọc từ tool: {}]", labels.join(", "));
+            if let Some(note) = near_limit_note {
+                header.push_str("\n\n");
+                header.push_str(note);
+            }
+            let mut msg_parts = Vec::with_capacity(step_injected_images.len() + 1);
+            msg_parts.push(json!({
                 "type": "text",
-                "text": format!(
-                    "[Ảnh vừa đọc từ tool: {}]",
-                    labels.join(", ")
-                ),
+                "text": header,
             }));
             for img in step_injected_images {
-                img_parts.push(json!({
+                msg_parts.push(json!({
                     "type": "image_url",
                     "image_url": { "url": img.data_url },
                 }));
             }
             conversation.push(json!({
                 "role": "user",
-                "content": img_parts,
+                "content": msg_parts,
+            }));
+            prune_old_tool_images(&mut conversation, MAX_RECENT_TOOL_IMAGE_TURNS);
+        } else if let Some(note) = near_limit_note {
+            conversation.push(json!({
+                "role": "user",
+                "content": note,
             }));
         }
 
-        emit(AiStreamEvent::StepFinish { step });
+        emit(AiStreamEvent::StepFinish {
+            step: logical_step.saturating_sub(1),
+        });
+
+        if is_stalled {
+            stalled = true;
+            hit_step_limit = true;
+            break;
+        }
+
+        if budget.is_exhausted() {
+            if auto_compacts < MAX_AUTO_COMPACTS && !*cancel_rx.borrow() {
+                auto_compacts += 1;
+                let compact_id = format!("compact_{}", Uuid::new_v4().simple());
+                emit(AiStreamEvent::ToolCall {
+                    tool_call_id: compact_id.clone(),
+                    tool_name: "compactContext".to_string(),
+                    args: json!({
+                        "attempt": auto_compacts,
+                        "maxAttempts": MAX_AUTO_COMPACTS,
+                    }),
+                });
+                let refreshed = tokio::select! {
+                    _ = cancel_rx.changed() => {
+                        return Ok(());
+                    }
+                    res = load_chat_context(app, &request, false, false) => res?,
+                };
+                conversation = build_compacted_continuation(
+                    system_prompt,
+                    &refreshed.context_block,
+                    &request.messages,
+                    &ledger,
+                    auto_compacts,
+                    MAX_AUTO_COMPACTS,
+                );
+                emit(AiStreamEvent::ToolResult {
+                    tool_call_id: compact_id,
+                    tool_name: "compactContext".to_string(),
+                    result: json!({
+                        "compacted": true,
+                        "attempt": auto_compacts,
+                        "maxAttempts": MAX_AUTO_COMPACTS,
+                        "savedImagesCount": ledger.saved_image_count(),
+                    }),
+                });
+                budget = StepBudget::default();
+                warned_near_limit = false;
+                continue;
+            }
+            hit_step_limit = true;
+            break;
+        }
+    }
+
+    if *cancel_rx.borrow() {
+        return Ok(());
+    }
+
+    if hit_step_limit {
+        let notice = if stalled {
+            format!(
+                "⚠️ Mình tạm dừng vì phát hiện công cụ lặp lại cùng một thao tác/lỗi {MAX_STALL_STREAK} lần liên tiếp. Các ảnh đã lưu ({}) vẫn được giữ trong thư mục assets — bạn có thể kiểm tra lại hướng dẫn hoặc nhắn \"tiếp tục\" để thử lại.",
+                ledger.saved_image_count()
+            )
+        } else {
+            format!(
+                "⚠️ Đã dùng hết {auto_compacts} lần tự động nén ngữ cảnh ({MAX_STEPS} bước / {MAX_RAW_ROUNDS} vòng mỗi lượt). Các ảnh đã lưu ({}) vẫn được giữ lại — bạn có thể nhắn \"tiếp tục\" để mình hoàn tất phần còn lại.",
+                ledger.saved_image_count()
+            )
+        };
+        emit(AiStreamEvent::TextDelta { delta: notice });
     }
 
     emit(AiStreamEvent::Done {
         message_id: format!("msg_{}", Uuid::new_v4().simple()),
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_sse_streams_tool_call_progress_with_stable_id_and_throttle() {
+        let mut step_text = String::new();
+        let mut tool_calls = BTreeMap::new();
+        let mut seen_stream_ids = HashSet::new();
+        let mut events = Vec::new();
+
+        // Chunk 0: tool name only (empty args) — waits for first arg chunk before emitting
+        let chunk0 = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_abc","function":{"name":"updateContent","arguments":""}}]}}]}"#;
+        assert!(!process_sse_data_line(chunk0, &mut step_text, &mut tool_calls, &mut seen_stream_ids, &mut |e| events.push(e)).unwrap());
+        assert!(events.is_empty());
+
+        // Chunk 1: first args chunk emits immediately with _streaming: true
+        let chunk1 = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"pageId\":\"zc3e\""}}]}}]}"#;
+        assert!(!process_sse_data_line(chunk1, &mut step_text, &mut tool_calls, &mut seen_stream_ids, &mut |e| events.push(e)).unwrap());
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            AiStreamEvent::ToolCall {
+                tool_call_id,
+                tool_name,
+                args,
+            } => {
+                assert_eq!(tool_call_id, "call_abc");
+                assert_eq!(tool_name, "updateContent");
+                assert_eq!(args["_streaming"], true);
+                assert!(args["_streamingBytes"].as_u64().unwrap() > 0);
+            }
+            _ => panic!("expected ToolCall"),
+        }
+
+        // Chunk 2: small delta below throttle (< 1536 bytes) should NOT emit yet
+        let small = format!(
+            r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"function":{{"arguments":"{}"}}}}]}}}}]}}"#,
+            "a".repeat(200)
+        );
+        assert!(!process_sse_data_line(&small, &mut step_text, &mut tool_calls, &mut seen_stream_ids, &mut |e| events.push(e)).unwrap());
+        assert_eq!(events.len(), 1);
+
+        // Chunk 3: pushes past 1536 bytes -> emits updated progress with same id
+        let large = format!(
+            r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"function":{{"arguments":"{}"}}}}]}}}}]}}"#,
+            "b".repeat(1500)
+        );
+        assert!(!process_sse_data_line(&large, &mut step_text, &mut tool_calls, &mut seen_stream_ids, &mut |e| events.push(e)).unwrap());
+        assert_eq!(events.len(), 2);
+        match &events[1] {
+            AiStreamEvent::ToolCall {
+                tool_call_id,
+                args,
+                ..
+            } => {
+                assert_eq!(tool_call_id, "call_abc");
+                assert_eq!(args["_streaming"], true);
+                assert!(args["_streamingBytes"].as_u64().unwrap() > 1600);
+            }
+            _ => panic!("expected throttled ToolCall"),
+        }
+    }
+
+    #[test]
+    fn allocate_stream_id_disambiguates_duplicate_provider_ids_and_keeps_late_sse_id_stable() {
+        let mut seen = HashSet::new();
+        assert_eq!(allocate_unique_stream_id("call_0", &mut seen), "call_0");
+        assert_eq!(allocate_unique_stream_id("call_0", &mut seen), "call_0#2");
+        assert_eq!(allocate_unique_stream_id("call_0", &mut seen), "call_0#3");
+
+        // Late provider id arriving after synthesized stream_id must not alter emitted stream_id
+        let mut step_text = String::new();
+        let mut tool_calls = BTreeMap::new();
+        let mut events = Vec::new();
+        let c0 = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"getPage","arguments":"{\"id\":\"a\"}"}}]}}]}"#;
+        process_sse_data_line(c0, &mut step_text, &mut tool_calls, &mut seen, &mut |e| events.push(e)).unwrap();
+        let c1 = format!(
+            r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"late_real_id","function":{{"arguments":"{}"}}}}]}}}}]}}"#,
+            " ".repeat(1600)
+        );
+        process_sse_data_line(&c1, &mut step_text, &mut tool_calls, &mut seen, &mut |e| events.push(e)).unwrap();
+        assert_eq!(events.len(), 2);
+        let id0 = match &events[0] {
+            AiStreamEvent::ToolCall { tool_call_id, .. } => tool_call_id.clone(),
+            _ => panic!("expected ToolCall"),
+        };
+        let id1 = match &events[1] {
+            AiStreamEvent::ToolCall { tool_call_id, .. } => tool_call_id.clone(),
+            _ => panic!("expected ToolCall"),
+        };
+        assert_eq!(id0, id1);
+        assert_eq!(tool_calls[&0].provider_id, "late_real_id");
+    }
 }

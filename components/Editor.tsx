@@ -41,6 +41,7 @@ import { BlockNoteView } from "@blocknote/mantine";
 import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
 import { useAiCapture } from "@/store/useAiCapture";
+import { editorRemote } from "@/lib/editor/editorRemote";
 import { getMizeClient } from "@/src/client";
 import { CaptureOverlay } from "./CaptureOverlay";
 import {
@@ -261,10 +262,7 @@ type EditorInstance = BlockNoteEditor<
 // editor is dirty it stashes the body and shows a confirm dialog instead.
 // R-T9-title: setTitle mirrors setBody for AI renames (1-line input: set
 // directly unless focused, else a banner with a reload action).
-export const editorRemote: {
-  setBody: null | ((body: string) => void);
-  setTitle: null | ((title: string) => void);
-} = { setBody: null, setTitle: null };
+export { editorRemote };
 
 type SaveStatus = "loading" | "saved" | "saving" | "error";
 
@@ -620,10 +618,15 @@ export function Editor({
     void refresh();
   }, [diskChange, editor, blocksFromBody, refresh]);
 
-  // R-T6-editor-shell: remote-body entry point (T8 AI apply). Keeps the
-  // caret across the replace when the position is still valid.
+  // R-T6-editor-shell: sync an already-persisted remote body (AI tools, revert,
+  // undo) without scheduling a duplicate autosave that would leave the editor
+  // dirty for AUTOSAVE_MS. Keeps the caret when the block ID still exists.
   const applyRemoteBody = useCallback(
     (ed: EditorInstance, body: string, id: string) => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
       let cursorBlockId: string | null = null;
       try {
         cursorBlockId = ed.getTextCursorPosition().block.id;
@@ -631,7 +634,8 @@ export function Editor({
         cursorBlockId = null;
       }
       const blocks = blocksFromBody(ed, getMizeClient().toDisplayBody(body, id));
-      if (blocks.length > 0) ed.replaceBlocks(ed.document, blocks);
+      suppressChangeRef.current = true;
+      ed.replaceBlocks(ed.document, blocks.length > 0 ? blocks : [{ type: "paragraph" }]);
       if (cursorBlockId) {
         try {
           ed.setTextCursorPosition(cursorBlockId, "end");
@@ -639,7 +643,22 @@ export function Editor({
           /* stale position after replace — leave caret where it landed */
         }
       }
-      scheduleSave();
+      const cards: string[] = [];
+      for (const s of splitBody(body)) if (s.kind === "card") cards.push(s.id);
+      lastSavedRef.current = {
+        ...lastSavedRef.current,
+        body,
+        cardIds: cards,
+      };
+      const titlePending = titleRef.current !== lastSavedRef.current.title;
+      dirtyRef.current = titlePending;
+      setDiskChange(null);
+      setTocItems(extractToc(ed.document as unknown as Parameters<typeof extractToc>[0]));
+      if (titlePending) {
+        scheduleSave();
+      } else {
+        setSaveStatus("saved");
+      }
     },
     [blocksFromBody, scheduleSave]
   );
@@ -669,16 +688,20 @@ export function Editor({
   }, []);
 
   useEffect(() => {
-    editorRemote.setBody = (body: string) => {
+    editorRemote.setBody = (body: string, opts) => {
       if (pageIdRef.current !== pageId) return;
       const ed = editorRef.current;
       if (!ed) return;
       // R-T9-race (confirm-when-dirty): never silently replace the user's
-      // unsaved keystrokes — stash the AI body and ask instead.
-      if (decideBodyApply(dirtyRef.current) === "confirm") {
+      // unsaved keystrokes — stash the AI body and ask instead unless forced.
+      if (!opts?.force && decideBodyApply(dirtyRef.current) === "confirm") {
         pendingAiRef.current = body;
         setPendingAi(body);
         return;
+      }
+      if (opts?.force) {
+        pendingAiRef.current = null;
+        setPendingAi(null);
       }
       applyRemoteBody(ed, body, pageId);
     };
