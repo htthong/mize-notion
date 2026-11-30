@@ -50,7 +50,7 @@ describe("ai attachments (shared client helpers)", () => {
   });
 
   it("sanitizes attachments against SSRF URLs, unsupported binary MIME, and caps count at 5", () => {
-    const many = Array.from({ length: 7 }, (_, i) => ({
+    const many = Array.from({ length: MAX_ATTACHMENTS_PER_MESSAGE + 2 }, (_, i) => ({
       name: `f${i}.txt`,
       contentType: "text/plain",
       url: makeTextDataUrl(`line ${i}`),

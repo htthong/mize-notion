@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde::Serialize;
 
-use mize_domain::{MainFrontmatter, PageMeta};
+use mize_domain::{MainFrontmatter, PageImageRef, PageMeta};
 
 pub const TREE_SNAPSHOT_LIMIT: usize = 100;
 pub const BODY_CONTEXT_LIMIT: usize = 8000;
@@ -93,7 +93,10 @@ QUY TẮC BẮT BUỘC:
 5. Sau khi createSubPage thành công, KHÔNG tự chèn dòng [[page:id|title]] vào trang cha (client tự chèn). Chỉ thông báo kết quả.
 6. Khi trả lời về nội dung đã đọc, hãy trích dẫn trang (tiêu đề + id) để user kiểm chứng.
 7. Không bao giờ bịa id trang — chỉ dùng id có trong cây hoặc do tool trả về. Tìm trang bằng searchPages hoặc searchContent trước khi đoán.
-8. Khi user đính kèm tệp ([TỆP ĐÍNH KÈM: ...]) hoặc hình ảnh, hãy phân tích chính xác nội dung tệp đó và nêu rõ tên tệp khi trả lời hoặc khi ghi nội dung vào trang."#
+8. Khi user đính kèm tệp hoặc hình ảnh:
+   - Nếu là `[TỆP TÀI LIỆU ĐÍNH KÈM]` có `fileId`, hãy dùng `searchDocument` hoặc `readDocumentPages` để tìm và đọc chính xác từng trang (không bị giới hạn văn bản), dùng `renderDocumentPage` để quan sát trực quan trang PDF (kể cả trang scan, công thức, biểu đồ, bảng biểu, slide), và nêu rõ tên tệp + số trang khi trả lời.
+   - Quy trình cắt đúng khung ảnh từ tài liệu chèn vào note: (a) gọi `renderDocumentPage(fileId, page, showGrid=true)` để nhìn toàn trang cùng lưới tọa độ `0.0..1.0`; (b) ước lượng khung hình `crop: {x, y, width, height}` (nếu cần có thể gọi `renderDocumentPage` kèm `crop` để kiểm tra lại độ chuẩn trước khi lưu); (c) gọi `saveDocumentImageToPage(fileId, page, targetPageId, crop, alt, appendToPage)` — nếu cần đặt ảnh vào đúng mục tiêu đề cụ thể trên trang, đặt `appendToPage=false` rồi chèn dòng `markdown` trả về vào đúng vị trí bằng `updateContent`.
+9. Khi user hỏi về hình ảnh, biểu đồ, sơ đồ hoặc ảnh chụp màn hình nằm trong trang ghi chú, hãy dùng `listPageImages` và `readPageImage` để quan sát trực quan ảnh `./assets/...` trước khi trả lời — không đoán nội dung ảnh khi chưa đọc."#
 }
 
 pub fn build_context_block(
@@ -101,15 +104,44 @@ pub fn build_context_block(
     current: Option<(&MainFrontmatter, &BodySnapshot)>,
     trash_count: usize,
 ) -> String {
+    build_context_block_with_images(tree, current, &[], trash_count)
+}
+
+pub fn build_context_block_with_images(
+    tree: &TreeSnapshot,
+    current: Option<(&MainFrontmatter, &BodySnapshot)>,
+    page_images: &[PageImageRef],
+    trash_count: usize,
+) -> String {
     let current_block = match current {
-        Some((meta, body)) => format!(
-            "Trang hiện tại (ngữ cảnh chính):\n\
-             - id: {} | tiêu đề: {} | parentId: {}\n\
-             - created: {} | updated: {} (dùng EXACTLY giá trị này cho baseUpdated khi gọi updateContent)\n\
-             - nội dung main.md:\n\
-             {}",
-            meta.id, meta.title, meta.parent_id, meta.created, meta.updated, body.text
-        ),
+        Some((meta, body)) => {
+            let images_note = if page_images.is_empty() {
+                String::new()
+            } else {
+                let mut lines = String::from(
+                    "\n- ảnh nhúng trong trang (dùng readPageImage để xem trực quan nếu cần):",
+                );
+                for img in page_images.iter().take(20) {
+                    if let Some(alt) = img.alt.as_deref().filter(|s| !s.is_empty()) {
+                        lines.push_str(&format!("\n  • {} ({}) — alt: {}", img.file_name, img.rel_path, alt));
+                    } else {
+                        lines.push_str(&format!("\n  • {} ({})", img.file_name, img.rel_path));
+                    }
+                }
+                if page_images.len() > 20 {
+                    lines.push_str(&format!("\n  • …(còn {} ảnh khác, gọi listPageImages để xem đủ)", page_images.len() - 20));
+                }
+                lines
+            };
+            format!(
+                "Trang hiện tại (ngữ cảnh chính):\n\
+                 - id: {} | tiêu đề: {} | parentId: {}\n\
+                 - created: {} | updated: {} (dùng EXACTLY giá trị này cho baseUpdated khi gọi updateContent){images_note}\n\
+                 - nội dung main.md:\n\
+                 {}",
+                meta.id, meta.title, meta.parent_id, meta.created, meta.updated, body.text
+            )
+        }
         None => "Không có trang hiện tại nào được mở (chỉ dùng cây trang bên dưới).".to_string(),
     };
     let cut_note = if tree.truncated { ", đã cắt bớt" } else { "" };

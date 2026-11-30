@@ -13,6 +13,7 @@ import type { ChatAttachment } from "@/lib/ai/attachments";
 export interface ChatBodyOptions {
   pageId?: string | null;
   includeTree?: boolean;
+  includePageImages?: boolean;
   sessionId?: string;
 }
 
@@ -136,6 +137,7 @@ export function useMizeChat(options: { onFinish?: (message: ChatUiMessage) => vo
     runCounterRef.current++;
     abortRef.current?.();
     abortRef.current = null;
+    setError(undefined);
     setStatus("ready");
   }, []);
 
@@ -156,23 +158,26 @@ export function useMizeChat(options: { onFinish?: (message: ChatUiMessage) => vo
         content: "",
         parts: [],
       };
-      let assistantInserted = false;
+      let hasStreamed = false;
 
-      const syncAssistant = () => {
+      const upsertDraft = (prev: ChatUiMessage[], prevId: string, msg: ChatUiMessage): ChatUiMessage[] => {
+        const exists = prev.some((m) => m.id === prevId || m.id === msg.id);
+        return exists
+          ? prev.map((m) => (m.id === prevId || m.id === msg.id ? msg : m))
+          : [...prev, msg];
+      };
+
+      const syncAssistant = (prevId: string) => {
         if (runSeq !== runCounterRef.current) return;
+        hasStreamed = true;
         const msg = toUiMessage(draft);
-        setMessages((prev) => {
-          if (!assistantInserted) {
-            assistantInserted = true;
-            return [...prev, msg];
-          }
-          return prev.map((m) => (m.id === draft.id || m.id === msg.id ? msg : m));
-        });
+        setMessages((prev) => upsertDraft(prev, prevId, msg));
       };
 
       const req: AiChatRequest = {
         pageId: body?.pageId ?? null,
         includeTree: body?.includeTree !== false,
+        includePageImages: body?.includePageImages !== false,
         sessionId: body?.sessionId,
         messages: history.map((m) => ({
           role: m.role,
@@ -199,19 +204,18 @@ export function useMizeChat(options: { onFinish?: (message: ChatUiMessage) => vo
           draft = applyAiStreamEvent(draft, ev);
           if (ev.type === "done") {
             finishedDone = true;
+            hasStreamed = true;
             const finalMsg = toUiMessage(draft);
-            setMessages((prev) => {
-              if (!assistantInserted) {
-                assistantInserted = true;
-                return [...prev, finalMsg];
-              }
-              return prev.map((m) => (m.id === prevId || m.id === finalMsg.id ? finalMsg : m));
-            });
+            setMessages((prev) => upsertDraft(prev, prevId, finalMsg));
             return;
           }
-          syncAssistant();
+          syncAssistant(prevId);
         });
 
+        if (runSeq !== runCounterRef.current) {
+          handle.abort();
+          return;
+        }
         abortRef.current = handle.abort;
         await handle.done;
 
@@ -223,7 +227,7 @@ export function useMizeChat(options: { onFinish?: (message: ChatUiMessage) => vo
         }
 
         setStatus("ready");
-        if (finishedDone || assistantInserted) {
+        if (finishedDone || hasStreamed) {
           onFinishRef.current?.(toUiMessage(draft));
         }
       } catch (e) {

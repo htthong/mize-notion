@@ -115,6 +115,98 @@ pub struct MediaInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PageImageRef {
+    pub file_name: String,
+    pub rel_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alt: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageAssetInfo {
+    pub file_name: String,
+    pub rel_path: String,
+    pub mime: String,
+    pub size_bytes: u64,
+    pub referenced: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alt: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageAssetData {
+    pub file_name: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedChatFileMeta {
+    pub file_id: String,
+    pub file_name: String,
+    pub kind: String,
+    pub mime: String,
+    pub size_bytes: u64,
+    pub total_pages: usize,
+    pub is_scanned: bool,
+    pub created_at: String,
+    pub last_accessed_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedDocumentPage {
+    pub page: usize,
+    pub label: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatCacheStats {
+    pub file_count: usize,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedCrop {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentRenderRequest {
+    pub request_id: String,
+    pub file_id: String,
+    pub page: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crop: Option<NormalizedCrop>,
+    #[serde(default)]
+    pub show_grid: bool,
+    #[serde(default)]
+    pub auto_trim: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedDocumentImage {
+    pub mime: String,
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub page: usize,
+    pub total_pages: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UnusedAssetItem {
     pub page_id: String,
     pub page_title: String,

@@ -1,6 +1,7 @@
 mod commands;
 mod events;
 mod keychain;
+mod pdf_render;
 mod protocol;
 
 use std::fs;
@@ -15,6 +16,7 @@ use mize_domain::SecretStore;
 use commands::DesktopState;
 use events::TauriEventSink;
 use keychain::KeychainSecretStore;
+use pdf_render::TauriDocumentRenderer;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DataDirResolution {
@@ -159,16 +161,15 @@ pub fn run() {
                 &resolved.dir,
                 resolved.single_dir_mode,
             ));
-            let sink = Arc::new(TauriEventSink::new(handle));
+            let sink = Arc::new(TauriEventSink::new(handle.clone()));
+            let pdf_renderer = Arc::new(TauriDocumentRenderer::new(handle));
 
-            let mize_app = Arc::new(tauri::async_runtime::block_on(MizeApp::open(
-                resolved.dir,
-                secrets,
-                sink,
-            ))?);
+            let mize_app = Arc::new(tauri::async_runtime::block_on(
+                MizeApp::open_with_renderer(resolved.dir, secrets, sink, pdf_renderer.clone()),
+            )?);
             let root = tauri::async_runtime::block_on(mize_app.current_root());
             tauri::async_runtime::spawn(mize_app::run_auto_sync_loop(mize_app.clone()));
-            let state = DesktopState::new(mize_app);
+            let state = DesktopState::new(mize_app, pdf_renderer);
             state.restart_watcher(&root);
             app.manage(state);
             if let Some(win) = app.get_webview_window("main") {
@@ -189,6 +190,7 @@ pub fn run() {
             commands::media::media_save,
             commands::media::media_scan_unused,
             commands::media::media_delete_unused,
+            commands::media::media_list_page_assets,
             commands::settings::settings_get,
             commands::settings::settings_update,
             commands::settings::fs_browse,
@@ -206,6 +208,11 @@ pub fn run() {
             commands::ai::chat_session_load,
             commands::ai::chat_session_save,
             commands::ai::chat_session_delete,
+            commands::ai::chat_file_cache_put,
+            commands::ai::chat_file_read_bytes,
+            commands::ai::chat_cache_stats,
+            commands::ai::chat_cache_clear,
+            commands::ai::ai_render_pdf_response,
             commands::sync::sync_get_state,
             commands::sync::sync_now,
             commands::sync::sync_resolve_conflict,

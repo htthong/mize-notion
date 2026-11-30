@@ -1,7 +1,7 @@
 // lib/ai/attachments.ts — shared pure attachment helpers (client & server safe).
 
-export const MAX_ATTACHMENTS_PER_MESSAGE = 5;
-export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+export const MAX_ATTACHMENTS_PER_MESSAGE = 8;
+export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 export const MAX_TEXT_CHARS = 30_000;
 export const MAX_IMAGE_DATA_URL_BYTES = 6 * 1024 * 1024;
 export const STORAGE_KEEP_DATA_URL_BYTES = 24 * 1024;

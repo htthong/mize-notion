@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  canUseCachedSession,
+  dedupeMessagesById,
   deleteSession,
   deriveSessionTitle,
   formatRelativeTimeVi,
@@ -7,8 +9,17 @@ import {
   listSessions,
   loadSessionMessages,
   saveSessionMessages,
+  shouldMintFreshSessionOnSend,
+  shouldSkipSessionReload,
 } from "../lib/ai/chat-history";
-import { resetMizeClient, setMizeClient, tauriClient, type ChatUiMessage } from "../src/client";
+import {
+  resetMizeClient,
+  setMizeClient,
+  tauriClient,
+  type ChatMessageRecord,
+  type ChatSessionSummary,
+  type ChatUiMessage,
+} from "../src/client";
 
 function makeMemoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -118,5 +129,97 @@ describe("chat-history helpers", () => {
     expect(migrated).toHaveLength(1);
     expect(migrated[0].title).toBe("Lịch sử cũ");
     expect((await loadSessionMessages(migrated[0].id)).map((m) => m.id)).toEqual(["lu1"]);
+  });
+
+  it("guards against poisoned empty caches, empty reload skips, and duplicate message IDs", () => {
+    expect(canUseCachedSession(undefined, 0)).toBe(false);
+    expect(canUseCachedSession({ messages: [], input: "" }, 3)).toBe(false);
+    expect(canUseCachedSession({ messages: [], input: "" }, 0)).toBe(true);
+    expect(canUseCachedSession({ messages: [makeMsg("m1", "user", "hi")], input: "" }, 1)).toBe(true);
+
+    expect(shouldSkipSessionReload("s1", "s1", 0, 2, false)).toBe(false);
+    expect(shouldSkipSessionReload("s1", "s1", 2, 2, true)).toBe(false);
+    expect(shouldSkipSessionReload("s1", "s2", 2, 2, false)).toBe(false);
+    expect(shouldSkipSessionReload("s1", "s1", 2, 2, false)).toBe(true);
+
+    expect(shouldMintFreshSessionOnSend("s1", null)).toBe(true);
+    expect(shouldMintFreshSessionOnSend("s2", "s1")).toBe(true);
+    expect(shouldMintFreshSessionOnSend("s2", "s2")).toBe(false);
+
+    const deduped = dedupeMessagesById([
+      makeMsg("dup", "user", "first"),
+      makeMsg("dup", "assistant", "second"),
+      { ...makeMsg("", "user", "empty id"), id: "" },
+    ]);
+    expect(new Set(deduped.map((m) => m.id)).size).toBe(3);
+    expect(deduped[0].id).toBe("dup");
+    expect(deduped[1].id).toBe("dup__2");
+  });
+
+  it("roundtrips chat sessions cleanly through MizeClient with deduplicated record IDs", async () => {
+    const store = new Map<string, { summary: ChatSessionSummary; records: ChatMessageRecord[] }>();
+    setMizeClient({
+      ...tauriClient,
+      listChatSessions: async (ctx) =>
+        Array.from(store.values())
+          .map((x) => x.summary)
+          .filter((s) => (ctx ? s.contextKey === ctx : true)),
+      loadChatSession: async (sid) => store.get(sid)?.records ?? [],
+      saveChatSession: async (sid, contextKey, title, records) => {
+        const summary: ChatSessionSummary = {
+          id: sid,
+          contextKey,
+          title,
+          messageCount: records.length,
+          createdAt: "2026-11-30T00:00:00Z",
+          updatedAt: "2026-11-30T00:00:01Z",
+        };
+        store.set(sid, { summary, records });
+        return summary;
+      },
+      deleteChatSession: async (sid) => {
+        store.delete(sid);
+      },
+    });
+
+    await saveSessionMessages("sess-ipc", "page-9", [
+      makeMsg("same", "user", "Câu hỏi"),
+      makeMsg("same", "assistant", "Câu trả lời"),
+    ]);
+
+    const loaded = await loadSessionMessages("sess-ipc");
+    expect(loaded).toHaveLength(2);
+    expect(new Set(loaded.map((m) => m.id)).size).toBe(2);
+    expect(loaded[1].content).toBe("Câu trả lời");
+
+    // Read-side deduplication even when stored records already contain colliding/empty IDs
+    store.set("sess-legacy-dups", {
+      summary: {
+        id: "sess-legacy-dups",
+        contextKey: "page-9",
+        title: "Old",
+        messageCount: 2,
+        createdAt: "2026-11-30T00:00:00Z",
+        updatedAt: "2026-11-30T00:00:00Z",
+      },
+      records: [
+        {
+          id: "rec-1",
+          role: "user",
+          payloadJson: JSON.stringify({ role: "user", content: "One", parts: [] }),
+          createdAt: "2026-11-30T00:00:00Z",
+        },
+        {
+          id: "rec-1",
+          role: "assistant",
+          payloadJson: JSON.stringify({ id: "rec-1", role: "assistant", content: "Two", parts: [] }),
+          createdAt: "2026-11-30T00:00:01Z",
+        },
+      ],
+    });
+    const loadedDups = await loadSessionMessages("sess-legacy-dups");
+    expect(loadedDups).toHaveLength(2);
+    expect(loadedDups[0].id).toBe("rec-1");
+    expect(loadedDups[1].id).toBe("rec-1__2");
   });
 });

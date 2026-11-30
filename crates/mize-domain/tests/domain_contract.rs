@@ -5,7 +5,9 @@ use async_trait::async_trait;
 
 use mize_domain::diff::{compute_line_diff, diff_stats};
 use mize_domain::frontmatter::{parse_main, stringify_main};
-use mize_domain::text::{extract_links, fold_vi, make_snippet, page_folder, slugify};
+use mize_domain::text::{
+    extract_image_refs, extract_links, fold_vi, make_snippet, page_folder, slugify,
+};
 use mize_domain::{
     Clock, DiffKind, DomainError, FullTextHit, IdGenerator, IndexCache, IndexView, MainFrontmatter,
     MatchIn, PageMeta, PageService, PageStore, RebuildStats, TrashEntry, TrashStore,
@@ -506,4 +508,37 @@ async fn contract_empty_trash() {
     assert!(mem.list().await.unwrap().is_empty());
     assert!(mem.list_trash().await.unwrap().is_empty());
     assert!(mem.get_page_meta(&p.id).await.unwrap().is_none());
+}
+
+#[test]
+fn extract_image_refs_handles_markdown_html_encoding_and_traversal() {
+    let body = r#"
+Đoạn 1
+![](<./assets/diagram%20one.png> "kiến trúc")
+<img alt="Biểu đồ doanh thu" src="./assets/chart.webp?v=2#top" />
+![Bản sao không alt](./assets/diagram%20one.png)
+![Khác alt](./assets/diagram one.png)
+![Thứ hai](./assets/screen-shot.jpg "Ảnh chụp")
+![Traversal](../secret.png)
+![Subdir](./assets/sub/bad.png)
+![DotDot](./assets/..hidden.png)
+<img src='./assets/single-quote.gif' />
+"#;
+
+    let refs = extract_image_refs(body);
+    let names: Vec<&str> = refs.iter().map(|r| r.file_name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "diagram one.png",
+            "chart.webp",
+            "screen-shot.jpg",
+            "single-quote.gif"
+        ]
+    );
+    assert_eq!(refs[0].alt.as_deref(), Some("Bản sao không alt"));
+    assert_eq!(refs[0].rel_path, "./assets/diagram one.png");
+    assert_eq!(refs[1].alt.as_deref(), Some("Biểu đồ doanh thu"));
+    assert_eq!(refs[2].alt.as_deref(), Some("Thứ hai"));
+    assert_eq!(refs[3].alt, None);
 }

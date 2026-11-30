@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Component, Path, PathBuf};
@@ -9,10 +9,10 @@ use chrono::{DateTime, Local};
 use image::ImageFormat;
 use rand::Rng;
 
-use mize_domain::text::slugify;
+use mize_domain::text::{extract_image_refs, normalize_asset_filename, slugify};
 use mize_domain::{
     AssetRef, CleanupResult, DomainError, IndexCache, MediaInput, MediaMaintenance, MediaStore,
-    UnusedAssetItem,
+    PageAssetData, PageAssetInfo, UnusedAssetItem,
 };
 
 pub const MEDIA_MAX_BYTES: usize = 20 * 1024 * 1024;
@@ -209,6 +209,118 @@ impl MediaStore for FsMediaStore {
                 Ok(st) if st.is_file() => Ok(Some(canon_target)),
                 _ => Ok(None),
             }
+        })
+        .await
+        .map_err(|e| DomainError::Io(e.to_string()))?
+    }
+
+    async fn list_assets(&self, page_id: &str) -> Result<Vec<PageAssetInfo>, DomainError> {
+        let meta = self
+            .cache
+            .get_page_meta(page_id)
+            .await?
+            .ok_or_else(|| DomainError::NotFound(format!("page not found: {page_id}")))?;
+
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || {
+            let page_dir = root.join("pages").join(&meta.folder);
+            let assets_dir = page_dir.join("assets");
+            let Ok(dirents) = fs::read_dir(&assets_dir) else {
+                return Ok(Vec::new());
+            };
+            let main_raw = fs::read_to_string(page_dir.join("main.md")).unwrap_or_default();
+            let refs = extract_image_refs(&main_raw);
+            let mut ref_map: HashMap<String, (usize, Option<String>)> =
+                HashMap::with_capacity(refs.len());
+            for (idx, r) in refs.into_iter().enumerate() {
+                ref_map.insert(r.file_name, (idx, r.alt));
+            }
+
+            let mut items: Vec<(Option<usize>, PageAssetInfo)> = Vec::new();
+            for ent in dirents.flatten() {
+                let Ok(ft) = ent.file_type() else {
+                    continue;
+                };
+                if !ft.is_file() {
+                    continue;
+                }
+                let Ok(file_name) = ent.file_name().into_string() else {
+                    continue;
+                };
+                let (order_idx, alt) = match ref_map.get(&file_name) {
+                    Some((idx, alt)) => (Some(*idx), alt.clone()),
+                    None => (None, None),
+                };
+                let referenced =
+                    order_idx.is_some() || is_asset_referenced(&main_raw, &file_name);
+                let size_bytes = ent.metadata().map(|st| st.len()).unwrap_or(0);
+                let mime = media_content_type(&media_ext_of(&file_name)).to_string();
+                items.push((
+                    order_idx,
+                    PageAssetInfo {
+                        rel_path: format!("./assets/{file_name}"),
+                        file_name,
+                        mime,
+                        size_bytes,
+                        referenced,
+                        alt,
+                    },
+                ));
+            }
+
+            items.sort_by(|(ord_a, a), (ord_b, b)| {
+                (!a.referenced)
+                    .cmp(&(!b.referenced))
+                    .then_with(|| ord_a.unwrap_or(usize::MAX).cmp(&ord_b.unwrap_or(usize::MAX)))
+                    .then_with(|| {
+                        a.file_name
+                            .to_ascii_lowercase()
+                            .cmp(&b.file_name.to_ascii_lowercase())
+                    })
+            });
+
+            Ok(items.into_iter().map(|(_, info)| info).collect())
+        })
+        .await
+        .map_err(|e| DomainError::Io(e.to_string()))?
+    }
+
+    async fn read_asset(
+        &self,
+        page_id: &str,
+        asset_name: &str,
+    ) -> Result<Option<PageAssetData>, DomainError> {
+        let Some(clean_name) = normalize_asset_filename(asset_name) else {
+            return Ok(None);
+        };
+        let Some(path) = self
+            .resolve_asset_path(page_id, &["assets".to_string(), clean_name.clone()])
+            .await?
+        else {
+            return Ok(None);
+        };
+
+        tokio::task::spawn_blocking(move || {
+            let st = fs::metadata(&path).map_err(|e| DomainError::Io(e.to_string()))?;
+            if st.len() > MEDIA_MAX_BYTES as u64 {
+                return Err(DomainError::MediaTooLarge {
+                    size_bytes: st.len() as usize,
+                    max_bytes: MEDIA_MAX_BYTES,
+                });
+            }
+            let bytes = fs::read(&path).map_err(|e| DomainError::Io(e.to_string()))?;
+            if bytes.len() > MEDIA_MAX_BYTES {
+                return Err(DomainError::MediaTooLarge {
+                    size_bytes: bytes.len(),
+                    max_bytes: MEDIA_MAX_BYTES,
+                });
+            }
+            let mime = media_content_type(&media_ext_of(&clean_name)).to_string();
+            Ok(Some(PageAssetData {
+                file_name: clean_name,
+                mime,
+                bytes,
+            }))
         })
         .await
         .map_err(|e| DomainError::Io(e.to_string()))?

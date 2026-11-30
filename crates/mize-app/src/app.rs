@@ -6,13 +6,17 @@ use tokio::sync::{watch, Mutex, Notify, RwLock};
 
 use mize_domain::text::fold_vi;
 use mize_domain::{
-    AppEvent, AppSettings, AssetRef, BrowseResponse, ChatMessageRecord, ChatSessionSummary,
-    CleanupResult, DomainError, EventSink, FullTextHit, IndexCache, IndexView, MediaInput,
-    MediaMaintenance, MediaStore, PageDetail, PageMeta, PageService, PageStore, PublicSettings,
-    RandomIdGenerator, RebuildStats, SecretStore, SettingsPatch, SyncState, SystemClock,
-    TrashEntry, UnusedAssetItem,
+    AppEvent, AppSettings, AssetRef, BrowseResponse, CachedChatFileMeta, CachedDocumentPage,
+    ChatCacheStats, ChatFileCachePort, ChatMessageRecord, ChatSessionSummary, CleanupResult,
+    DocumentRenderPort, DocumentRenderRequest, DomainError, EventSink, FullTextHit, IndexCache,
+    IndexView, MediaInput, MediaMaintenance, MediaStore, PageAssetData, PageAssetInfo, PageDetail,
+    PageMeta, PageService, PageStore, PublicSettings, RandomIdGenerator, RebuildStats,
+    RenderedDocumentImage, SecretStore, SettingsPatch, SyncState, SystemClock, TrashEntry,
+    UnusedAssetItem,
 };
-use mize_storage::{browse_dir, make_dir, FsMediaStore, FsPageStore, SqliteIndexCache};
+use mize_storage::{
+    browse_dir, make_dir, FsChatFileCache, FsMediaStore, FsPageStore, SqliteIndexCache,
+};
 
 use crate::secrets::SECRET_GITHUB_TOKEN;
 use crate::settings::SettingsManager;
@@ -23,6 +27,7 @@ pub(crate) struct WorkspaceRuntime {
     pub(crate) cache: Arc<SqliteIndexCache>,
     pub(crate) pages: PageService,
     pub(crate) media: FsMediaStore,
+    pub(crate) chat_cache: FsChatFileCache,
 }
 
 impl WorkspaceRuntime {
@@ -48,13 +53,29 @@ impl WorkspaceRuntime {
             Arc::new(RandomIdGenerator),
         );
         let media = FsMediaStore::new(&root, cache.clone(), true);
+        let chat_cache = FsChatFileCache::new(&root);
 
         Ok(Self {
             root,
             cache,
             pages,
             media,
+            chat_cache,
         })
+    }
+}
+
+struct NoopDocumentRenderer;
+
+#[async_trait::async_trait]
+impl DocumentRenderPort for NoopDocumentRenderer {
+    async fn render_pdf_page(
+        &self,
+        _req: DocumentRenderRequest,
+    ) -> Result<RenderedDocumentImage, DomainError> {
+        Err(DomainError::Validation(
+            "Trình render trang PDF chỉ khả dụng trong giao diện desktop.".to_string(),
+        ))
     }
 }
 
@@ -68,6 +89,7 @@ pub struct MizeApp {
     pub(crate) active_chats: StdMutex<HashMap<String, watch::Sender<bool>>>,
     pub(crate) sync_state: Arc<RwLock<SyncState>>,
     pub(crate) auto_sync_notify: Arc<Notify>,
+    pub(crate) doc_renderer: Arc<dyn DocumentRenderPort>,
 }
 
 impl MizeApp {
@@ -75,6 +97,16 @@ impl MizeApp {
         config_dir: impl Into<PathBuf>,
         secrets: Arc<dyn SecretStore>,
         event_sink: Arc<dyn EventSink>,
+    ) -> Result<Self, DomainError> {
+        Self::open_with_renderer(config_dir, secrets, event_sink, Arc::new(NoopDocumentRenderer))
+            .await
+    }
+
+    pub async fn open_with_renderer(
+        config_dir: impl Into<PathBuf>,
+        secrets: Arc<dyn SecretStore>,
+        event_sink: Arc<dyn EventSink>,
+        doc_renderer: Arc<dyn DocumentRenderPort>,
     ) -> Result<Self, DomainError> {
         let settings_mgr = SettingsManager::new(config_dir);
         let initial_settings = settings_mgr.load_and_migrate(secrets.as_ref()).await;
@@ -99,6 +131,7 @@ impl MizeApp {
             active_chats: StdMutex::new(HashMap::new()),
             sync_state: Arc::new(RwLock::new(initial_sync)),
             auto_sync_notify: Arc::new(Notify::new()),
+            doc_renderer,
         })
     }
 
@@ -274,6 +307,54 @@ impl MizeApp {
     ) -> Result<Option<PathBuf>, DomainError> {
         let rt = self.runtime.read().await;
         rt.media.resolve_asset_path(page_id, rel_segs).await
+    }
+
+    pub async fn list_page_assets(&self, page_id: &str) -> Result<Vec<PageAssetInfo>, DomainError> {
+        let rt = self.runtime.read().await;
+        rt.media.list_assets(page_id).await
+    }
+
+    pub async fn read_page_asset(
+        &self,
+        page_id: &str,
+        asset_name: &str,
+    ) -> Result<Option<PageAssetData>, DomainError> {
+        let rt = self.runtime.read().await;
+        rt.media.read_asset(page_id, asset_name).await
+    }
+
+    pub async fn get_cached_file_meta(
+        &self,
+        file_id: &str,
+    ) -> Result<Option<CachedChatFileMeta>, DomainError> {
+        let rt = self.runtime.read().await;
+        rt.chat_cache.get_meta(file_id).await
+    }
+
+    pub async fn read_cached_file_pages(
+        &self,
+        file_id: &str,
+    ) -> Result<Option<Vec<CachedDocumentPage>>, DomainError> {
+        let rt = self.runtime.read().await;
+        rt.chat_cache.read_pages(file_id).await
+    }
+
+    pub async fn read_cached_file_bytes(
+        &self,
+        file_id: &str,
+    ) -> Result<Option<Vec<u8>>, DomainError> {
+        let rt = self.runtime.read().await;
+        rt.chat_cache.read_source_bytes(file_id).await
+    }
+
+    pub async fn chat_cache_stats(&self) -> Result<ChatCacheStats, DomainError> {
+        let rt = self.runtime.read().await;
+        rt.chat_cache.stats().await
+    }
+
+    pub async fn clear_chat_cache(&self) -> Result<CleanupResult, DomainError> {
+        let rt = self.runtime.read().await;
+        rt.chat_cache.clear().await
     }
 
     pub async fn scan_unused_media(&self) -> Result<Vec<UnusedAssetItem>, DomainError> {

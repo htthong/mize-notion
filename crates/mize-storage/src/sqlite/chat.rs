@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{params, OptionalExtension};
 
@@ -231,7 +233,26 @@ impl SqliteIndexCache {
                 .optional()
                 .map_err(db_err)?;
             let created_at = existing_created.unwrap_or_else(|| now.clone());
-            let message_count = messages.len();
+
+            let mut seen_ids: HashSet<String> = HashSet::with_capacity(messages.len());
+            let mut deduped_messages: Vec<(String, &ChatMessageRecord)> =
+                Vec::with_capacity(messages.len());
+            for (seq, m) in messages.iter().enumerate() {
+                let raw_id = m.id.trim();
+                let base = if raw_id.is_empty() {
+                    format!("msg-{seq}")
+                } else {
+                    raw_id.to_string()
+                };
+                let mut unique_id = base.clone();
+                let mut suffix = 1usize;
+                while !seen_ids.insert(unique_id.clone()) {
+                    suffix += 1;
+                    unique_id = format!("{base}__{suffix}");
+                }
+                deduped_messages.push((unique_id, m));
+            }
+            let message_count = deduped_messages.len();
 
             tx.execute(
                 "INSERT INTO chat_sessions(id, context_key, title, message_count, created_at, updated_at)
@@ -258,10 +279,10 @@ impl SqliteIndexCache {
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     )
                     .map_err(db_err)?;
-                for (seq, m) in messages.iter().enumerate() {
+                for (seq, (msg_id, m)) in deduped_messages.iter().enumerate() {
                     stmt.execute(params![
                         sid,
-                        m.id,
+                        msg_id,
                         seq as i64,
                         m.role,
                         m.payload_json,
