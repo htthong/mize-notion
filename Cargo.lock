@@ -2702,7 +2702,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
- "rand 0.8.8",
+ "rand 0.10.4",
  "regex",
  "serde",
  "serde_json",
@@ -2723,7 +2723,7 @@ dependencies = [
  "mize-domain",
  "notify",
  "notify-debouncer-mini",
- "rand 0.8.8",
+ "rand 0.10.4",
  "rayon",
  "rusqlite",
  "serde",
