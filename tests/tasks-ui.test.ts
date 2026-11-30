@@ -326,6 +326,7 @@ describe("TodayView component", () => {
     const html = renderToStaticMarkup(createElement(TodayView));
     expect(html).toContain("Lịch &amp; Việc ›");
     expect(html).toContain('placeholder="+ Thêm việc mới…"');
+    expect(html).toContain("Nhắc giờ");
     expect(html).toContain("Quá hạn (1)");
     expect(html).toContain("Dời hết sang hôm nay");
     expect(html).toContain("Việc trễ hạn");

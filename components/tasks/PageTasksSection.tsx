@@ -206,6 +206,11 @@ export function PageTasksSection({ pageId }: PageTasksSectionProps) {
                 <button
                   type="button"
                   aria-pressed={reminderEnabled}
+                  title={
+                    reminderEnabled
+                      ? "Bấm để tắt nhắc hẹn"
+                      : "Bấm để bật nhắc hẹn"
+                  }
                   onClick={() => setReminderEnabled((v) => !v)}
                   className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
                     reminderEnabled
@@ -214,7 +219,7 @@ export function PageTasksSection({ pageId }: PageTasksSectionProps) {
                   }`}
                 >
                   <Bell className="h-3 w-3 shrink-0" strokeWidth={1.75} />
-                  <span>{reminderTime}</span>
+                  <span>{reminderEnabled ? "Nhắc lúc" : "Nhắc giờ"}</span>
                 </button>
                 {reminderEnabled && (
                   <input
