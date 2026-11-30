@@ -105,6 +105,50 @@ node scripts/verify-seed.mjs  # Check sample notes consistency
 
 ---
 
+## TODO / Roadmap
+
+Things I'm planning to build next, roughly ordered by priority:
+
+### High priority
+- [ ] **In-app user guide & onboarding** — Offline quick-start guide, keyboard shortcuts cheatsheet (`?` button, `Ctrl+K`, `F1` / `Ctrl+/`), and a gentle welcome flow for empty workspaces.
+- [ ] **Multi-language support (i18n)** — Add English UI & AI prompts alongside Vietnamese, with a language switcher in Settings.
+- [ ] **AI image reading & region capture** — Let the AI inspect images embedded in the current note (`./assets/`) and attached documents (`DOCX`/`PPTX`/`PDF`), plus capture a selected area/block of a note as an image straight into chat.
+- [ ] **Complete automatic GitHub sync triggers** — Sync automatically on window focus (throttled), on `Ctrl+S`, and flush cleanly before closing the app.
+- [ ] **Calendar & daily tasks (separate `tasks/` folder)** — Standalone Markdown task files synced to GitHub without touching `pages/`, two-way links with notes (`[[task:...]]` / `/task` + related tasks footer), and Today / Overdue / Inbox / Month & Week views.
+- [ ] **AI scheduling assistant** — Dedicated AI tools to create tasks from natural language, extract action items from the current note, review today's schedule, and reschedule unfinished tasks (with confirmation for destructive changes).
+
+### Medium priority
+- [ ] **Empty Trash action in UI** — Wire the existing Rust `empty_trash` command to the sidebar with a two-step confirmation dialog.
+- [ ] **GitHub sync engine polish** — Parallel blob pulls, up to 2 non-fast-forward retries, and commit messages summarizing edited page titles.
+- [ ] **Review-before-apply diff mode for AI edits** — Option to preview diffs and explicitly click Apply before writing `updateContent` changes to disk.
+- [ ] **Multiple AI model profiles** — Save several LLM setups (fast, vision, local Ollama) and switch quickly inside the chat popover.
+- [ ] **Per-page version history** — Browse GitHub commit history for the current note, view line diffs, and restore older versions in one click.
+- [ ] **`@mention` pages in chat & inline AI** — Pull extra pages into chat context with `@`, and run quick AI actions on highlighted text inside the editor.
+- [ ] **Pinned favorites & frontmatter `#tags`** — Pin key pages to the top of the tree and filter by tag in `Ctrl+K`.
+- [ ] **Tablet layout polish** — `h-dvh`, smoother portrait/landscape transitions, merged topbar header, touch/stylus-sized controls, and better AI popover placement.
+- [ ] **Unified notification system** — Shared notification layer with native OS notifications, an in-app inbox, and optional minimize-to-system-tray background mode for reminders.
+
+### Low priority
+- [ ] **Image upload progress & inline retry** — Blur placeholder with `%` progress and an in-block retry button if saving fails.
+- [ ] **Editor card & header polish** — `…` menu on `pageCard` (Open / Unlink / Delete) and folder slug hint on title hover.
+- [ ] **Manual UI acceptance pass** — End-to-end manual checklist across desktop, tablet, and mobile viewports.
+- [ ] **Daily notes & global quick capture** — One-click today note (`YYYY-MM-DD`) and a system-wide shortcut for jotting quick notes to Inbox.
+- [ ] **Workspace-wide checklist view** — Scan `- [ ]` checkboxes written inside regular notes into a single filterable list.
+- [ ] **Page templates** — Mark any note as a reusable template for meeting notes, weekly plans, or experiment logs.
+- [ ] **Tabs or split view** — Open two notes side by side for reference while writing.
+- [ ] **Import & Export** — Export pages or subtrees to PDF / HTML / Markdown ZIP (with assets), and import from Notion ZIP or Obsidian vaults.
+- [ ] **Mermaid diagrams & LaTeX math** — Render `mermaid` blocks and KaTeX formulas right inside the editor while keeping plain Markdown on disk.
+- [ ] **In-app auto-updater** — Signed updates via `tauri-plugin-updater` and GitHub Releases (Windows NSIS & Linux AppImage), with a fallback release link for `.deb`.
+- [ ] **Mobile touch polish** — `h-dvh` + safe-area insets, merged mobile header, larger touch targets, toast placement above the bottom tab bar, and Sync/Theme controls in the mobile Tree tab.
+
+### Later / Long-term
+- [ ] **Android app** — Reuse the Rust workspace crates via Tauri Mobile or UniFFI.
+- [ ] **Local Git CLI sync (`LocalGitSync`)** — Optional sync adapter for desktop power users working directly with a local `.git` repo.
+- [ ] **Automatic unused-asset cleanup** — Scheduled cleanup for orphaned images older than N days.
+- [ ] **iOS support** *(lowest priority / may never be built)* — Tauri Mobile iOS build and iOS WebKit adjustments.
+
+---
+
 ## Design notes & specs
 
 If you're curious about the architecture or want to tweak something:
