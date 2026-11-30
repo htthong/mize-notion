@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronRight,
   Cloud,
@@ -21,6 +21,7 @@ import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
 import { getMizeClient } from "@/src/client";
 import { canReparent, treeChildren, validParentCandidates } from "@/lib/pages/selectors";
+import { MIZE_PAGE_DND_MIME, extractDraggedPageId } from "@/lib/drag-drop";
 import type { IndexShape, PageMeta, TrashEntry } from "@/lib/pages/types";
 
 interface TreeProps {
@@ -43,9 +44,29 @@ export function Tree({ onSelect }: TreeProps = {}) {
   const [moveTarget, setMoveTarget] = useState<PageMeta | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const draggingIdRef = useRef<string | null>(null);
+  const dragRafRef = useRef<number | null>(null);
   const [emptyTarget, setEmptyTarget] = useState<TrashEntry | null>(null);
   const [understood, setUnderstood] = useState(false);
   const firstQ = useRef(true);
+
+  const clearDragState = useCallback(() => {
+    if (dragRafRef.current !== null) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    draggingIdRef.current = null;
+    setDraggingId(null);
+    setDragOverId(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (dragRafRef.current !== null) {
+        cancelAnimationFrame(dragRafRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     void refresh();
@@ -279,36 +300,42 @@ export function Tree({ onSelect }: TreeProps = {}) {
           draggable={!searching && renaming !== page.id}
           onDragStart={(e) => {
             e.stopPropagation();
-            setDraggingId(page.id);
+            draggingIdRef.current = page.id;
             e.dataTransfer.effectAllowed = "move";
-            e.dataTransfer.setData("text/plain", page.id);
+            e.dataTransfer.setData(MIZE_PAGE_DND_MIME, page.id);
+            if (dragRafRef.current !== null) cancelAnimationFrame(dragRafRef.current);
+            dragRafRef.current = requestAnimationFrame(() => {
+              dragRafRef.current = null;
+              setDraggingId(page.id);
+            });
           }}
-          onDragEnd={() => {
-            setDraggingId(null);
-            setDragOverId(null);
-          }}
+          onDragEnd={clearDragState}
           onDragOver={(e) => {
-            if (!draggingId || !canReparent(pages, draggingId, page.id) || pages[draggingId]?.parentId === page.id) {
+            const src = draggingIdRef.current || draggingId;
+            if (!src || !canReparent(pages, src, page.id) || pages[src]?.parentId === page.id) {
               return;
             }
             e.preventDefault();
             e.dataTransfer.dropEffect = "move";
             if (dragOverId !== page.id) setDragOverId(page.id);
           }}
-          onDragLeave={() => {
+          onDragLeave={(e) => {
+            if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
             if (dragOverId === page.id) setDragOverId(null);
           }}
           onDrop={(e) => {
+            const src = extractDraggedPageId(draggingIdRef.current || draggingId, e.dataTransfer);
+            if (!src) return;
             e.preventDefault();
             e.stopPropagation();
-            const src = draggingId || e.dataTransfer.getData("text/plain");
-            setDraggingId(null);
-            setDragOverId(null);
-            if (src && canReparent(pages, src, page.id)) void movePageTo(src, page.id);
+            clearDragState();
+            if (canReparent(pages, src, page.id)) void movePageTo(src, page.id);
           }}
           onClick={() => pick(page.id)}
           onKeyDown={(e) => rowKey(e.currentTarget, e, page, kids.length > 0)}
           className={`group flex h-[30px] w-full cursor-pointer items-center gap-1 rounded-md pr-1 text-[13px] outline-none transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-indigo-400/50 ${
+            draggingId === page.id ? "opacity-50 " : ""
+          }${
             dragOverId === page.id
               ? "bg-indigo-500/15 ring-1 ring-indigo-500"
               : selected
@@ -515,36 +542,68 @@ export function Tree({ onSelect }: TreeProps = {}) {
 
   return (
     <div className="flex h-full flex-col" role="tree" aria-label="Cây trang">
-      <div className="flex items-center gap-1.5 px-2.5 pb-2">
-        <div className="relative flex min-w-0 flex-1 items-center">
-          <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
-          <input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="Tìm trang…"
-            aria-label="Tìm kiếm trang"
-            className="h-8 w-full rounded-lg border border-zinc-200/90 bg-white/80 pl-8 pr-7 text-[13px] text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-500/15 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-indigo-500/60 dark:focus:bg-white/[0.06]"
-          />
-          {q && (
-            <button
-              type="button"
-              onClick={() => setQ("")}
-              aria-label="Xóa tìm kiếm"
-              className="absolute right-1.5 flex h-5 w-5 items-center justify-center rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          )}
+      <div className="relative px-2.5 pb-2">
+        <div className="flex items-center gap-1.5">
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Tìm trang…"
+              aria-label="Tìm kiếm trang"
+              className="h-8 w-full rounded-lg border border-zinc-200/90 bg-white/80 pl-8 pr-7 text-[13px] text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-500/15 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-indigo-500/60 dark:focus:bg-white/[0.06]"
+            />
+            {q && (
+              <button
+                type="button"
+                onClick={() => setQ("")}
+                aria-label="Xóa tìm kiếm"
+                className="absolute right-1.5 flex h-5 w-5 items-center justify-center rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            aria-label="Tạo trang gốc"
+            title="Tạo trang gốc"
+            onClick={() => void createChild("root")}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200/90 bg-white/80 text-zinc-600 shadow-soft transition hover:border-zinc-300 hover:bg-white hover:text-zinc-900 active:scale-95 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
+          >
+            <Plus className="h-4 w-4" strokeWidth={1.75} />
+          </button>
         </div>
-        <button
-          type="button"
-          aria-label="Tạo trang gốc"
-          title="Tạo trang gốc"
-          onClick={() => void createChild("root")}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200/90 bg-white/80 text-zinc-600 shadow-soft transition hover:border-zinc-300 hover:bg-white hover:text-zinc-900 active:scale-95 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
-        >
-          <Plus className="h-4 w-4" strokeWidth={1.75} />
-        </button>
+        {draggingId && pages[draggingId] && pages[draggingId].parentId !== "root" && (
+          <div
+            onDragOver={(e) => {
+              const src = draggingIdRef.current || draggingId;
+              if (!src || !pages[src] || pages[src].parentId === "root") return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              if (dragOverId !== "__root__") setDragOverId("__root__");
+            }}
+            onDragLeave={(e) => {
+              if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+              if (dragOverId === "__root__") setDragOverId(null);
+            }}
+            onDrop={(e) => {
+              const src = extractDraggedPageId(draggingIdRef.current || draggingId, e.dataTransfer);
+              if (!src) return;
+              e.preventDefault();
+              e.stopPropagation();
+              clearDragState();
+              void movePageTo(src, "root");
+            }}
+            className={`absolute inset-x-2.5 top-0 bottom-2 z-10 flex items-center justify-center rounded-lg border border-dashed px-2 text-xs font-medium backdrop-blur-sm transition ${
+              dragOverId === "__root__"
+                ? "border-indigo-500 bg-indigo-50/95 text-indigo-700 dark:bg-indigo-950/90 dark:text-indigo-200"
+                : "border-zinc-300 bg-white/95 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-300"
+            }`}
+          >
+            Thả vào đây để chuyển về Gốc (Root)
+          </div>
+        )}
       </div>
       {banner && (
         <div role="alert" className="mx-2.5 mb-2 rounded-lg border border-red-200 bg-red-50/80 px-2.5 py-1.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
@@ -576,32 +635,6 @@ export function Tree({ onSelect }: TreeProps = {}) {
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-3">
-        {draggingId && pages[draggingId]?.parentId !== "root" && (
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              e.dataTransfer.dropEffect = "move";
-              if (dragOverId !== "__root__") setDragOverId("__root__");
-            }}
-            onDragLeave={() => {
-              if (dragOverId === "__root__") setDragOverId(null);
-            }}
-            onDrop={(e) => {
-              e.preventDefault();
-              const src = draggingId || e.dataTransfer.getData("text/plain");
-              setDraggingId(null);
-              setDragOverId(null);
-              if (src) void movePageTo(src, "root");
-            }}
-            className={`mx-1 mb-1.5 rounded-md border border-dashed px-2 py-1 text-xs transition ${
-              dragOverId === "__root__"
-                ? "border-indigo-500 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300"
-                : "border-zinc-300 text-zinc-500 dark:border-zinc-700"
-            }`}
-          >
-            Thả vào đây để chuyển về Gốc (Root)
-          </div>
-        )}
         {loading && Object.keys(pages).length === 0 ? (
           <div aria-label="Đang tải" className="space-y-1.5 px-2 pt-1">
             {[0, 1, 2, 3].map((i) => (
