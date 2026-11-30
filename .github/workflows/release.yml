@@ -188,7 +188,7 @@ jobs:
           subject-path: SHA256SUMS.txt
 
       - name: Upload SHA256SUMS.txt to Draft Release
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           RELEASE_TAG: ${{ needs.verify.outputs.tag }}
         with:
