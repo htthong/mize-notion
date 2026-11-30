@@ -1,5 +1,6 @@
 mod chat;
 mod pages;
+mod reminders;
 mod search;
 mod sync_state;
 
@@ -113,6 +114,23 @@ fn init_schema(conn: &Connection) -> Result<(), DomainError> {
         );
         CREATE INDEX IF NOT EXISTS idx_chat_session_messages_seq
             ON chat_session_messages(session_id, seq);
+
+        CREATE TABLE IF NOT EXISTS reminders (
+            id           TEXT PRIMARY KEY,
+            source_key   TEXT UNIQUE,
+            title        TEXT NOT NULL,
+            body         TEXT,
+            fire_at      TEXT NOT NULL,
+            snoozed_from TEXT,
+            status       TEXT NOT NULL,
+            popup_acked  INTEGER NOT NULL DEFAULT 0,
+            target_kind  TEXT,
+            target_id    TEXT,
+            created_at   TEXT NOT NULL,
+            updated_at   TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_reminders_status_fire
+            ON reminders(status, fire_at);
         "#,
     )
     .map_err(db_err)?;

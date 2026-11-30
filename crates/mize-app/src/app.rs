@@ -9,15 +9,16 @@ use mize_domain::{
     AppEvent, AppSettings, AssetRef, BrowseResponse, CachedChatFileMeta, CachedDocumentPage,
     ChatCacheStats, ChatFileCachePort, ChatMessageRecord, ChatSessionSummary, CleanupResult,
     DocumentRenderPort, DocumentRenderRequest, DomainError, EventSink, FullTextHit, IndexCache,
-    IndexView, MediaInput, MediaMaintenance, MediaStore, PageAssetData, PageAssetInfo, PageDetail,
-    PageMeta, PageService, PageStore, PublicSettings, RandomIdGenerator, RebuildStats,
-    RenderedDocumentImage, SecretStore, SettingsPatch, SyncState, SystemClock, TrashEntry,
-    UnusedAssetItem,
+    IndexView, MediaInput, MediaMaintenance, MediaStore, NotificationChannel, PageAssetData,
+    PageAssetInfo, PageDetail, PageMeta, PageService, PageStore, PublicSettings, RandomIdGenerator,
+    RebuildStats, ReminderService, RenderedDocumentImage, SecretStore, SettingsPatch, SyncState,
+    SystemClock, TrashEntry, UnusedAssetItem,
 };
 use mize_storage::{
     browse_dir, make_dir, FsChatFileCache, FsMediaStore, FsPageStore, SqliteIndexCache,
 };
 
+use crate::notifications::InAppNotificationChannel;
 use crate::secrets::SECRET_GITHUB_TOKEN;
 use crate::settings::SettingsManager;
 use crate::sync::compute_initial_sync_state;
@@ -28,6 +29,7 @@ pub(crate) struct WorkspaceRuntime {
     pub(crate) pages: PageService,
     pub(crate) media: FsMediaStore,
     pub(crate) chat_cache: FsChatFileCache,
+    pub(crate) reminders: ReminderService,
 }
 
 impl WorkspaceRuntime {
@@ -45,15 +47,18 @@ impl WorkspaceRuntime {
             }
         }
 
+        let clock: Arc<dyn mize_domain::Clock> = Arc::new(SystemClock);
+        let ids: Arc<dyn mize_domain::IdGenerator> = Arc::new(RandomIdGenerator);
         let pages = PageService::new(
             fs_pages.clone(),
             fs_pages.clone(),
             cache.clone(),
-            Arc::new(SystemClock),
-            Arc::new(RandomIdGenerator),
+            clock.clone(),
+            ids.clone(),
         );
         let media = FsMediaStore::new(&root, cache.clone(), true);
         let chat_cache = FsChatFileCache::new(&root);
+        let reminders = ReminderService::new(cache.clone(), clock, ids);
 
         Ok(Self {
             root,
@@ -61,6 +66,7 @@ impl WorkspaceRuntime {
             pages,
             media,
             chat_cache,
+            reminders,
         })
     }
 }
@@ -89,6 +95,8 @@ pub struct MizeApp {
     pub(crate) active_chats: StdMutex<HashMap<String, watch::Sender<bool>>>,
     pub(crate) sync_state: Arc<RwLock<SyncState>>,
     pub(crate) auto_sync_notify: Arc<Notify>,
+    pub(crate) reminder_notify: Arc<Notify>,
+    pub(crate) notification_channels: Arc<RwLock<Vec<Arc<dyn NotificationChannel>>>>,
     pub(crate) doc_renderer: Arc<dyn DocumentRenderPort>,
 }
 
@@ -112,6 +120,7 @@ impl MizeApp {
         let initial_settings = settings_mgr.load_and_migrate(secrets.as_ref()).await;
         let root = settings_mgr.resolve_root(&initial_settings);
         let rt = WorkspaceRuntime::open(root).await?;
+        rt.reminders.sweep_missed_on_startup().await?;
         let has_gh_token = secrets
             .get(SECRET_GITHUB_TOKEN)
             .await
@@ -120,6 +129,8 @@ impl MizeApp {
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false);
         let initial_sync = compute_initial_sync_state(&initial_settings, has_gh_token, &rt).await;
+        let notification_channels: Vec<Arc<dyn NotificationChannel>> =
+            vec![Arc::new(InAppNotificationChannel::new(event_sink.clone()))];
 
         Ok(Self {
             settings_mgr,
@@ -131,6 +142,8 @@ impl MizeApp {
             active_chats: StdMutex::new(HashMap::new()),
             sync_state: Arc::new(RwLock::new(initial_sync)),
             auto_sync_notify: Arc::new(Notify::new()),
+            reminder_notify: Arc::new(Notify::new()),
+            notification_channels: Arc::new(RwLock::new(notification_channels)),
             doc_renderer,
         })
     }
@@ -383,6 +396,7 @@ impl MizeApp {
     }
 
     pub async fn save_settings(&self, patch: SettingsPatch) -> Result<PublicSettings, DomainError> {
+        let mut root_changed = false;
         let next = {
             let _guard = self.write_lock.lock().await;
             let next = {
@@ -399,9 +413,11 @@ impl MizeApp {
             let cur_root = self.runtime.read().await.root.clone();
             if next_root != cur_root {
                 let new_rt = WorkspaceRuntime::open(next_root).await?;
+                new_rt.reminders.sweep_missed_on_startup().await?;
                 let mut rt_guard = self.runtime.write().await;
                 *rt_guard = new_rt;
                 drop(rt_guard);
+                root_changed = true;
                 self.event_sink.emit(AppEvent::PagesChanged {
                     reason: "dataDir".to_string(),
                     touched_ids: Vec::new(),
@@ -409,6 +425,11 @@ impl MizeApp {
             }
             next
         };
+
+        if root_changed {
+            self.reminder_notify.notify_one();
+            self.event_sink.emit(AppEvent::NotificationsChanged);
+        }
 
         self.refresh_sync_state_from_settings(&next).await;
         self.settings_mgr

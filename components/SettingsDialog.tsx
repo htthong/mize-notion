@@ -16,7 +16,8 @@ import {
 } from "lucide-react";
 import { usePageWidth } from "@/lib/page-width";
 import { useTheme } from "@/lib/theme";
-import { getMizeClient, type PublicSettings } from "@/src/client";
+import { getMizeClient, type PublicSettings, type SettingsPatch } from "@/src/client";
+import { useNotifications } from "@/store/useNotifications";
 import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
 import { AiSettingsTab } from "./settings/AiSettingsTab";
@@ -24,6 +25,67 @@ import { GeneralSettingsTab } from "./settings/GeneralSettingsTab";
 import { GithubSettingsTab } from "./settings/GithubSettingsTab";
 
 export type SettingsTab = "general" | "ai" | "github";
+
+export function persistNotificationSoundSetting(next: boolean): void {
+  useNotifications.getState().setSoundEnabled(next);
+  void getMizeClient()
+    .saveSettings({ notifications: { soundEnabled: next } })
+    .catch(() => {});
+}
+
+export function shouldCloseSettingsOnEscape(key: string): boolean {
+  return key === "Escape" && useNotifications.getState().missedPopup.length === 0;
+}
+
+export function buildSettingsSavePatch({
+  baseUrl,
+  model,
+  apiKey,
+  clearAiKey,
+  dataDir,
+  soundEnabled,
+  syncSupported,
+  syncEnabled,
+  syncRepo,
+  syncBranch,
+  syncAutoSec,
+  oauthClientId,
+}: {
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  clearAiKey: boolean;
+  dataDir: string;
+  soundEnabled: boolean;
+  syncSupported: boolean;
+  syncEnabled: boolean;
+  syncRepo: string;
+  syncBranch: string;
+  syncAutoSec: string;
+  oauthClientId: string;
+}): SettingsPatch {
+  const parsedAutoSec = Math.max(10, Number.parseInt(syncAutoSec, 10) || 45);
+  return {
+    ai: {
+      baseUrl,
+      model,
+      ...(clearAiKey ? { apiKey: "" } : apiKey ? { apiKey } : {}),
+    },
+    dataDir,
+    notifications: { soundEnabled },
+    ...(syncSupported
+      ? {
+          sync: {
+            enabled: syncEnabled,
+            repo: syncRepo.trim(),
+            branch: syncBranch.trim() || "main",
+            autoSyncSec: parsedAutoSec,
+            oauthClientId: oauthClientId.trim(),
+          },
+        }
+      : {}),
+  };
+}
 
 async function fetchPublic(): Promise<PublicSettings> {
   return getMizeClient().getSettings();
@@ -72,6 +134,9 @@ export function SettingsDialog({
   const [syncAutoSec, setSyncAutoSec] = useState("45");
   const [oauthClientId, setOauthClientId] = useState("");
   const [ghTokenConfigured, setGhTokenConfigured] = useState(false);
+
+  // Notifications settings state
+  const [soundEnabled, setSoundEnabled] = useState(true);
 
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -142,35 +207,39 @@ export function SettingsDialog({
         if (typeof s.githubTokenConfigured === "boolean") {
           setGhTokenConfigured(s.githubTokenConfigured);
         }
+        const initialSound = s.notifications?.soundEnabled ?? true;
+        setSoundEnabled(initialSound);
+        useNotifications.getState().setSoundEnabled(initialSound);
         setLoaded(true);
       })
       .catch((e) => setError(e instanceof Error ? e.message : "không tải được cài đặt"));
   }, []);
 
+  function handleToggleSound(next: boolean) {
+    setSoundEnabled(next);
+    persistNotificationSoundSetting(next);
+  }
+
   async function save(clearAiKey: boolean) {
     setError(null);
     setSaving(true);
     try {
-      const parsedAutoSec = Math.max(10, Number.parseInt(syncAutoSec, 10) || 45);
-      await getMizeClient().saveSettings({
-        ai: {
+      await getMizeClient().saveSettings(
+        buildSettingsSavePatch({
           baseUrl,
           model,
-          ...(clearAiKey ? { apiKey: "" } : apiKey ? { apiKey } : {}),
-        },
-        dataDir,
-        ...(syncSupported
-          ? {
-              sync: {
-                enabled: syncEnabled,
-                repo: syncRepo.trim(),
-                branch: syncBranch.trim() || "main",
-                autoSyncSec: parsedAutoSec,
-                oauthClientId: oauthClientId.trim(),
-              },
-            }
-          : {}),
-      });
+          apiKey,
+          clearAiKey,
+          dataDir,
+          soundEnabled,
+          syncSupported,
+          syncEnabled,
+          syncRepo,
+          syncBranch,
+          syncAutoSec,
+          oauthClientId,
+        })
+      );
       setApiKey("");
       if (dataDir.trim() !== savedDataDir) {
         await usePages.getState().refresh();
@@ -209,7 +278,7 @@ export function SettingsDialog({
         aria-label="Cài đặt"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
-          if (e.key === "Escape") onClose();
+          if (shouldCloseSettingsOnEscape(e.key)) onClose();
         }}
         className="mx-4 flex max-h-[86vh] w-full max-w-lg animate-pop-in flex-col rounded-2xl border border-zinc-200/90 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#18181b]"
       >
@@ -412,6 +481,8 @@ export function SettingsDialog({
                   setThemePref={setThemePref}
                   pageWidthPref={pageWidthPref}
                   setPageWidthPref={setPageWidthPref}
+                  soundEnabled={soundEnabled}
+                  onToggleSoundEnabled={handleToggleSound}
                   inputCls={inputCls}
                 />
               )}

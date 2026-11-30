@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -285,10 +285,12 @@ export function Editor({
   pageId,
   leftCollapsed = false,
   onOpenLeft,
+  headerRightSlot,
 }: {
   pageId: string;
   leftCollapsed?: boolean;
   onOpenLeft?: () => void;
+  headerRightSlot?: ReactNode;
 }) {
   const { pages, trash, refresh, select } = usePages();
   const { effective: effectiveTheme } = useTheme();
@@ -1159,6 +1161,7 @@ export function Editor({
               )}
             </div>
           )}
+          {headerRightSlot}
         </header>
 
         <div

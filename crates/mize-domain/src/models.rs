@@ -294,6 +294,31 @@ impl Default for SyncSettings {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationSettings {
+    #[serde(default = "default_true")]
+    pub sound_enabled: bool,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            sound_enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationSettingsPatch {
+    pub sound_enabled: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -305,6 +330,8 @@ pub struct AppSettings {
     pub data_dir: String,
     #[serde(default)]
     pub sync: SyncSettings,
+    #[serde(default)]
+    pub notifications: NotificationSettings,
 }
 
 fn default_version() -> u8 {
@@ -318,6 +345,7 @@ impl Default for AppSettings {
             ai: AiSettings::default(),
             data_dir: String::new(),
             sync: SyncSettings::default(),
+            notifications: NotificationSettings::default(),
         }
     }
 }
@@ -348,6 +376,8 @@ pub struct PublicSettings {
     pub data_dir: String,
     pub sync: PublicSyncSettings,
     pub github_token_configured: bool,
+    #[serde(default)]
+    pub notifications: NotificationSettings,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,6 +405,7 @@ pub struct SettingsPatch {
     pub ai: Option<AiSettingsPatch>,
     pub data_dir: Option<String>,
     pub sync: Option<SyncSettingsPatch>,
+    pub notifications: Option<NotificationSettingsPatch>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -468,6 +499,10 @@ pub enum AppEvent {
     SyncConflict(Vec<SyncConflict>),
     #[serde(rename = "sync:secret-warning")]
     SyncSecretWarning(Vec<SecretFinding>),
+    #[serde(rename = "notifications:changed")]
+    NotificationsChanged,
+    #[serde(rename = "notifications:triggered")]
+    ReminderTriggered(ReminderItem),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -593,4 +628,75 @@ pub enum DeviceFlowPollResult {
     Expired,
     Denied,
     Error { message: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReminderStatus {
+    Scheduled,
+    Fired,
+    Missed,
+    Dismissed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReminderTargetKind {
+    Task,
+    Page,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderItem {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_key: Option<String>,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    pub fire_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_from: Option<String>,
+    pub status: ReminderStatus,
+    #[serde(default)]
+    pub popup_acked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_kind: Option<ReminderTargetKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertReminderInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub source_key: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    pub fire_at: String,
+    #[serde(default)]
+    pub target_kind: Option<ReminderTargetKind>,
+    #[serde(default)]
+    pub target_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationSnapshot {
+    pub unread: Vec<ReminderItem>,
+    pub missed_popup: Vec<ReminderItem>,
+    pub scheduled: Vec<ReminderItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TickOutcome {
+    pub live: Vec<ReminderItem>,
+    pub missed: Vec<ReminderItem>,
 }

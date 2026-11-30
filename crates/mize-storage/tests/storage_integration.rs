@@ -6,8 +6,9 @@ use image::{ImageBuffer, ImageFormat, Rgba};
 use tempfile::TempDir;
 
 use mize_domain::{
-    AssetRef, CachedDocumentPage, ChatFileCachePort, ChatMessageRecord, IndexCache, MatchIn,
-    MediaInput, MediaMaintenance, MediaStore, PageService, PageStore, RandomIdGenerator,
+    canonicalize_utc_iso, AssetRef, CachedDocumentPage, ChatFileCachePort, ChatMessageRecord,
+    IndexCache, MatchIn, MediaInput, MediaMaintenance, MediaStore, NotificationStore, PageService,
+    PageStore, RandomIdGenerator, ReminderItem, ReminderStatus, ReminderTargetKind,
     SyncFileRecord, SyncStateStore, SystemClock, TrashStore,
 };
 use mize_storage::{
@@ -621,4 +622,230 @@ async fn chat_file_cache_dedups_reads_stats_clears_and_rejects_traversal() {
     assert!(cleared.freed_bytes > 0);
     assert_eq!(cache.stats().await.unwrap().file_count, 0);
     assert!(cache.get_meta(&m1.file_id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn sqlite_reminders_crud_source_key_and_utc_due_ordering() {
+    let tmp = TempDir::new().unwrap();
+    let cache = SqliteIndexCache::open(tmp.path()).unwrap();
+
+    assert_eq!(cache.next_scheduled_fire_at().await.unwrap(), None);
+    assert!(cache.list_active().await.unwrap().is_empty());
+
+    let fire_1 = canonicalize_utc_iso("2026-11-30T17:00:00+07:00").unwrap();
+    let fire_2 = canonicalize_utc_iso("2026-11-30T19:00:00+07:00").unwrap();
+    assert_eq!(fire_1, "2026-11-30T10:00:00.000Z");
+    assert_eq!(fire_2, "2026-11-30T12:00:00.000Z");
+
+    let r1 = ReminderItem {
+        id: "r1".into(),
+        source_key: Some("task:t1".into()),
+        title: "Nộp báo cáo".into(),
+        body: Some("Bản nháp".into()),
+        fire_at: fire_1.clone(),
+        snoozed_from: None,
+        status: ReminderStatus::Scheduled,
+        popup_acked: false,
+        target_kind: Some(ReminderTargetKind::Task),
+        target_id: Some("t1".into()),
+        created_at: "2026-11-30T08:00:00.000Z".into(),
+        updated_at: "2026-11-30T08:00:00.000Z".into(),
+    };
+    let r2 = ReminderItem {
+        id: "r2".into(),
+        source_key: Some("task:t2".into()),
+        title: "Họp nhóm".into(),
+        body: None,
+        fire_at: fire_2.clone(),
+        snoozed_from: None,
+        status: ReminderStatus::Scheduled,
+        popup_acked: false,
+        target_kind: Some(ReminderTargetKind::Page),
+        target_id: Some("p2".into()),
+        created_at: "2026-11-30T08:05:00.000Z".into(),
+        updated_at: "2026-11-30T08:05:00.000Z".into(),
+    };
+
+    cache.upsert_reminder(&r1).await.unwrap();
+    cache.upsert_reminder(&r2).await.unwrap();
+
+    assert_eq!(
+        cache.find_by_source_key("task:t1").await.unwrap(),
+        Some(r1.clone())
+    );
+    assert_eq!(cache.find_by_source_key("missing").await.unwrap(), None);
+    assert_eq!(cache.get_reminder("r2").await.unwrap(), Some(r2.clone()));
+    assert_eq!(cache.get_reminder("missing").await.unwrap(), None);
+
+    // Updating an existing row in place keeps the same id.
+    let mut r1_updated = r1.clone();
+    r1_updated.title = "Nộp báo cáo Q4".into();
+    r1_updated.updated_at = "2026-11-30T08:30:00.000Z".into();
+    cache.upsert_reminder(&r1_updated).await.unwrap();
+
+    let found_updated = cache.find_by_source_key("task:t1").await.unwrap().unwrap();
+    assert_eq!(found_updated.id, "r1");
+    assert_eq!(found_updated, r1_updated);
+    assert_eq!(cache.list_active().await.unwrap().len(), 2);
+
+    // UTC due filtering & ordering (also checking offset normalization).
+    let due_11 = cache
+        .list_due_scheduled("2026-11-30T11:00:00.000Z")
+        .await
+        .unwrap();
+    assert_eq!(due_11.len(), 1);
+    assert_eq!(due_11[0].id, "r1");
+
+    let due_offset = cache
+        .list_due_scheduled("2026-11-30T19:00:00+07:00")
+        .await
+        .unwrap();
+    assert_eq!(
+        due_offset.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        vec!["r1", "r2"]
+    );
+    assert_eq!(
+        cache.next_scheduled_fire_at().await.unwrap().as_deref(),
+        Some("2026-11-30T10:00:00.000Z")
+    );
+
+    // Active list excludes Dismissed; prune_dismissed_before removes only older dismissed rows.
+    let fired = ReminderItem {
+        id: "f1".into(),
+        source_key: None,
+        title: "Đã kêu".into(),
+        body: None,
+        fire_at: "2026-11-30T09:00:00.000Z".into(),
+        snoozed_from: None,
+        status: ReminderStatus::Fired,
+        popup_acked: true,
+        target_kind: None,
+        target_id: None,
+        created_at: "2026-11-30T07:00:00.000Z".into(),
+        updated_at: "2026-11-30T09:00:00.000Z".into(),
+    };
+    let d_old = ReminderItem {
+        id: "d_old".into(),
+        source_key: None,
+        title: "Cũ 35 ngày".into(),
+        body: None,
+        fire_at: "2026-10-01T00:00:00.000Z".into(),
+        snoozed_from: None,
+        status: ReminderStatus::Dismissed,
+        popup_acked: true,
+        target_kind: None,
+        target_id: None,
+        created_at: "2026-10-01T00:00:00.000Z".into(),
+        updated_at: "2026-10-01T00:00:00.000Z".into(),
+    };
+    let d_recent = ReminderItem {
+        id: "d_recent".into(),
+        source_key: None,
+        title: "Mới 5 ngày".into(),
+        body: None,
+        fire_at: "2026-11-25T00:00:00.000Z".into(),
+        snoozed_from: None,
+        status: ReminderStatus::Dismissed,
+        popup_acked: true,
+        target_kind: None,
+        target_id: None,
+        created_at: "2026-11-25T00:00:00.000Z".into(),
+        updated_at: "2026-11-25T00:00:00.000Z".into(),
+    };
+    cache.upsert_reminder(&fired).await.unwrap();
+    cache.upsert_reminder(&d_old).await.unwrap();
+    cache.upsert_reminder(&d_recent).await.unwrap();
+
+    let active_ids: Vec<String> = cache
+        .list_active()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(active_ids, vec!["f1", "r1", "r2"]);
+
+    let due_still_scheduled_only: Vec<String> = cache
+        .list_due_scheduled("2026-11-30T11:00:00.000Z")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(due_still_scheduled_only, vec!["r1"]);
+
+    // Strict `<` cutoff & offset normalization on prune_dismissed_before.
+    assert_eq!(
+        cache
+            .prune_dismissed_before("2026-11-25T07:00:00+07:00")
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(cache.get_reminder("d_old").await.unwrap(), None);
+    assert_eq!(cache.get_reminder("d_recent").await.unwrap(), Some(d_recent));
+    assert_eq!(cache.get_reminder("f1").await.unwrap(), Some(fired));
+
+    assert!(cache.delete_by_source_key("task:t1").await.unwrap());
+    assert!(!cache.delete_by_source_key("task:t1").await.unwrap());
+    assert_eq!(cache.get_reminder("r1").await.unwrap(), None);
+
+    cache.delete_reminder("r2").await.unwrap();
+    assert_eq!(cache.get_reminder("r2").await.unwrap(), None);
+    assert_eq!(cache.next_scheduled_fire_at().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn sqlite_cache_rebuild_preserves_reminders() {
+    let tmp = TempDir::new().unwrap();
+    let (svc, _, cache) = make_service(tmp.path());
+
+    let page = svc.create_page("Ghi chú nhắc việc", "root").await.unwrap();
+    let item = ReminderItem {
+        id: "rem_rebuild".into(),
+        source_key: Some(format!("page:{}", page.id)),
+        title: "Kiểm tra lại tài liệu".into(),
+        body: Some("Sau khi rebuild cache".into()),
+        fire_at: "2026-11-30T15:00:00.000Z".into(),
+        snoozed_from: None,
+        status: ReminderStatus::Scheduled,
+        popup_acked: false,
+        target_kind: Some(ReminderTargetKind::Page),
+        target_id: Some(page.id.clone()),
+        created_at: "2026-11-30T10:00:00.000Z".into(),
+        updated_at: "2026-11-30T10:00:00.000Z".into(),
+    };
+    cache.upsert_reminder(&item).await.unwrap();
+
+    let stats = cache.rebuild().await.unwrap();
+    assert_eq!(stats.count, 1);
+    assert_eq!(cache.get_reminder(&item.id).await.unwrap(), Some(item));
+}
+
+#[tokio::test]
+async fn sqlite_reminders_schema_survives_reopen() {
+    let tmp = TempDir::new().unwrap();
+    let item = ReminderItem {
+        id: "rem_persist".into(),
+        source_key: Some("task:persist_1".into()),
+        title: "Báo cáo cuối tháng".into(),
+        body: Some("Kiểm tra số liệu".into()),
+        fire_at: "2026-11-30T16:30:00.000Z".into(),
+        snoozed_from: Some("2026-11-30T16:00:00.000Z".into()),
+        status: ReminderStatus::Missed,
+        popup_acked: true,
+        target_kind: Some(ReminderTargetKind::Task),
+        target_id: Some("persist_1".into()),
+        created_at: "2026-11-30T09:00:00.000Z".into(),
+        updated_at: "2026-11-30T16:31:00.000Z".into(),
+    };
+
+    {
+        let cache = SqliteIndexCache::open(tmp.path()).unwrap();
+        cache.upsert_reminder(&item).await.unwrap();
+    }
+
+    let reopened = SqliteIndexCache::open(tmp.path()).unwrap();
+    let loaded = reopened.get_reminder(&item.id).await.unwrap().unwrap();
+    assert_eq!(loaded, item);
 }
