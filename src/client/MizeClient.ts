@@ -94,6 +94,10 @@ export interface FullTextHit {
   snippet: string;
 }
 
+export interface NotificationSettings {
+  soundEnabled: boolean;
+}
+
 export interface PublicSyncSettings {
   enabled: boolean;
   repo: string;
@@ -109,6 +113,7 @@ export interface PublicSettings {
   dataDir: string;
   sync?: PublicSyncSettings;
   githubTokenConfigured?: boolean;
+  notifications?: NotificationSettings;
 }
 
 export interface SettingsPatch {
@@ -122,6 +127,7 @@ export interface SettingsPatch {
     oauthClientId?: unknown;
     githubToken?: unknown;
   };
+  notifications?: { soundEnabled?: boolean };
 }
 
 export interface ChatToolInvocation {
@@ -348,12 +354,49 @@ export interface ConflictDiffView {
   stats: { added: number; removed: number };
 }
 
+export type ReminderStatus = "scheduled" | "fired" | "missed" | "dismissed";
+
+export type ReminderTargetKind = "task" | "page";
+
+export interface ReminderItem {
+  id: string;
+  sourceKey?: string;
+  title: string;
+  body?: string;
+  fireAt: string;
+  snoozedFrom?: string;
+  status: ReminderStatus;
+  popupAcked: boolean;
+  targetKind?: ReminderTargetKind;
+  targetId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertReminderInput {
+  id?: string;
+  sourceKey?: string;
+  title: string;
+  body?: string;
+  fireAt: string;
+  targetKind?: ReminderTargetKind;
+  targetId?: string;
+}
+
+export interface NotificationSnapshot {
+  unread: ReminderItem[];
+  missedPopup: ReminderItem[];
+  scheduled: ReminderItem[];
+}
+
 export interface MizeEventHandlers {
   onPagesChanged?: (payload: PagesChangedEvent) => void;
   onSyncStatus?: (payload: SyncState) => void;
   onSyncConflict?: (payload: SyncConflict[]) => void;
   onSyncSecretWarning?: (payload: SecretFinding[]) => void;
   onPdfRenderRequest?: (payload: DocumentRenderRequest) => void;
+  onNotificationsChanged?: () => void;
+  onReminderTriggered?: (payload: ReminderItem) => void;
 }
 
 export interface PagesClient {
@@ -443,9 +486,21 @@ export interface SyncClient {
   subscribeEvents?: (handlers: MizeEventHandlers) => () => void;
 }
 
+export interface NotificationsClient {
+  getNotificationSnapshot?: () => Promise<NotificationSnapshot>;
+  upsertReminder?: (input: UpsertReminderInput) => Promise<ReminderItem>;
+  snoozeReminder?: (id: string, newFireAt: string) => Promise<ReminderItem>;
+  dismissReminder?: (id: string) => Promise<ReminderItem>;
+  dismissAllNotifications?: () => Promise<number>;
+  ackMissedPopup?: (ids: string[]) => Promise<number>;
+  deleteReminder?: (id: string) => Promise<void>;
+  scheduleTestReminder?: (delaySecs?: number, title?: string) => Promise<ReminderItem>;
+}
+
 export interface MizeClient
   extends PagesClient,
     MediaClient,
     SettingsClient,
     AiClient,
-    SyncClient {}
+    SyncClient,
+    NotificationsClient {}

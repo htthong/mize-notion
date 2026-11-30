@@ -20,7 +20,8 @@ import {
 import { LEFT_DEFAULT, clampLeftWidth } from "@/lib/layout";
 import { pageWidthContainerClass, usePageWidth } from "@/lib/page-width";
 import { nextThemePref, useTheme } from "@/lib/theme";
-import { getMizeClient } from "@/src/client";
+import { getMizeClient, type MizeClient, type MizeEventHandlers } from "@/src/client";
+import { useNotifications } from "@/store/useNotifications";
 import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
 import { useAiCapture } from "@/store/useAiCapture";
@@ -28,6 +29,8 @@ import { hasActiveAiStreams, useChatRuntime } from "@/store/useChatRuntime";
 import { handlePdfRenderRequest } from "@/lib/ai/pdf-renderer";
 import { Chat } from "./Chat";
 import { CommandPalette } from "./CommandPalette";
+import { NotificationBell } from "./NotificationBell";
+import { NotificationOverlays } from "./NotificationOverlays";
 import { SettingsDialog, type SettingsTab } from "./SettingsDialog";
 import { SyncConflictModal } from "./SyncConflictModal";
 import { SyncSecretWarningModal } from "./SyncSecretWarningModal";
@@ -70,17 +73,55 @@ function themeLabel(pref: "system" | "light" | "dark") {
   return "Hệ thống";
 }
 
-export function Shell() {
+export function initShellNotifications(client: MizeClient): void {
+  if (client.getNotificationSnapshot) {
+    void useNotifications.getState().refresh();
+  }
+  void client
+    .getSettings?.()
+    .then((s) => {
+      if (typeof s.notifications?.soundEnabled === "boolean") {
+        useNotifications.getState().setSoundEnabled(s.notifications.soundEnabled);
+      }
+    })
+    .catch(() => {});
+}
+
+export function buildShellEventHandlers(): MizeEventHandlers {
+  return {
+    onPagesChanged: () => void usePages.getState().refresh(),
+    onSyncStatus: (syncState) => useSync.getState().applyState(syncState),
+    onSyncConflict: () => useSync.getState().openConflicts(),
+    onSyncSecretWarning: () => useSync.getState().openSecretWarnings(),
+    onPdfRenderRequest: (req) => {
+      void handlePdfRenderRequest(req).then((res) => getMizeClient().respondPdfRender?.(res));
+    },
+    onNotificationsChanged: () => void useNotifications.getState().refresh(),
+    onReminderTriggered: (item) => useNotifications.getState().handleTriggered(item),
+  };
+}
+
+export interface ShellProps {
+  initialViewport?: ViewportMode;
+  initialMobileTab?: MobileTab;
+  initialLeftOpen?: boolean;
+}
+
+export function Shell({
+  initialViewport = "desktop",
+  initialMobileTab = "page",
+  initialLeftOpen = true,
+}: ShellProps) {
   const { pages, currentId, refresh, select } = usePages();
   const { pref: themePref, effective: effectiveTheme, setPref: setThemePref } = useTheme();
   const { pref: pageWidthPref } = usePageWidth();
-  const [viewport, setViewport] = useState<ViewportMode>("desktop");
-  const [mobileTab, setMobileTab] = useState<MobileTab>("page");
+  const [viewport, setViewport] = useState<ViewportMode>(initialViewport);
+  const [mobileTab, setMobileTab] = useState<MobileTab>(initialMobileTab);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   const [leftW, setLeftW] = useState(LEFT_DEFAULT);
-  const [leftOpen, setLeftOpen] = useState(true);
+  const [leftOpen, setLeftOpen] = useState(initialLeftOpen);
   const [rightOpen, setRightOpen] = useState(false);
   const [aiExpanded, setAiExpanded] = useState(false);
   const [resizingLeft, setResizingLeft] = useState(false);
@@ -130,15 +171,8 @@ export function Shell() {
     if (client.getSyncState) {
       void useSync.getState().refresh();
     }
-    const unsubscribe = client.subscribeEvents?.({
-      onPagesChanged: () => void usePages.getState().refresh(),
-      onSyncStatus: (syncState) => useSync.getState().applyState(syncState),
-      onSyncConflict: () => useSync.getState().openConflicts(),
-      onSyncSecretWarning: () => useSync.getState().openSecretWarnings(),
-      onPdfRenderRequest: (req) => {
-        void handlePdfRenderRequest(req).then((res) => getMizeClient().respondPdfRender?.(res));
-      },
-    });
+    initShellNotifications(client);
+    const unsubscribe = client.subscribeEvents?.(buildShellEventHandlers());
     return () => {
       window.removeEventListener("mize:open-settings", onOpenSettings);
       window.removeEventListener("mize:open-ai", onOpenAi);
@@ -219,7 +253,15 @@ export function Shell() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && rightOpen && !settingsOpen && !paletteOpen && !captureActive) {
+      if (
+        e.key === "Escape" &&
+        rightOpen &&
+        !settingsOpen &&
+        !paletteOpen &&
+        !captureActive &&
+        !useNotifications.getState().bellOpen &&
+        useNotifications.getState().missedPopup.length === 0
+      ) {
         closeAi();
         return;
       }
@@ -435,23 +477,35 @@ export function Shell() {
             pageId={current.id}
             leftCollapsed={viewport === "desktop" && !leftOpen}
             onOpenLeft={toggleLeft}
+            headerRightSlot={viewport === "desktop" ? <NotificationBell /> : undefined}
           />
         </Suspense>
       );
     }
     return (
       <div className="flex h-full flex-col">
-        {viewport === "desktop" && !leftOpen && (
-          <div className="flex h-11 items-center border-b border-zinc-200/60 bg-white/95 px-4 dark:border-white/[0.06] dark:bg-[#141416]/95">
-            <button
-              type="button"
-              onClick={toggleLeft}
-              aria-label="Mở cây trang"
-              title="Mở cây trang (Ctrl/Cmd+B)"
-              className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
-            >
-              <PanelLeft className="h-4 w-4" strokeWidth={1.75} />
-            </button>
+        {viewport === "desktop" && (
+          <div
+            className={`flex h-11 shrink-0 items-center justify-between px-4 ${
+              !leftOpen
+                ? "border-b border-zinc-200/60 bg-white/95 dark:border-white/[0.06] dark:bg-[#141416]/95"
+                : ""
+            }`}
+          >
+            {!leftOpen ? (
+              <button
+                type="button"
+                onClick={toggleLeft}
+                aria-label="Mở cây trang"
+                title="Mở cây trang (Ctrl/Cmd+B)"
+                className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
+              >
+                <PanelLeft className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+            ) : (
+              <div />
+            )}
+            <NotificationBell />
           </div>
         )}
         <div className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center px-6 py-16 text-center">
@@ -550,6 +604,7 @@ export function Shell() {
         )}
         <SyncConflictModal />
         <SyncSecretWarningModal />
+        <NotificationOverlays />
         {paletteOpen && (
           <CommandPalette
             onClose={() => setPaletteOpen(false)}
@@ -606,6 +661,7 @@ export function Shell() {
             >
               <Settings className="h-4 w-4" strokeWidth={1.75} />
             </button>
+            <NotificationBell size="md" />
           </div>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto">
@@ -673,7 +729,9 @@ export function Shell() {
           <span className="truncate px-3 text-[13px] font-medium text-zinc-700 dark:text-zinc-200">
             {current?.title ?? "Mize"}
           </span>
-          <div className="w-12" />
+          <div className="flex min-w-[2.5rem] items-center justify-end">
+            <NotificationBell />
+          </div>
         </header>
         <main className="min-h-0 flex-1 overflow-y-auto">{renderMainContent()}</main>
         {drawerOpen && (

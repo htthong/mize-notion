@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use mize_domain::{
-    AiSettings, AppSettings, DomainError, PublicAiSettings, PublicSettings, PublicSyncSettings,
-    SecretStore, SettingsPatch, SyncSettings,
+    AiSettings, AppSettings, DomainError, NotificationSettings, PublicAiSettings, PublicSettings,
+    PublicSyncSettings, SecretStore, SettingsPatch, SyncSettings,
 };
 use mize_storage::atomic_write_bytes;
 
@@ -144,6 +144,12 @@ impl SettingsManager {
             }
         }
 
+        if let Some(notifications) = patch.notifications {
+            if let Some(sound_enabled) = notifications.sound_enabled {
+                next.notifications.sound_enabled = sound_enabled;
+            }
+        }
+
         self.write_settings_file(&next)?;
         Ok(next)
     }
@@ -180,6 +186,7 @@ impl SettingsManager {
                 oauth_client_id: settings.sync.oauth_client_id.clone(),
             },
             github_token_configured,
+            notifications: settings.notifications.clone(),
         })
     }
 }
@@ -220,10 +227,19 @@ fn normalize_raw(val: &Value) -> AppSettings {
             .unwrap_or_default(),
     };
 
+    let notif_obj = obj.get("notifications").and_then(|v| v.as_object());
+    let notifications = NotificationSettings {
+        sound_enabled: notif_obj
+            .and_then(|n| n.get("soundEnabled"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
+    };
+
     AppSettings {
         version: 2,
         ai,
         data_dir: clean_str(obj.get("dataDir")).unwrap_or_default(),
         sync,
+        notifications,
     }
 }
