@@ -21,7 +21,12 @@ import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
 import { getMizeClient } from "@/src/client";
 import { canReparent, treeChildren, validParentCandidates } from "@/lib/pages/selectors";
-import { MIZE_PAGE_DND_MIME, extractDraggedPageId } from "@/lib/drag-drop";
+import {
+  MIZE_PAGE_DND_MIME,
+  canDropPageOnRoot,
+  canDropPageOnRow,
+  extractDraggedPageId,
+} from "@/lib/drag-drop";
 import type { IndexShape, PageMeta, TrashEntry } from "@/lib/pages/types";
 
 interface TreeProps {
@@ -92,6 +97,19 @@ export function Tree({ onSelect }: TreeProps = {}) {
     [pages, trash]
   );
   const searching = debouncedQ.trim().length > 0;
+
+  useEffect(() => {
+    if (searching || q.trim().length > 0 || renaming !== null) {
+      clearDragState();
+    }
+  }, [searching, q, renaming, clearDragState]);
+
+  useEffect(() => {
+    const activeId = draggingIdRef.current || draggingId;
+    if (activeId && !pages[activeId]) {
+      clearDragState();
+    }
+  }, [draggingId, pages, clearDragState]);
 
   const roots = useMemo(() => treeChildren(idx, "root"), [idx]);
   const orphans = useMemo(
@@ -297,7 +315,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
           role="treeitem"
           aria-selected={selected}
           aria-expanded={kids.length > 0 ? !isCollapsed : undefined}
-          draggable={!searching && renaming !== page.id}
+          draggable={!searching && q.trim().length === 0 && renaming !== page.id}
           onDragStart={(e) => {
             e.stopPropagation();
             draggingIdRef.current = page.id;
@@ -312,16 +330,16 @@ export function Tree({ onSelect }: TreeProps = {}) {
           onDragEnd={clearDragState}
           onDragOver={(e) => {
             const src = draggingIdRef.current || draggingId;
-            if (!src || !canReparent(pages, src, page.id) || pages[src]?.parentId === page.id) {
+            if (!canDropPageOnRow(pages, src, page.id)) {
               return;
             }
             e.preventDefault();
             e.dataTransfer.dropEffect = "move";
-            if (dragOverId !== page.id) setDragOverId(page.id);
+            setDragOverId((cur) => (cur === page.id ? cur : page.id));
           }}
           onDragLeave={(e) => {
             if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-            if (dragOverId === page.id) setDragOverId(null);
+            setDragOverId((cur) => (cur === page.id ? null : cur));
           }}
           onDrop={(e) => {
             const src = extractDraggedPageId(draggingIdRef.current || draggingId, e.dataTransfer);
@@ -329,7 +347,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
             e.preventDefault();
             e.stopPropagation();
             clearDragState();
-            if (canReparent(pages, src, page.id)) void movePageTo(src, page.id);
+            if (canDropPageOnRow(pages, src, page.id)) void movePageTo(src, page.id);
           }}
           onClick={() => pick(page.id)}
           onKeyDown={(e) => rowKey(e.currentTarget, e, page, kids.length > 0)}
@@ -574,18 +592,18 @@ export function Tree({ onSelect }: TreeProps = {}) {
             <Plus className="h-4 w-4" strokeWidth={1.75} />
           </button>
         </div>
-        {draggingId && pages[draggingId] && pages[draggingId].parentId !== "root" && (
+        {canDropPageOnRoot(pages, draggingId) && (
           <div
             onDragOver={(e) => {
               const src = draggingIdRef.current || draggingId;
-              if (!src || !pages[src] || pages[src].parentId === "root") return;
+              if (!canDropPageOnRoot(pages, src)) return;
               e.preventDefault();
               e.dataTransfer.dropEffect = "move";
-              if (dragOverId !== "__root__") setDragOverId("__root__");
+              setDragOverId((cur) => (cur === "__root__" ? cur : "__root__"));
             }}
             onDragLeave={(e) => {
               if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-              if (dragOverId === "__root__") setDragOverId(null);
+              setDragOverId((cur) => (cur === "__root__" ? null : cur));
             }}
             onDrop={(e) => {
               const src = extractDraggedPageId(draggingIdRef.current || draggingId, e.dataTransfer);
@@ -593,7 +611,7 @@ export function Tree({ onSelect }: TreeProps = {}) {
               e.preventDefault();
               e.stopPropagation();
               clearDragState();
-              void movePageTo(src, "root");
+              if (canDropPageOnRoot(pages, src)) void movePageTo(src, "root");
             }}
             className={`absolute inset-x-2.5 top-0 bottom-2 z-10 flex items-center justify-center rounded-lg border border-dashed px-2 text-xs font-medium backdrop-blur-sm transition ${
               dragOverId === "__root__"

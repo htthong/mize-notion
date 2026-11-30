@@ -3,6 +3,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   MIZE_PAGE_DND_MIME,
+  canDropPageOnRoot,
+  canDropPageOnRow,
   extractDraggedPageId,
   hasExternalFiles,
   installExternalFileDropGuard,
@@ -10,19 +12,23 @@ import {
   type DragEventLike,
   type DragEventTargetLike,
 } from "../lib/drag-drop";
+import type { PageMeta } from "../lib/pages/types";
 
 function createFakeTarget() {
   const listeners = {
     dragover: new Set<(e: DragEventLike) => void>(),
     drop: new Set<(e: DragEventLike) => void>(),
   };
+  const registrations: Array<{ action: "add" | "remove"; type: "dragover" | "drop"; options: boolean | undefined }> = [];
 
   const target: DragEventTargetLike = {
-    addEventListener(type, listener) {
+    addEventListener(type, listener, options) {
       listeners[type].add(listener);
+      registrations.push({ action: "add", type, options });
     },
-    removeEventListener(type, listener) {
+    removeEventListener(type, listener, options) {
       listeners[type].delete(listener);
+      registrations.push({ action: "remove", type, options });
     },
   };
 
@@ -32,16 +38,17 @@ function createFakeTarget() {
     });
   };
 
-  return { target, listeners, dispatch };
+  return { target, listeners, registrations, dispatch };
 }
 
 function createFakeEvent(
   dataTransfer: DragDataLike | null | undefined,
-  defaultPrevented = false
+  opts: { defaultPrevented?: boolean; target?: unknown } = {}
 ): DragEventLike & { preventDefaultCount: number } {
   const evt: DragEventLike & { preventDefaultCount: number } = {
-    defaultPrevented,
+    defaultPrevented: opts.defaultPrevented ?? false,
     dataTransfer,
+    target: opts.target,
     preventDefaultCount: 0,
     preventDefault() {
       evt.defaultPrevented = true;
@@ -49,6 +56,17 @@ function createFakeEvent(
     },
   };
   return evt;
+}
+
+function makePage(id: string, parentId = "root", title = id): PageMeta {
+  return {
+    id,
+    title,
+    folder: `${title}_${id}`,
+    parentId,
+    updated: "2026-11-30T00:00:00Z",
+    linksOut: [],
+  };
 }
 
 describe("hasExternalFiles", () => {
@@ -87,13 +105,65 @@ describe("extractDraggedPageId", () => {
     expect(extractDraggedPageId(null, dtPlainOnly)).toBeNull();
   });
 
+  it("returns null for external file drops even if stale draggingId state exists", () => {
+    const dtFiles: DragDataLike = {
+      types: ["Files"],
+      getData: () => "stale-page-id",
+    };
+    expect(extractDraggedPageId("stale-page-id", dtFiles)).toBeNull();
+  });
+
   it("returns null for whitespace or missing values", () => {
     expect(extractDraggedPageId("   ", { getData: () => "   " })).toBeNull();
     expect(extractDraggedPageId(undefined, null)).toBeNull();
   });
 });
 
+describe("canDropPageOnRow and canDropPageOnRoot", () => {
+  const pages: Record<string, PageMeta> = {
+    rootA: makePage("rootA", "root"),
+    rootB: makePage("rootB", "root"),
+    childA1: makePage("childA1", "rootA"),
+    grandA1: makePage("grandA1", "childA1"),
+  };
+
+  it("validates row reparenting eligibility", () => {
+    expect(canDropPageOnRow(pages, null, "rootB")).toBe(false);
+    expect(canDropPageOnRow(pages, "missing", "rootB")).toBe(false);
+    expect(canDropPageOnRow(pages, "rootA", "rootA")).toBe(false);
+    expect(canDropPageOnRow(pages, "rootA", "childA1")).toBe(false);
+    expect(canDropPageOnRow(pages, "rootA", "grandA1")).toBe(false);
+    expect(canDropPageOnRow(pages, "childA1", "rootA")).toBe(false);
+    expect(canDropPageOnRow(pages, "childA1", "rootB")).toBe(true);
+    expect(canDropPageOnRow(pages, "rootA", "rootB")).toBe(true);
+  });
+
+  it("validates root dropzone eligibility", () => {
+    expect(canDropPageOnRoot(pages, null)).toBe(false);
+    expect(canDropPageOnRoot(pages, "missing")).toBe(false);
+    expect(canDropPageOnRoot(pages, "rootA")).toBe(false);
+    expect(canDropPageOnRoot(pages, "childA1")).toBe(true);
+    expect(canDropPageOnRoot(pages, "grandA1")).toBe(true);
+  });
+});
+
 describe("installExternalFileDropGuard", () => {
+  it("registers listeners in bubble phase (useCapture = false) so inner dropzones run first", () => {
+    const { target, registrations } = createFakeTarget();
+    const dispose = installExternalFileDropGuard(target);
+
+    expect(registrations).toEqual([
+      { action: "add", type: "dragover", options: false },
+      { action: "add", type: "drop", options: false },
+    ]);
+
+    dispose();
+    expect(registrations.slice(2)).toEqual([
+      { action: "remove", type: "dragover", options: false },
+      { action: "remove", type: "drop", options: false },
+    ]);
+  });
+
   it("prevents default and sets dropEffect=none on unhandled external file dragover/drop", () => {
     const { target, dispatch } = createFakeTarget();
     const dispose = installExternalFileDropGuard(target);
@@ -113,35 +183,60 @@ describe("installExternalFileDropGuard", () => {
     dispose();
   });
 
+  it("blocks unhandled text/uri-list drops on non-editable targets but allows editable targets", () => {
+    const { target, dispatch } = createFakeTarget();
+    const dispose = installExternalFileDropGuard(target);
+
+    const sidebarTarget = { tagName: "DIV", isContentEditable: false };
+    const blockedOver = createFakeEvent({ types: ["text/uri-list"], dropEffect: "link" }, { target: sidebarTarget });
+    dispatch("dragover", blockedOver);
+    expect(blockedOver.defaultPrevented).toBe(true);
+    expect(blockedOver.dataTransfer?.dropEffect).toBe("none");
+
+    const blockedDrop = createFakeEvent({ types: ["text/uri-list"] }, { target: sidebarTarget });
+    dispatch("drop", blockedDrop);
+    expect(blockedDrop.defaultPrevented).toBe(true);
+
+    for (const editableTarget of [
+      { tagName: "INPUT" },
+      { tagName: "TEXTAREA" },
+      { tagName: "DIV", isContentEditable: true },
+    ]) {
+      const allowedDrop = createFakeEvent({ types: ["text/uri-list"] }, { target: editableTarget });
+      dispatch("drop", allowedDrop);
+      expect(allowedDrop.defaultPrevented).toBe(false);
+    }
+
+    dispose();
+  });
+
   it("respects events already handled by inner dropzones", () => {
     const { target, dispatch } = createFakeTarget();
     const dispose = installExternalFileDropGuard(target);
 
     const dtOver: DragDataLike = { types: ["Files"], dropEffect: "copy" };
-    const overEvt = createFakeEvent(dtOver, true);
+    const overEvt = createFakeEvent(dtOver, { defaultPrevented: true });
     dispatch("dragover", overEvt);
     expect(overEvt.preventDefaultCount).toBe(0);
     expect(dtOver.dropEffect).toBe("copy");
 
-    const dropEvt = createFakeEvent({ types: ["Files"] }, true);
+    const dropEvt = createFakeEvent({ types: ["Files"] }, { defaultPrevented: true });
     dispatch("drop", dropEvt);
     expect(dropEvt.preventDefaultCount).toBe(0);
 
     dispose();
   });
 
-  it("does not interfere with internal page or text drags", () => {
+  it("ignores missing dataTransfer and internal page or plain-text drags", () => {
     const { target, dispatch } = createFakeTarget();
     const dispose = installExternalFileDropGuard(target);
 
-    for (const types of [[MIZE_PAGE_DND_MIME], ["text/plain"]]) {
-      const dt: DragDataLike = { types, dropEffect: "move" };
+    for (const dt of [null, undefined, { types: [MIZE_PAGE_DND_MIME], dropEffect: "move" as const }, { types: ["text/plain"], dropEffect: "move" as const }]) {
       const overEvt = createFakeEvent(dt);
       dispatch("dragover", overEvt);
       expect(overEvt.defaultPrevented).toBe(false);
-      expect(dt.dropEffect).toBe("move");
 
-      const dropEvt = createFakeEvent({ types });
+      const dropEvt = createFakeEvent(dt);
       dispatch("drop", dropEvt);
       expect(dropEvt.defaultPrevented).toBe(false);
     }
