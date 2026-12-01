@@ -12,6 +12,7 @@ import type {
   ChatMessageRecord,
   ChatSessionSummary,
   ConflictDiffView,
+  CreateTaskInput,
   DeviceFlowPollResult,
   DeviceFlowStart,
   DocumentRenderRequest,
@@ -23,18 +24,24 @@ import type {
   IndexView,
   MizeClient,
   MizeEventHandlers,
+  NotificationSnapshot,
   PageAssetInfo,
   PageDetail,
   PagePatch,
   PagesChangedEvent,
   PublicSettings,
   RebuildResult,
+  ReminderItem,
   SecretFinding,
   SettingsPatch,
   SyncConflict,
   SyncConflictResolution,
   SyncState,
+  TaskFilter,
+  TaskItem,
   UnusedAssetItem,
+  UpdateTaskInput,
+  UpsertReminderInput,
 } from "./MizeClient";
 
 const DEFAULT_TAURI_MEDIA_ORIGIN = "http://mize-media.localhost";
@@ -300,6 +307,52 @@ export function createTauriClient(): MizeClient {
         interval,
       }),
 
+    getNotificationSnapshot: () =>
+      invoke<NotificationSnapshot>("notifications_snapshot"),
+
+    upsertReminder: (input: UpsertReminderInput) =>
+      invoke<ReminderItem>("notifications_upsert_reminder", { input }),
+
+    snoozeReminder: (id: string, newFireAt: string) =>
+      invoke<ReminderItem>("notifications_snooze", { id, newFireAt }),
+
+    dismissReminder: (id: string) =>
+      invoke<ReminderItem>("notifications_dismiss", { id }),
+
+    dismissAllNotifications: () =>
+      invoke<number>("notifications_dismiss_all"),
+
+    ackMissedPopup: (ids: string[]) =>
+      invoke<number>("notifications_ack_popup", { ids }),
+
+    deleteReminder: (id: string) =>
+      invoke<void>("notifications_delete", { id }),
+
+    scheduleTestReminder: (delaySecs?: number, title?: string) =>
+      invoke<ReminderItem>("notifications_schedule_test", {
+        delaySecs: delaySecs ?? null,
+        title: title ?? null,
+      }),
+
+    listTasks: (filter?: TaskFilter) =>
+      invoke<TaskItem[]>("tasks_list", { filter: filter ?? null }),
+
+    getTask: (id: string) => invoke<TaskItem | null>("tasks_get", { id }),
+
+    createTask: (input: CreateTaskInput) =>
+      invoke<TaskItem>("tasks_create", { input }),
+
+    updateTask: (id: string, patch: UpdateTaskInput) =>
+      invoke<TaskItem>("tasks_update", { id, patch }),
+
+    toggleTask: (id: string, done: boolean) =>
+      invoke<TaskItem>("tasks_toggle", { id, done }),
+
+    rescheduleOverdueTasks: (todayYmd: string) =>
+      invoke<TaskItem[]>("tasks_reschedule_overdue", { todayYmd }),
+
+    deleteTask: (id: string) => invoke<boolean>("tasks_delete", { id }),
+
     subscribeEvents: (handlers: MizeEventHandlers) => {
       let disposed = false;
       const unlisteners: UnlistenFn[] = [];
@@ -319,6 +372,19 @@ export function createTauriClient(): MizeClient {
       bind<SyncConflict[]>("sync:conflict", handlers.onSyncConflict);
       bind<SecretFinding[]>("sync:secret-warning", handlers.onSyncSecretWarning);
       bind<DocumentRenderRequest>("ai:render-pdf-request", handlers.onPdfRenderRequest);
+      bind<unknown>(
+        "notifications:changed",
+        handlers.onNotificationsChanged
+          ? () => handlers.onNotificationsChanged?.()
+          : undefined
+      );
+      bind<ReminderItem>("notifications:triggered", handlers.onReminderTriggered);
+      bind<unknown>(
+        "tasks:changed",
+        handlers.onTasksChanged
+          ? () => handlers.onTasksChanged?.()
+          : undefined
+      );
 
       return () => {
         disposed = true;

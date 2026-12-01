@@ -6,10 +6,12 @@ use chrono::{SecondsFormat, Utc};
 
 use mize_domain::diff::{compute_line_diff, diff_stats};
 use mize_domain::frontmatter::{parse_main, stringify_main};
-use mize_domain::text::{new_short_id, page_folder};
+use mize_domain::task_frontmatter::{parse_task, stringify_task};
+use mize_domain::text::{new_short_id, page_folder, task_file_name};
 use mize_domain::{
     ConflictDiffView, DomainError, MainFrontmatter, PendingFileChange, SecretFinding, SyncConflict,
     SyncConflictResolution, SyncFileRecord, SyncRemote, SyncState, SyncStateStore, SyncStatus,
+    TaskFrontmatter,
 };
 
 use crate::blob::{
@@ -488,6 +490,30 @@ impl SyncEngine {
                 }
             }
         }
+        if path.starts_with("tasks/") && path.ends_with(".md") {
+            if let Ok(raw) = std::str::from_utf8(local_bytes) {
+                if let Ok((fm, notes)) = parse_task(raw) {
+                    let new_id = new_short_id();
+                    let new_title = format!("{} (bản cục bộ)", fm.title);
+                    let file_name = task_file_name(&new_title, &new_id);
+                    let next_fm = TaskFrontmatter {
+                        id: new_id,
+                        title: new_title,
+                        status: fm.status,
+                        due_date: fm.due_date,
+                        due_time: fm.due_time,
+                        reminder_at: fm.reminder_at,
+                        page_id: fm.page_id,
+                        completed_at: fm.completed_at,
+                        created: now.clone(),
+                        updated: now,
+                    };
+                    let next_raw = stringify_task(&next_fm, &notes);
+                    let copy_path = format!("tasks/{file_name}");
+                    return write_file_atomic(root, &copy_path, next_raw.as_bytes());
+                }
+            }
+        }
         let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
         let copy_path = match path.rsplit_once('.') {
             Some((stem, ext)) => format!("{stem}.conflict-{stamp}.{ext}"),
@@ -507,28 +533,7 @@ impl SyncEngine {
     ) -> Result<SyncConflict, DomainError> {
         let (remote_bytes, remote_preview) = if let Some(rsha) = remote_sha {
             let bytes = self.remote.fetch_blob(repo, rsha).await?;
-            let preview = std::str::from_utf8(&bytes).ok().map(|text| {
-                let (_, body) = parse_main(text).unwrap_or_else(|_| {
-                    (
-                        MainFrontmatter {
-                            id: String::new(),
-                            title: String::new(),
-                            parent_id: String::new(),
-                            created: String::new(),
-                            updated: String::new(),
-                            icon: None,
-                            no_sync: false,
-                        },
-                        text.to_string(),
-                    )
-                });
-                let trimmed = body.trim();
-                let mut out: String = trimmed.chars().take(240).collect();
-                if trimmed.chars().count() > 240 {
-                    out.push('…');
-                }
-                out
-            });
+            let preview = build_remote_preview(path, &bytes);
             (Some(bytes), preview)
         } else {
             (None, Some("(đã bị xóa trên GitHub)".to_string()))
@@ -549,11 +554,52 @@ impl SyncEngine {
     }
 }
 
+fn truncate_preview(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let mut out: String = trimmed.chars().take(240).collect();
+    if trimmed.chars().count() > 240 {
+        out.push('…');
+    }
+    out
+}
+
+fn format_task_summary(fm: &TaskFrontmatter, notes: &str) -> String {
+    let trimmed_notes = notes.trim();
+    if !trimmed_notes.is_empty() {
+        return trimmed_notes.to_string();
+    }
+    match (&fm.due_date, &fm.due_time) {
+        (Some(d), Some(t)) => format!("{} ({d} {t})", fm.title),
+        (Some(d), None) => format!("{} ({d})", fm.title),
+        _ => fm.title.clone(),
+    }
+}
+
+fn build_remote_preview(path: &str, bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let preview_source = if path.starts_with("tasks/") {
+        match parse_task(text) {
+            Ok((fm, notes)) => format_task_summary(&fm, &notes),
+            Err(_) => text.to_string(),
+        }
+    } else if let Ok((_, body)) = parse_main(text) {
+        body
+    } else if let Ok((fm, notes)) = parse_task(text) {
+        format_task_summary(&fm, &notes)
+    } else {
+        text.to_string()
+    };
+    Some(truncate_preview(&preview_source))
+}
+
 fn extract_page_id_hint(
     path: &str,
     local_bytes: Option<&[u8]>,
     remote_bytes: Option<&[u8]>,
 ) -> Option<String> {
+    if path.starts_with("tasks/") {
+        return None;
+    }
     for candidate in [local_bytes, remote_bytes].into_iter().flatten() {
         if let Ok(raw) = std::str::from_utf8(candidate) {
             if let Ok((fm, _)) = parse_main(raw) {
@@ -575,6 +621,21 @@ fn extract_page_id_hint(
     None
 }
 
+fn extract_title_from_str(path: &str, raw: &str) -> Option<String> {
+    let title = if path.starts_with("tasks/") {
+        parse_task(raw)
+            .ok()
+            .map(|(fm, _)| fm.title)
+            .or_else(|| parse_main(raw).ok().map(|(fm, _)| fm.title))
+    } else {
+        parse_main(raw)
+            .ok()
+            .map(|(fm, _)| fm.title)
+            .or_else(|| parse_task(raw).ok().map(|(fm, _)| fm.title))
+    };
+    title.filter(|t| !t.trim().is_empty())
+}
+
 fn extract_title_hint(
     path: &str,
     local_bytes: Option<&[u8]>,
@@ -582,12 +643,34 @@ fn extract_title_hint(
 ) -> String {
     for candidate in [local_bytes, remote_bytes].into_iter().flatten() {
         if let Ok(raw) = std::str::from_utf8(candidate) {
-            if let Ok((fm, _)) = parse_main(raw) {
-                if !fm.title.trim().is_empty() {
-                    return fm.title;
-                }
+            if let Some(title) = extract_title_from_str(path, raw) {
+                return title;
             }
         }
     }
     path.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_title_hint_prefers_task_parser_for_tasks_and_falls_back_cleanly() {
+        let task_raw = b"---\nid: t1\ntitle: Nhac hop\nstatus: todo\ncreated: 2026-11-30T08:00:00Z\nupdated: 2026-11-30T08:00:00Z\n---\n";
+        assert_eq!(
+            extract_title_hint("tasks/nhac-hop_t1.md", Some(task_raw), None),
+            "Nhac hop"
+        );
+        // Invalid task status fails parse_task and falls back to parse_main cleanly.
+        let bad_task_status = b"---\nid: t1\ntitle: Fallback title\nstatus: invalid\ncreated: 2026-11-30T08:00:00Z\nupdated: 2026-11-30T08:00:00Z\n---\n";
+        assert_eq!(
+            extract_title_hint("tasks/fallback_t1.md", None, Some(bad_task_status)),
+            "Fallback title"
+        );
+        assert_eq!(
+            extract_title_hint("tasks/missing_t1.md", Some(b"plain text"), None),
+            "tasks/missing_t1.md"
+        );
+    }
 }

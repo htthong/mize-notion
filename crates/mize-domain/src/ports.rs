@@ -8,8 +8,8 @@ use crate::models::{
     AppEvent, AssetRef, CachedChatFileMeta, CachedDocumentPage, ChatCacheStats, CleanupResult,
     DocumentRenderRequest, FullTextHit, GithubRepoSummary, GithubUserProfile, GithubVerifyResult,
     IndexView, MediaInput, PageAssetData, PageAssetInfo, PageDetail, PageMeta, PendingFileChange,
-    RebuildStats, RemoteBranchHead, RemoteTreeSnapshot, RenderedDocumentImage, SyncFileRecord,
-    TrashEntry, UnusedAssetItem,
+    RebuildStats, ReminderItem, RemoteBranchHead, RemoteTreeSnapshot, RenderedDocumentImage,
+    SyncFileRecord, TaskFilter, TaskItem, TrashEntry, UnusedAssetItem,
 };
 use crate::text::new_short_id;
 
@@ -210,4 +210,40 @@ pub trait SyncRemote: Send + Sync {
         changes: &[PendingFileChange],
         message: &str,
     ) -> Result<RemoteBranchHead, DomainError>;
+}
+
+#[async_trait]
+pub trait NotificationStore: Send + Sync {
+    async fn upsert_reminder(&self, item: &ReminderItem) -> Result<(), DomainError>;
+    async fn get_reminder(&self, id: &str) -> Result<Option<ReminderItem>, DomainError>;
+    async fn find_by_source_key(&self, key: &str) -> Result<Option<ReminderItem>, DomainError>;
+    async fn list_active(&self) -> Result<Vec<ReminderItem>, DomainError>;
+    async fn list_due_scheduled(&self, now_iso: &str) -> Result<Vec<ReminderItem>, DomainError>;
+    async fn next_scheduled_fire_at(&self) -> Result<Option<String>, DomainError>;
+    async fn delete_reminder(&self, id: &str) -> Result<(), DomainError>;
+    async fn delete_by_source_key(&self, key: &str) -> Result<bool, DomainError>;
+    async fn prune_dismissed_before(&self, cutoff_iso: &str) -> Result<usize, DomainError>;
+}
+
+#[async_trait]
+pub trait NotificationChannel: Send + Sync {
+    async fn deliver_live(&self, item: &ReminderItem) -> Result<(), DomainError>;
+    async fn notify_missed_batch(&self, count: usize) -> Result<(), DomainError>;
+}
+
+#[async_trait]
+pub trait TaskStore: Send + Sync {
+    async fn read_task(&self, file_name: &str) -> Result<Option<String>, DomainError>;
+    async fn write_task(&self, file_name: &str, raw: &str) -> Result<(), DomainError>;
+    async fn delete_task(&self, file_name: &str) -> Result<bool, DomainError>;
+    async fn list_task_files(&self) -> Result<Vec<String>, DomainError>;
+}
+
+#[async_trait]
+pub trait TaskIndexCache: Send + Sync {
+    async fn list_tasks(&self, filter: &TaskFilter) -> Result<Vec<TaskItem>, DomainError>;
+    async fn get_task(&self, id: &str) -> Result<Option<TaskItem>, DomainError>;
+    async fn upsert_task(&self, item: &TaskItem) -> Result<(), DomainError>;
+    async fn delete_task(&self, id: &str) -> Result<bool, DomainError>;
+    async fn rebuild_tasks(&self) -> Result<usize, DomainError>;
 }

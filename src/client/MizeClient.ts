@@ -94,6 +94,10 @@ export interface FullTextHit {
   snippet: string;
 }
 
+export interface NotificationSettings {
+  soundEnabled: boolean;
+}
+
 export interface PublicSyncSettings {
   enabled: boolean;
   repo: string;
@@ -109,6 +113,7 @@ export interface PublicSettings {
   dataDir: string;
   sync?: PublicSyncSettings;
   githubTokenConfigured?: boolean;
+  notifications?: NotificationSettings;
 }
 
 export interface SettingsPatch {
@@ -122,6 +127,7 @@ export interface SettingsPatch {
     oauthClientId?: unknown;
     githubToken?: unknown;
   };
+  notifications?: { soundEnabled?: boolean };
 }
 
 export interface ChatToolInvocation {
@@ -348,12 +354,94 @@ export interface ConflictDiffView {
   stats: { added: number; removed: number };
 }
 
+export type ReminderStatus = "scheduled" | "fired" | "missed" | "dismissed";
+
+export type ReminderTargetKind = "task" | "page";
+
+export interface ReminderItem {
+  id: string;
+  sourceKey?: string;
+  title: string;
+  body?: string;
+  fireAt: string;
+  snoozedFrom?: string;
+  status: ReminderStatus;
+  popupAcked: boolean;
+  targetKind?: ReminderTargetKind;
+  targetId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertReminderInput {
+  id?: string;
+  sourceKey?: string;
+  title: string;
+  body?: string;
+  fireAt: string;
+  targetKind?: ReminderTargetKind;
+  targetId?: string;
+}
+
+export interface NotificationSnapshot {
+  unread: ReminderItem[];
+  missedPopup: ReminderItem[];
+  scheduled: ReminderItem[];
+}
+
+export type TaskStatus = "todo" | "done";
+
+export interface TaskItem {
+  id: string;
+  fileName: string;
+  title: string;
+  status: TaskStatus;
+  dueDate?: string;
+  dueTime?: string;
+  reminderAt?: string;
+  pageId?: string;
+  notes: string;
+  completedAt?: string;
+  created: string;
+  updated: string;
+}
+
+export interface CreateTaskInput {
+  title: string;
+  dueDate?: string;
+  dueTime?: string;
+  reminderAt?: string;
+  pageId?: string;
+  notes?: string;
+}
+
+export interface UpdateTaskInput {
+  title?: string;
+  dueDate?: string | null;
+  dueTime?: string | null;
+  reminderAt?: string | null;
+  pageId?: string | null;
+  notes?: string;
+  status?: TaskStatus;
+}
+
+export interface TaskFilter {
+  status?: TaskStatus;
+  pageId?: string;
+  fromDate?: string;
+  toDate?: string;
+  includeUndated?: boolean;
+}
+
 export interface MizeEventHandlers {
   onPagesChanged?: (payload: PagesChangedEvent) => void;
   onSyncStatus?: (payload: SyncState) => void;
   onSyncConflict?: (payload: SyncConflict[]) => void;
   onSyncSecretWarning?: (payload: SecretFinding[]) => void;
   onPdfRenderRequest?: (payload: DocumentRenderRequest) => void;
+  onNotificationsChanged?: () => void;
+  onReminderTriggered?: (payload: ReminderItem) => void;
+  onTasksChanged?: () => void;
 }
 
 export interface PagesClient {
@@ -443,9 +531,32 @@ export interface SyncClient {
   subscribeEvents?: (handlers: MizeEventHandlers) => () => void;
 }
 
+export interface NotificationsClient {
+  getNotificationSnapshot?: () => Promise<NotificationSnapshot>;
+  upsertReminder?: (input: UpsertReminderInput) => Promise<ReminderItem>;
+  snoozeReminder?: (id: string, newFireAt: string) => Promise<ReminderItem>;
+  dismissReminder?: (id: string) => Promise<ReminderItem>;
+  dismissAllNotifications?: () => Promise<number>;
+  ackMissedPopup?: (ids: string[]) => Promise<number>;
+  deleteReminder?: (id: string) => Promise<void>;
+  scheduleTestReminder?: (delaySecs?: number, title?: string) => Promise<ReminderItem>;
+}
+
+export interface TasksClient {
+  listTasks(filter?: TaskFilter): Promise<TaskItem[]>;
+  getTask(id: string): Promise<TaskItem | null>;
+  createTask(input: CreateTaskInput): Promise<TaskItem>;
+  updateTask(id: string, patch: UpdateTaskInput): Promise<TaskItem>;
+  toggleTask(id: string, done: boolean): Promise<TaskItem>;
+  rescheduleOverdueTasks(todayYmd: string): Promise<TaskItem[]>;
+  deleteTask(id: string): Promise<boolean>;
+}
+
 export interface MizeClient
   extends PagesClient,
     MediaClient,
     SettingsClient,
     AiClient,
-    SyncClient {}
+    SyncClient,
+    NotificationsClient,
+    TasksClient {}

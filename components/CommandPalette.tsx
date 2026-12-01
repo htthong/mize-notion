@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Crop, FileText, Moon, Plus, Search, Settings, Sparkles } from "lucide-react";
+import { CalendarDays, Crop, FileText, Moon, Plus, Search, Settings, Sparkles, Sun } from "lucide-react";
 import { getMizeClient, type FullTextHit } from "@/src/client";
 import { usePages } from "@/store/usePages";
 
@@ -13,7 +13,11 @@ interface CommandPaletteProps {
   onToggleAI: () => void;
   onCaptureToAI?: () => void;
   onCycleTheme: () => void;
+  onOpenToday?: () => void;
+  onOpenCalendar?: () => void;
 }
+
+type ActionIconKind = "plus" | "ai" | "capture" | "theme" | "settings" | "today" | "calendar";
 
 type PaletteItem =
   | {
@@ -29,16 +33,18 @@ type PaletteItem =
       kind: "action";
       id: string;
       title: string;
-      actionIcon: "plus" | "ai" | "capture" | "theme" | "settings";
+      actionIcon: ActionIconKind;
       subtitle: string;
       section: "actions" | "results";
       run: () => void;
     };
 
-function ActionGlyph({ kind }: { kind: "plus" | "ai" | "capture" | "theme" | "settings" }) {
+function ActionGlyph({ kind }: { kind: ActionIconKind }) {
   if (kind === "plus") return <Plus className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
   if (kind === "ai") return <Sparkles className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
   if (kind === "capture") return <Crop className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
+  if (kind === "today") return <Sun className="h-4 w-4 text-amber-500" strokeWidth={1.75} />;
+  if (kind === "calendar") return <CalendarDays className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
   if (kind === "theme") return <Moon className="h-4 w-4 text-zinc-400" strokeWidth={1.75} />;
   return <Settings className="h-4 w-4 text-zinc-400" strokeWidth={1.75} />;
 }
@@ -51,6 +57,8 @@ export function CommandPalette({
   onToggleAI,
   onCaptureToAI,
   onCycleTheme,
+  onOpenToday,
+  onOpenCalendar,
 }: CommandPaletteProps) {
   const { pages } = usePages();
   const [q, setQ] = useState("");
@@ -113,6 +121,32 @@ export function CommandPalette({
           section: "actions",
           run: () => onCreatePage("Trang mới"),
         },
+        ...(onOpenToday
+          ? [
+              {
+                kind: "action" as const,
+                id: "__open_today__",
+                title: "Mở Lịch & Việc: Hôm nay",
+                actionIcon: "today" as const,
+                subtitle: "Xem việc quá hạn, hôm nay và sắp tới",
+                section: "actions" as const,
+                run: onOpenToday,
+              },
+            ]
+          : []),
+        ...(onOpenCalendar
+          ? [
+              {
+                kind: "action" as const,
+                id: "__open_calendar__",
+                title: "Mở Lịch tháng / tuần",
+                actionIcon: "calendar" as const,
+                subtitle: "Xem và lên lịch công việc theo ngày",
+                section: "actions" as const,
+                run: onOpenCalendar,
+              },
+            ]
+          : []),
         {
           kind: "action",
           id: "__ai__",
@@ -178,7 +212,18 @@ export function CommandPalette({
     });
 
     return pageItems;
-  }, [q, hits, pages, onCreatePage, onToggleAI, onCaptureToAI, onCycleTheme, onOpenSettings]);
+  }, [
+    q,
+    hits,
+    pages,
+    onCreatePage,
+    onOpenToday,
+    onOpenCalendar,
+    onToggleAI,
+    onCaptureToAI,
+    onCycleTheme,
+    onOpenSettings,
+  ]);
 
   useEffect(() => {
     setActiveIdx(0);

@@ -6,13 +6,14 @@ license.workspace = true
 
 [dependencies]
 async-trait = "0.1"
+chrono = "0.4"
 mize-ai = { path = "../mize-ai" }
 mize-domain = { path = "../mize-domain" }
 mize-storage = { path = "../mize-storage" }
 mize-sync-github = { path = "../mize-sync-github" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["fs", "rt-multi-thread", "sync", "macros"] }
+tokio = { version = "1", features = ["fs", "rt-multi-thread", "sync", "time", "macros"] }
 
 [dev-dependencies]
 tempfile = "3"

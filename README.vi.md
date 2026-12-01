@@ -101,7 +101,18 @@ node scripts/verify-seed.mjs  # Kiểm tra tính nhất quán của dữ liệu 
 ```
 
 - [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) tự chạy các bài kiểm tra trên mỗi lần push vào `main` hoặc mở PR.
-- [`.github/workflows/release.yml`](./.github/workflows/release.yml) chạy toàn bộ kiểm tra rồi build bộ cài Windows, Linux, macOS thành **Draft Release** mỗi khi merge vào `production`.
+- [`.github/workflows/release.yml`](./.github/workflows/release.yml) chạy toàn bộ kiểm tra, build bộ cài Windows, Linux, macOS thành **Draft Release** mỗi khi merge vào `production`, kèm `SHA256SUMS.txt` và chứng thực nguồn gốc SLSA Build Provenance.
+
+### Xác minh bản cài & bảo mật
+
+Trước khi mở bộ cài tải từ GitHub Releases, bạn có thể kiểm tra cả mã băm lẫn nguồn gốc build công khai từ GitHub Actions:
+
+```bash
+gh attestation verify <installer-file> --repo htthong/mize-notion
+sha256sum -c SHA256SUMS.txt --ignore-missing   # Linux (trên macOS dùng `shasum -a 256 -c`)
+```
+
+Xem thêm chính sách bảo mật và cách báo lỗi tại [`SECURITY.md`](./SECURITY.md), hoặc lộ trình ký số/phân phối trên từng hệ điều hành tại [`docs/release-trust.md`](./docs/release-trust.md).
 
 ---
 
@@ -113,6 +124,7 @@ Nếu bạn muốn xem mình thiết kế phần lõi và đồng bộ ra sao:
 - [01 — Báo cáo kiến trúc & các quyết định thiết kế (ADRs)](./docs/architecture/01-architecture-report.md)
 - [02 — Đặc tả lõi Rust & Tauri IPC](./docs/architecture/02-core-and-ipc-spec.md)
 - [03 — Giao thức đồng bộ GitHub 3-SHA & lộ trình chuyển đổi](./docs/architecture/03-github-sync-and-migration-plan.md)
+- [Lộ trình tăng độ tin cậy khi phát hành (Release Trust)](./docs/release-trust.md)
 - [Ý tưởng ban đầu & thiết kế dữ liệu](./docs/superpowers/specs/2026-10-04-mize-notion-ideas.md)
 - [Đặc tả giao diện (UI Spec)](./docs/superpowers/specs/2026-10-04-ui-spec.md)
 

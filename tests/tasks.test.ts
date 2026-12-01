@@ -1,0 +1,696 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveReminderTargetLabel } from "../components/NotificationBell";
+import {
+  addDaysYmd,
+  addMonthsYmd,
+  buildMonthGrid,
+  buildWeekDates,
+  countTodayBadge,
+  defaultReminderTimeForDate,
+  formatMonthHeading,
+  formatShortDateLabel,
+  formatVietnameseDateHeading,
+  formatYmd,
+  localDateTimeToUtcIso,
+  parseYmd,
+  partitionTodayTasks,
+  setYearMonthYmd,
+  tasksForDate,
+  tasksForPage,
+  todayYmd,
+  utcIsoToLocalDateAndTime,
+} from "../lib/tasks/selectors";
+import { resetMizeClient, setMizeClient, tauriClient } from "../src/client";
+import type {
+  CreateTaskInput,
+  NotificationSnapshot,
+  ReminderItem,
+  TaskFilter,
+  TaskItem,
+  UpdateTaskInput,
+} from "../src/client/MizeClient";
+import { useNotifications } from "../store/useNotifications";
+import { usePages } from "../store/usePages";
+import { useTasks } from "../store/useTasks";
+import { useWorkspaceView } from "../store/useWorkspaceView";
+
+function makeTask(id: string, overrides: Partial<TaskItem> = {}): TaskItem {
+  return {
+    id,
+    fileName: `${id}.md`,
+    title: `Công việc ${id}`,
+    status: "todo",
+    notes: "",
+    created: "2026-11-28T08:00:00.000Z",
+    updated: "2026-11-28T08:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function makeReminder(
+  id: string,
+  overrides: Partial<ReminderItem> = {}
+): ReminderItem {
+  return {
+    id,
+    title: `Nhắc hẹn ${id}`,
+    fireAt: "2026-11-30T12:00:00.000Z",
+    status: "fired",
+    popupAcked: false,
+    createdAt: "2026-11-30T11:00:00.000Z",
+    updatedAt: "2026-11-30T12:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function resetAllStores() {
+  resetMizeClient();
+  useTasks.setState({ tasks: [], loading: false, error: null });
+  useWorkspaceView.setState({
+    view: "page",
+    focusedTaskId: null,
+    calendarDate: todayYmd(),
+  });
+  usePages.setState({
+    pages: {},
+    trash: [],
+    currentId: null,
+    loading: false,
+    error: null,
+  });
+  useNotifications.setState({
+    unread: [],
+    missedPopup: [],
+    scheduled: [],
+    liveToasts: [],
+    bellOpen: false,
+    soundEnabled: true,
+    loading: false,
+    error: null,
+  });
+}
+
+afterEach(() => {
+  resetAllStores();
+});
+
+describe("tasks date & formatting selectors", () => {
+  it("formats and parses local YYYY-MM-DD safely without UTC day drift", () => {
+    const lateNight = new Date(2026, 10, 30, 23, 55, 0, 0);
+    const earlyMorning = new Date(2026, 11, 1, 0, 5, 0, 0);
+
+    expect(formatYmd(lateNight)).toBe("2026-11-30");
+    expect(todayYmd(lateNight)).toBe("2026-11-30");
+    expect(formatYmd(earlyMorning)).toBe("2026-12-01");
+    expect(todayYmd(earlyMorning)).toBe("2026-12-01");
+    expect(formatYmd(new Date("invalid"))).toBe("");
+
+    const parsed = parseYmd("2026-11-30");
+    expect(parsed).not.toBeNull();
+    expect(parsed?.getFullYear()).toBe(2026);
+    expect(parsed?.getMonth()).toBe(10);
+    expect(parsed?.getDate()).toBe(30);
+    expect(parsed?.getHours()).toBe(12);
+    expect(parsed?.getMinutes()).toBe(0);
+
+    expect(parseYmd("2024-02-29")).not.toBeNull();
+    expect(parseYmd("2026-02-29")).toBeNull();
+    expect(parseYmd("2026-02-30")).toBeNull();
+    expect(parseYmd("2026-04-31")).toBeNull();
+    expect(parseYmd("2026-13-01")).toBeNull();
+    expect(parseYmd("2026-00-10")).toBeNull();
+    expect(parseYmd("2026-01-00")).toBeNull();
+    expect(parseYmd("2026-1-5")).toBeNull();
+    expect(parseYmd("bad")).toBeNull();
+  });
+
+  it("performs day and month arithmetic with end-of-month clamping", () => {
+    expect(addDaysYmd("2026-11-30", 1)).toBe("2026-12-01");
+    expect(addDaysYmd("2026-12-31", 1)).toBe("2027-01-01");
+    expect(addDaysYmd("2026-03-01", -1)).toBe("2026-02-28");
+    expect(addDaysYmd("2024-03-01", -1)).toBe("2024-02-29");
+    expect(addDaysYmd("invalid", 3)).toBe("");
+
+    expect(addMonthsYmd("2026-01-31", 1)).toBe("2026-02-28");
+    expect(addMonthsYmd("2024-01-31", 1)).toBe("2024-02-29");
+    expect(addMonthsYmd("2026-03-31", -1)).toBe("2026-02-28");
+    expect(addMonthsYmd("2024-02-29", 12)).toBe("2025-02-28");
+    expect(addMonthsYmd("2026-01-15", -2)).toBe("2025-11-15");
+    expect(addMonthsYmd("2026-12-31", 1)).toBe("2027-01-31");
+
+    expect(setYearMonthYmd("2026-01-31", 2026, 1)).toBe("2026-02-28");
+    expect(setYearMonthYmd("2024-01-31", 2024, 1)).toBe("2024-02-29");
+    expect(setYearMonthYmd("2026-12-15", 2028, 6)).toBe("2028-07-15");
+    expect(setYearMonthYmd("bad", 2026, 0)).toBe("2026-01-01");
+    expect(setYearMonthYmd("2026-12-15", 2026, 12)).toBe("");
+    expect(setYearMonthYmd("2026-12-15", 2026, -1)).toBe("");
+  });
+
+  it("roundtrips localDateTimeToUtcIso and utcIsoToLocalDateAndTime cleanly", () => {
+    const iso = localDateTimeToUtcIso("2026-11-30", "14:35");
+    expect(iso).not.toBeNull();
+    expect(iso?.endsWith("Z")).toBe(true);
+    expect(utcIsoToLocalDateAndTime(iso!)).toEqual({
+      ymd: "2026-11-30",
+      timeHm: "14:35",
+    });
+
+    const midnightIso = localDateTimeToUtcIso("2026-12-01", "00:00");
+    expect(utcIsoToLocalDateAndTime(midnightIso!)).toEqual({
+      ymd: "2026-12-01",
+      timeHm: "00:00",
+    });
+
+    expect(localDateTimeToUtcIso("2026-02-30", "09:00")).toBeNull();
+    expect(localDateTimeToUtcIso("2026-11-30", "24:00")).toBeNull();
+    expect(localDateTimeToUtcIso("2026-11-30", "12:60")).toBeNull();
+    expect(localDateTimeToUtcIso("2026-11-30", "9:00")).toBeNull();
+    expect(utcIsoToLocalDateAndTime("not-an-iso")).toBeNull();
+  });
+
+  it("computes defaultReminderTimeForDate for future dates and caps today at 23:55", () => {
+    const morningNow = new Date(2026, 10, 30, 10, 10, 0, 0);
+    expect(defaultReminderTimeForDate("2026-12-01", morningNow)).toBe("09:00");
+
+    const todayTime = defaultReminderTimeForDate("2026-11-30", morningNow);
+    expect(todayTime).toMatch(/^\d{2}:\d{2}$/);
+    const [hh, mm] = todayTime.split(":").map(Number);
+    expect(hh * 60 + mm).toBeGreaterThanOrEqual(10 * 60 + 10 + 15);
+    expect(hh * 60 + mm).toBeLessThanOrEqual(23 * 60 + 55);
+
+    const lateNow = new Date(2026, 10, 30, 23, 45, 0, 0);
+    expect(defaultReminderTimeForDate("2026-11-30", lateNow)).toBe("23:55");
+
+    const veryLateNow = new Date(2026, 10, 30, 23, 55, 0, 0);
+    expect(defaultReminderTimeForDate("2026-11-30", veryLateNow)).toBe("23:55");
+  });
+
+  it("formats Vietnamese headings and short date labels", () => {
+    const now = new Date(2026, 10, 30, 9, 0, 0, 0);
+    expect(formatVietnameseDateHeading("2026-11-30", now)).toBe(
+      "Hôm nay · T2, 30/11"
+    );
+    expect(formatVietnameseDateHeading("2026-12-01", now)).toBe(
+      "Ngày mai · T3, 01/12"
+    );
+    expect(formatVietnameseDateHeading("2026-12-02", now)).toBe("T4, 02/12/2026");
+    expect(formatVietnameseDateHeading("2026-12-06", now)).toBe("CN, 06/12/2026");
+
+    expect(formatShortDateLabel("2026-11-30", "2026-11-30")).toBe("Hôm nay");
+    expect(formatShortDateLabel("2026-11-29", "2026-11-30")).toBe("Hôm qua");
+    expect(formatShortDateLabel("2026-12-01", "2026-11-30")).toBe("Ngày mai");
+    expect(formatShortDateLabel("2026-12-05", "2026-11-30")).toBe("05/12");
+
+    expect(formatMonthHeading("2026-11-30")).toBe("Tháng 11 / 2026");
+    expect(formatMonthHeading("2026-01-05")).toBe("Tháng 1 / 2026");
+  });
+});
+
+describe("calendar grid & week builders", () => {
+  it("builds Monday-first month grids of 35 or 42 cells across boundaries and leap years", () => {
+    const nov2026 = buildMonthGrid(2026, 10);
+    expect(nov2026).toHaveLength(42);
+    expect(nov2026[0]).toEqual({ ymd: "2026-10-26", day: 26, inMonth: false });
+    expect(nov2026[6]).toEqual({ ymd: "2026-11-01", day: 1, inMonth: true });
+    expect(nov2026[35]).toEqual({ ymd: "2026-11-30", day: 30, inMonth: true });
+    expect(nov2026[41]).toEqual({ ymd: "2026-12-06", day: 6, inMonth: false });
+
+    const leapFeb2024 = buildMonthGrid(2024, 1);
+    expect(leapFeb2024).toHaveLength(35);
+    expect(leapFeb2024[0]).toEqual({ ymd: "2024-01-29", day: 29, inMonth: false });
+    expect(
+      leapFeb2024.find((c) => c.ymd === "2024-02-29")
+    ).toEqual({ ymd: "2024-02-29", day: 29, inMonth: true });
+
+    const nonLeapFeb2026 = buildMonthGrid(2026, 1);
+    expect(nonLeapFeb2026).toHaveLength(35);
+    expect(nonLeapFeb2026.some((c) => c.ymd === "2026-02-29")).toBe(false);
+
+    const jun2026 = buildMonthGrid(2026, 5);
+    expect(jun2026).toHaveLength(35);
+    expect(jun2026[0]).toEqual({ ymd: "2026-06-01", day: 1, inMonth: true });
+  });
+
+  it("builds Monday-first week dates across month boundaries", () => {
+    const fromMonday = buildWeekDates("2026-11-30");
+    const fromSunday = buildWeekDates("2026-12-06");
+    const expected = [
+      { ymd: "2026-11-30", day: 30, weekdayLabel: "T2" },
+      { ymd: "2026-12-01", day: 1, weekdayLabel: "T3" },
+      { ymd: "2026-12-02", day: 2, weekdayLabel: "T4" },
+      { ymd: "2026-12-03", day: 3, weekdayLabel: "T5" },
+      { ymd: "2026-12-04", day: 4, weekdayLabel: "T6" },
+      { ymd: "2026-12-05", day: 5, weekdayLabel: "T7" },
+      { ymd: "2026-12-06", day: 6, weekdayLabel: "CN" },
+    ];
+    expect(fromMonday).toEqual(expected);
+    expect(fromSunday).toEqual(expected);
+  });
+});
+
+describe("task list selectors", () => {
+  it("partitions tasks into overdue, today, upcoming, and sorted done buckets", () => {
+    const tOverdue = makeTask("over", { dueDate: "2026-11-28" });
+    const tTodayLate = makeTask("today_late", {
+      dueDate: "2026-11-30",
+      dueTime: "16:00",
+    });
+    const tTodayEarly = makeTask("today_early", {
+      dueDate: "2026-11-30",
+      dueTime: "08:30",
+    });
+    const tTodayUntimed = makeTask("today_notime", { dueDate: "2026-11-30" });
+    const tFuture = makeTask("future", { dueDate: "2026-12-03" });
+    const tUndated = makeTask("undated");
+    const tDoneOld = makeTask("done_old", {
+      status: "done",
+      dueDate: "2026-11-30",
+      completedAt: "2026-11-29T09:00:00.000Z",
+      updated: "2026-11-29T09:00:00.000Z",
+    });
+    const tDoneFallbackUpdated = makeTask("done_mid", {
+      status: "done",
+      updated: "2026-11-30T10:00:00.000Z",
+    });
+    const tDoneNew = makeTask("done_new", {
+      status: "done",
+      completedAt: "2026-11-30T15:00:00.000Z",
+      updated: "2026-11-30T14:00:00.000Z",
+    });
+
+    const tasks = [
+      tDoneOld,
+      tUndated,
+      tTodayUntimed,
+      tFuture,
+      tDoneFallbackUpdated,
+      tTodayLate,
+      tOverdue,
+      tDoneNew,
+      tTodayEarly,
+    ];
+
+    const parts = partitionTodayTasks(tasks, "2026-11-30");
+    expect(parts.overdue.map((t) => t.id)).toEqual(["over"]);
+    expect(parts.today.map((t) => t.id)).toEqual([
+      "today_early",
+      "today_late",
+      "today_notime",
+    ]);
+    expect(parts.upcoming.map((t) => t.id)).toEqual(["future", "undated"]);
+    expect(parts.done.map((t) => t.id)).toEqual([
+      "done_new",
+      "done_mid",
+      "done_old",
+    ]);
+
+    expect(countTodayBadge(tasks, "2026-11-30")).toBe(4);
+  });
+
+  it("selects tasksForDate and tasksForPage cleanly", () => {
+    const tasks = [
+      makeTask("t1", { dueDate: "2026-11-30", dueTime: "14:00", pageId: "pg1" }),
+      makeTask("t2", { dueDate: "2026-11-30", dueTime: "09:00", pageId: "pg2" }),
+      makeTask("t3", {
+        dueDate: "2026-11-30",
+        status: "done",
+        pageId: "pg1",
+        completedAt: "2026-11-30T12:00:00.000Z",
+      }),
+      makeTask("t4", { dueDate: "2026-12-01", pageId: "pg1" }),
+      makeTask("t5", {
+        status: "done",
+        pageId: "pg1",
+        completedAt: "2026-11-30T16:00:00.000Z",
+      }),
+    ];
+
+    expect(tasksForDate(tasks, "2026-11-30").map((t) => t.id)).toEqual([
+      "t2",
+      "t1",
+      "t3",
+    ]);
+
+    const forPg1 = tasksForPage(tasks, "pg1");
+    expect(forPg1.open.map((t) => t.id)).toEqual(["t1", "t4"]);
+    expect(forPg1.done.map((t) => t.id)).toEqual(["t5", "t3"]);
+  });
+});
+
+describe("useWorkspaceView store", () => {
+  it("manages page, today, and calendar transitions safely", () => {
+    expect(useWorkspaceView.getState().view).toBe("page");
+    expect(useWorkspaceView.getState().focusedTaskId).toBeNull();
+    expect(useWorkspaceView.getState().calendarDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+    useWorkspaceView.getState().openToday("task_42");
+    expect(useWorkspaceView.getState().view).toBe("today");
+    expect(useWorkspaceView.getState().focusedTaskId).toBe("task_42");
+
+    useWorkspaceView.getState().setFocusedTask("task_99");
+    expect(useWorkspaceView.getState().focusedTaskId).toBe("task_99");
+
+    useWorkspaceView.getState().openCalendar("2026-12-25");
+    expect(useWorkspaceView.getState().view).toBe("calendar");
+    expect(useWorkspaceView.getState().focusedTaskId).toBeNull();
+    expect(useWorkspaceView.getState().calendarDate).toBe("2026-12-25");
+
+    useWorkspaceView.getState().setCalendarDate("2026-02-30");
+    expect(useWorkspaceView.getState().calendarDate).toBe("2026-12-25");
+
+    useWorkspaceView.getState().openToday("task_55");
+    useWorkspaceView.getState().openCalendar();
+    expect(useWorkspaceView.getState().view).toBe("calendar");
+    expect(useWorkspaceView.getState().focusedTaskId).toBeNull();
+    expect(useWorkspaceView.getState().calendarDate).toBe("2026-12-25");
+
+    useWorkspaceView.getState().openPage();
+    expect(useWorkspaceView.getState().view).toBe("page");
+    expect(useWorkspaceView.getState().focusedTaskId).toBeNull();
+  });
+});
+
+describe("useTasks store", () => {
+  it("guards out-of-order refresh calls and handles refresh errors", async () => {
+    let resolveFirst!: (items: TaskItem[]) => void;
+    let resolveSecond!: (items: TaskItem[]) => void;
+    const listTasks = vi
+      .fn<() => Promise<TaskItem[]>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          })
+      );
+
+    setMizeClient({ ...tauriClient, listTasks });
+
+    const p1 = useTasks.getState().refresh();
+    const p2 = useTasks.getState().refresh();
+
+    const newer = [makeTask("new")];
+    const stale = [makeTask("old")];
+    resolveSecond(newer);
+    await p2;
+    expect(useTasks.getState().tasks).toEqual(newer);
+    expect(useTasks.getState().loading).toBe(false);
+
+    resolveFirst(stale);
+    await p1;
+    expect(useTasks.getState().tasks).toEqual(newer);
+
+    listTasks.mockRejectedValueOnce(new Error("SQLite read failed"));
+    await useTasks.getState().refresh();
+    expect(useTasks.getState().loading).toBe(false);
+    expect(useTasks.getState().error).toBe("SQLite read failed");
+  });
+
+  it("mutates tasks, preserves explicit null fields in updateTask, and refreshes notifications", async () => {
+    let store: TaskItem[] = [];
+    const listTasks = vi.fn(async () => [...store]);
+    const createTask = vi.fn(async (input: CreateTaskInput) => {
+      const created = makeTask("t1", {
+        title: input.title,
+        dueDate: input.dueDate,
+        dueTime: input.dueTime,
+        reminderAt: input.reminderAt,
+        pageId: input.pageId,
+      });
+      store = [created];
+      return created;
+    });
+    const updateTask = vi.fn(async (id: string, patch: UpdateTaskInput) => {
+      const current = store.find((t) => t.id === id) ?? makeTask(id);
+      const next: TaskItem = {
+        ...current,
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.dueDate !== undefined
+          ? { dueDate: patch.dueDate ?? undefined }
+          : {}),
+        ...(patch.dueTime !== undefined
+          ? { dueTime: patch.dueTime ?? undefined }
+          : {}),
+        ...(patch.reminderAt !== undefined
+          ? { reminderAt: patch.reminderAt ?? undefined }
+          : {}),
+        ...(patch.pageId !== undefined
+          ? { pageId: patch.pageId ?? undefined }
+          : {}),
+      };
+      store = store.map((t) => (t.id === id ? next : t));
+      return next;
+    });
+    const toggleTask = vi.fn(async (id: string, done: boolean) => {
+      const current = store.find((t) => t.id === id) ?? makeTask(id);
+      const next: TaskItem = {
+        ...current,
+        status: done ? "done" : "todo",
+        completedAt: done ? "2026-11-30T10:00:00.000Z" : undefined,
+      };
+      store = store.map((t) => (t.id === id ? next : t));
+      return next;
+    });
+    const rescheduleOverdueTasks = vi.fn(async (today: string) => {
+      store = store.map((t) => ({ ...t, dueDate: today }));
+      return [...store];
+    });
+    const deleteTask = vi.fn(async (id: string) => {
+      const before = store.length;
+      store = store.filter((t) => t.id !== id);
+      return store.length < before;
+    });
+    const getNotificationSnapshot = vi.fn(
+      async (): Promise<NotificationSnapshot> => ({
+        unread: [],
+        missedPopup: [],
+        scheduled: [],
+      })
+    );
+
+    setMizeClient({
+      ...tauriClient,
+      listTasks,
+      createTask,
+      updateTask,
+      toggleTask,
+      rescheduleOverdueTasks,
+      deleteTask,
+      getNotificationSnapshot,
+    });
+
+    const created = await useTasks.getState().createTask({
+      title: "Họp dự án",
+      dueDate: "2026-11-30",
+      dueTime: "09:00",
+      reminderAt: "2026-11-30T02:00:00.000Z",
+      pageId: "pg1",
+    });
+    expect(created?.id).toBe("t1");
+    expect(useTasks.getState().tasks).toHaveLength(1);
+    expect(getNotificationSnapshot).toHaveBeenCalledTimes(1);
+
+    await useTasks.getState().updateTask("t1", {
+      title: undefined,
+      dueDate: null,
+      reminderAt: null,
+      pageId: null,
+    });
+    const sentPatch = updateTask.mock.calls[0][1];
+    expect("title" in sentPatch).toBe(false);
+    expect("dueDate" in sentPatch).toBe(true);
+    expect(sentPatch.dueDate).toBeNull();
+    expect(sentPatch.reminderAt).toBeNull();
+    expect(sentPatch.pageId).toBeNull();
+    expect(getNotificationSnapshot).toHaveBeenCalledTimes(2);
+
+    await useTasks.getState().toggleTask("t1", true);
+    expect(toggleTask).toHaveBeenCalledWith("t1", true);
+    expect(useTasks.getState().tasks[0].status).toBe("done");
+    expect(getNotificationSnapshot).toHaveBeenCalledTimes(3);
+
+    const moved = await useTasks.getState().rescheduleOverdue("2026-11-30");
+    expect(rescheduleOverdueTasks).toHaveBeenCalledWith("2026-11-30");
+    expect(moved).toHaveLength(1);
+    expect(getNotificationSnapshot).toHaveBeenCalledTimes(4);
+
+    await useTasks.getState().rescheduleOverdue();
+    expect(rescheduleOverdueTasks).toHaveBeenLastCalledWith(todayYmd());
+    expect(getNotificationSnapshot).toHaveBeenCalledTimes(5);
+
+    const deleted = await useTasks.getState().deleteTask("t1");
+    expect(deleted).toBe(true);
+    expect(useTasks.getState().tasks).toEqual([]);
+    expect(getNotificationSnapshot).toHaveBeenCalledTimes(6);
+
+    createTask.mockRejectedValueOnce(new Error("Create failed"));
+    const failedCreate = await useTasks.getState().createTask({ title: "Lỗi" });
+    expect(failedCreate).toBeNull();
+    expect(useTasks.getState().error).toBe("Create failed");
+
+    updateTask.mockRejectedValueOnce(new Error("Update failed"));
+    expect(await useTasks.getState().updateTask("t1", { title: "X" })).toBeNull();
+    expect(useTasks.getState().error).toBe("Update failed");
+
+    toggleTask.mockRejectedValueOnce(new Error("Toggle failed"));
+    expect(await useTasks.getState().toggleTask("t1", true)).toBeNull();
+    expect(useTasks.getState().error).toBe("Toggle failed");
+
+    rescheduleOverdueTasks.mockRejectedValueOnce(new Error("Reschedule failed"));
+    expect(await useTasks.getState().rescheduleOverdue("2026-11-30")).toEqual([]);
+    expect(useTasks.getState().error).toBe("Reschedule failed");
+
+    deleteTask.mockRejectedValueOnce(new Error("Delete failed"));
+    expect(await useTasks.getState().deleteTask("t1")).toBe(false);
+    expect(useTasks.getState().error).toBe("Delete failed");
+  });
+});
+
+describe("notifications routing & target label integration", () => {
+  it("routes task reminders to Today view with focus and page reminders to Page view", () => {
+    const taskRem = makeReminder("rt", {
+      targetKind: "task",
+      targetId: "task_1",
+    });
+    const pageRem = makeReminder("rp", {
+      targetKind: "page",
+      targetId: "pg_target",
+    });
+
+    useNotifications.setState({
+      bellOpen: true,
+      liveToasts: [taskRem, pageRem],
+    });
+    useNotifications.getState().openTarget(taskRem);
+    expect(useWorkspaceView.getState().view).toBe("today");
+    expect(useWorkspaceView.getState().focusedTaskId).toBe("task_1");
+    expect(usePages.getState().currentId).toBeNull();
+    expect(useNotifications.getState().bellOpen).toBe(false);
+
+    useNotifications.getState().openTarget(pageRem);
+    expect(usePages.getState().currentId).toBe("pg_target");
+    expect(useWorkspaceView.getState().view).toBe("page");
+    expect(useWorkspaceView.getState().focusedTaskId).toBeNull();
+  });
+
+  it("resolves task titles in resolveReminderTargetLabel with fallback", () => {
+    const pages = {
+      pg1: {
+        id: "pg1",
+        title: "Trang 1",
+        parentId: "root",
+        folder: "trang-1_pg1",
+        updated: "2026-11-30T00:00:00.000Z",
+        linksOut: [],
+      },
+    };
+    const tasks = [makeTask("t1", { title: "Gửi hóa đơn" })];
+    const taskRem = makeReminder("r1", { targetKind: "task", targetId: "t1" });
+    const missingTaskRem = makeReminder("r2", {
+      targetKind: "task",
+      targetId: "t_missing",
+    });
+
+    expect(resolveReminderTargetLabel(taskRem, pages, tasks)).toBe("Gửi hóa đơn");
+    expect(resolveReminderTargetLabel(missingTaskRem, pages, tasks)).toBe(
+      "Mở công việc"
+    );
+    expect(resolveReminderTargetLabel(taskRem, pages)).toBe("Mở công việc");
+  });
+});
+
+describe("tauriClient tasks IPC and events", () => {
+  it("invokes tasks_* commands and subscribes to tasks:changed", async () => {
+    const invoked: Array<{ cmd: string; args: unknown }> = [];
+    const callbacks = new Map<number, (ev: { payload: unknown }) => void>();
+    const listeners = new Map<string, number>();
+    let nextId = 1;
+    const prevWindow = (globalThis as { window?: unknown }).window;
+
+    (globalThis as { window?: unknown }).window = {
+      __TAURI_INTERNALS__: {
+        transformCallback: (cb: (ev: { payload: unknown }) => void) => {
+          const id = nextId++;
+          callbacks.set(id, cb);
+          return id;
+        },
+        invoke: async (cmd: string, args?: unknown) => {
+          invoked.push({ cmd, args });
+          if (cmd === "plugin:event|listen") {
+            const payload = args as { event: string; handler: number };
+            listeners.set(payload.event, payload.handler);
+            return payload.handler;
+          }
+          if (cmd === "plugin:event|unlisten") return undefined;
+          if (cmd === "tasks_list" || cmd === "tasks_reschedule_overdue") {
+            return [makeTask("t1")];
+          }
+          if (cmd === "tasks_delete") return true;
+          return makeTask("t1");
+        },
+      },
+      __TAURI_EVENT_PLUGIN_INTERNALS__: {
+        unregisterListener: vi.fn(),
+      },
+    };
+
+    try {
+      const filter: TaskFilter = { status: "todo", pageId: "pg1" };
+      const createInput: CreateTaskInput = {
+        title: "Việc mới",
+        dueDate: "2026-11-30",
+      };
+      const updatePatch: UpdateTaskInput = {
+        dueDate: null,
+        notes: "Ghi chú",
+      };
+
+      await tauriClient.listTasks();
+      await tauriClient.listTasks(filter);
+      await tauriClient.getTask("t1");
+      await tauriClient.createTask(createInput);
+      await tauriClient.updateTask("t1", updatePatch);
+      await tauriClient.toggleTask("t1", true);
+      await tauriClient.rescheduleOverdueTasks("2026-11-30");
+      await tauriClient.deleteTask("t1");
+
+      expect(invoked).toEqual([
+        { cmd: "tasks_list", args: { filter: null } },
+        { cmd: "tasks_list", args: { filter } },
+        { cmd: "tasks_get", args: { id: "t1" } },
+        { cmd: "tasks_create", args: { input: createInput } },
+        { cmd: "tasks_update", args: { id: "t1", patch: updatePatch } },
+        { cmd: "tasks_toggle", args: { id: "t1", done: true } },
+        { cmd: "tasks_reschedule_overdue", args: { todayYmd: "2026-11-30" } },
+        { cmd: "tasks_delete", args: { id: "t1" } },
+      ]);
+
+      const onTasksChanged = vi.fn();
+      const unsub = tauriClient.subscribeEvents?.({ onTasksChanged });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const tasksChangedCb = callbacks.get(listeners.get("tasks:changed")!);
+      expect(tasksChangedCb).toBeDefined();
+
+      tasksChangedCb?.({ payload: null });
+      expect(onTasksChanged).toHaveBeenCalledTimes(1);
+      expect(onTasksChanged).toHaveBeenCalledWith();
+
+      unsub?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      tasksChangedCb?.({ payload: null });
+      expect(onTasksChanged).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
+  });
+});

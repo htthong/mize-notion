@@ -169,6 +169,7 @@ pub fn run() {
             )?);
             let root = tauri::async_runtime::block_on(mize_app.current_root());
             tauri::async_runtime::spawn(mize_app::run_auto_sync_loop(mize_app.clone()));
+            tauri::async_runtime::spawn(mize_app::run_reminder_loop(mize_app.clone()));
             let state = DesktopState::new(mize_app, pdf_renderer);
             state.restart_watcher(&root);
             app.manage(state);
@@ -225,6 +226,21 @@ pub fn run() {
             commands::sync::sync_github_create_repo,
             commands::sync::sync_github_device_start,
             commands::sync::sync_github_device_poll,
+            commands::notifications::notifications_snapshot,
+            commands::notifications::notifications_upsert_reminder,
+            commands::notifications::notifications_snooze,
+            commands::notifications::notifications_dismiss,
+            commands::notifications::notifications_dismiss_all,
+            commands::notifications::notifications_ack_popup,
+            commands::notifications::notifications_delete,
+            commands::notifications::notifications_schedule_test,
+            commands::tasks::tasks_list,
+            commands::tasks::tasks_get,
+            commands::tasks::tasks_create,
+            commands::tasks::tasks_update,
+            commands::tasks::tasks_toggle,
+            commands::tasks::tasks_reschedule_overdue,
+            commands::tasks::tasks_delete,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mize-Notion Desktop");

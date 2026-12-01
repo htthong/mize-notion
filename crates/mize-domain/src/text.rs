@@ -65,6 +65,10 @@ pub fn page_folder(title: &str, id: &str) -> String {
     format!("{}_{}", slugify(title), id)
 }
 
+pub fn task_file_name(title: &str, id: &str) -> String {
+    format!("{}_{}.md", slugify(title), id)
+}
+
 pub fn trash_name_for(id: &str, deleted_at: &str) -> String {
     let ts: String = deleted_at
         .chars()

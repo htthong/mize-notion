@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -40,10 +40,14 @@ import {
 import { BlockNoteView } from "@blocknote/mantine";
 import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
+import { useTasks } from "@/store/useTasks";
+import { useWorkspaceView } from "@/store/useWorkspaceView";
 import { useAiCapture } from "@/store/useAiCapture";
 import { editorRemote } from "@/lib/editor/editorRemote";
 import { getMizeClient } from "@/src/client";
 import { CaptureOverlay } from "./CaptureOverlay";
+import { PageTasksSection } from "./tasks/PageTasksSection";
+import { todayYmd } from "@/lib/tasks/selectors";
 import {
   nextPageWidthPref,
   pageWidthContainerClass,
@@ -285,10 +289,12 @@ export function Editor({
   pageId,
   leftCollapsed = false,
   onOpenLeft,
+  headerRightSlot,
 }: {
   pageId: string;
   leftCollapsed?: boolean;
   onOpenLeft?: () => void;
+  headerRightSlot?: ReactNode;
 }) {
   const { pages, trash, refresh, select } = usePages();
   const { effective: effectiveTheme } = useTheme();
@@ -728,6 +734,7 @@ export function Editor({
 
   const openCard = useCallback(
     (id: string) => {
+      useWorkspaceView.getState().openPage();
       select(id);
       void refresh();
     },
@@ -882,7 +889,61 @@ export function Editor({
               },
             ];
       }
+      const taskMatch = query.match(/^task(?:\s+(.*))?$/i);
+      if (taskMatch) {
+        const label = (taskMatch[1] ?? "").trim();
+        if (label) {
+          return [
+            {
+              title: `Tạo việc hôm nay “${label}”`,
+              subtext: "Tạo công việc gắn với trang này",
+              aliases: ["task", "viec", "todo"],
+              group: "Công việc",
+              onItemClick: () => {
+                void useTasks
+                  .getState()
+                  .createTask({
+                    title: label,
+                    dueDate: todayYmd(),
+                    pageId: pageIdRef.current,
+                  })
+                  .then((created) => {
+                    if (created) showInfo(`Đã thêm việc “${created.title}”`);
+                  });
+              },
+            },
+          ];
+        }
+        return [
+          {
+            title: "Thêm việc cho trang này",
+            subtext: "Mở ô thêm công việc ở cuối trang",
+            aliases: ["task", "viec", "todo"],
+            group: "Công việc",
+            onItemClick: () => {
+              window.dispatchEvent(
+                new CustomEvent("mize:focus-page-tasks", {
+                  detail: { pageId: pageIdRef.current },
+                })
+              );
+            },
+          },
+        ];
+      }
       const customItems: DefaultReactSuggestionItem[] = [
+        {
+          title: "Thêm việc cho trang (/task)",
+          subtext: "Tạo công việc gắn với trang hiện tại",
+          aliases: ["task", "viec", "todo"],
+          group: "Công việc",
+          onItemClick: () => {
+            window.dispatchEvent(
+              new CustomEvent("mize:focus-page-tasks", {
+                detail: { pageId: pageIdRef.current },
+              })
+            );
+          },
+        },
         {
           title: "Tạo trang con mới (/page)",
           subtext: "Tạo folder con + thẻ page tại đây",
@@ -896,7 +957,7 @@ export function Editor({
       ];
       return filterSuggestionItems([...customItems, ...defaults], query);
     },
-    [editor, createChildPage, linkCandidates]
+    [editor, createChildPage, linkCandidates, showInfo]
   );
 
   const getWikiLinkItems = useCallback(
@@ -1040,7 +1101,10 @@ export function Editor({
                 <ChevronRight className="h-3 w-3 shrink-0 text-zinc-300 dark:text-zinc-600" strokeWidth={2} />
                 <button
                   type="button"
-                  onClick={() => select(c.id)}
+                  onClick={() => {
+                    useWorkspaceView.getState().openPage();
+                    select(c.id);
+                  }}
                   className="truncate rounded px-1 py-0.5 text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
                   title={c.title}
                 >
@@ -1159,6 +1223,7 @@ export function Editor({
               )}
             </div>
           )}
+          {headerRightSlot}
         </header>
 
         <div
@@ -1344,6 +1409,8 @@ export function Editor({
             </div>
           )}
 
+          <PageTasksSection pageId={pageId} />
+
           {backlinks.length > 0 && (
             <section
               aria-label="Liên kết ngược"
@@ -1368,7 +1435,10 @@ export function Editor({
                     <button
                       key={b.id}
                       type="button"
-                      onClick={() => select(b.id)}
+                      onClick={() => {
+                        useWorkspaceView.getState().openPage();
+                        select(b.id);
+                      }}
                       className="group inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/80 bg-zinc-50/70 px-2.5 py-1 text-xs font-medium text-zinc-700 transition hover:border-zinc-300 hover:bg-zinc-100 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-300 dark:hover:border-white/[0.14] dark:hover:bg-white/[0.06]"
                     >
                       {b.icon ? (

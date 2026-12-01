@@ -1,0 +1,149 @@
+"use client";
+
+import { Bell, Check, Clock, FileText } from "lucide-react";
+import type { PageMeta } from "@/lib/pages/types";
+import {
+  formatShortDateLabel,
+  todayYmd,
+  utcIsoToLocalDateAndTime,
+} from "@/lib/tasks/selectors";
+import type { TaskItem } from "@/src/client/MizeClient";
+
+export function TaskErrorBanner({ error }: { error: string | null }) {
+  if (!error) return null;
+  return (
+    <div
+      role="alert"
+      className="rounded-lg border border-red-200 bg-red-50/80 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+    >
+      {error}
+    </div>
+  );
+}
+
+export interface TaskRowProps {
+  task: TaskItem;
+  selected?: boolean;
+  showDate?: boolean;
+  pageMeta?: PageMeta;
+  onToggle: (done: boolean) => void;
+  onSelect: () => void;
+  onOpenPage?: (pageId: string) => void;
+}
+
+export function TaskRow({
+  task,
+  selected = false,
+  showDate = false,
+  pageMeta,
+  onToggle,
+  onSelect,
+  onOpenPage,
+}: TaskRowProps) {
+  const done = task.status === "done";
+  const today = todayYmd();
+  const reminderLocal = task.reminderAt
+    ? utcIsoToLocalDateAndTime(task.reminderAt)
+    : null;
+  const timeLabel = reminderLocal?.timeHm ?? task.dueTime ?? null;
+  const isOverdue = !done && Boolean(task.dueDate && task.dueDate < today);
+  const dateLabel =
+    showDate && task.dueDate ? formatShortDateLabel(task.dueDate, today) : null;
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      aria-pressed={selected}
+      onClick={onSelect}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect();
+        }
+      }}
+      className={`group flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/50 ${
+        selected
+          ? "bg-indigo-50/80 ring-1 ring-indigo-300/80 dark:bg-indigo-500/15 dark:ring-indigo-500/40"
+          : "hover:bg-zinc-50 dark:hover:bg-white/[0.04]"
+      }`}
+    >
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={done}
+        aria-label={done ? `Mở lại ${task.title}` : `Hoàn thành ${task.title}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggle(!done);
+        }}
+        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
+          done
+            ? "border-indigo-500 bg-indigo-500 text-white dark:border-indigo-400 dark:bg-indigo-500"
+            : "border-zinc-300 bg-white text-transparent hover:border-indigo-400 dark:border-zinc-600 dark:bg-transparent dark:hover:border-indigo-400"
+        }`}
+      >
+        <Check className="h-3 w-3" strokeWidth={2.5} />
+      </button>
+
+      <span
+        title={task.title}
+        className={`min-w-0 flex-1 truncate text-[13.5px] ${
+          done
+            ? "line-through text-zinc-400 dark:text-zinc-500"
+            : "text-zinc-800 dark:text-zinc-100"
+        }`}
+      >
+        {task.title}
+      </span>
+
+      <div className="flex shrink-0 items-center gap-1.5">
+        {pageMeta && task.pageId && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenPage?.(task.pageId!);
+            }}
+            title={`Mở trang ${pageMeta.title}`}
+            className="inline-flex max-w-[140px] items-center gap-1 rounded-md border border-zinc-200/80 bg-zinc-50 px-1.5 py-0.5 text-[11px] font-medium text-zinc-600 transition hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:border-indigo-500/40 dark:hover:bg-indigo-500/15 dark:hover:text-indigo-300"
+          >
+            <FileText className="h-3 w-3 shrink-0 text-zinc-400" strokeWidth={1.75} />
+            <span className="truncate">{pageMeta.title}</span>
+          </button>
+        )}
+
+        {timeLabel && (
+          <span
+            title={task.reminderAt ? `Nhắc lúc ${timeLabel}` : `Giờ: ${timeLabel}`}
+            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${
+              task.reminderAt
+                ? "bg-amber-500/10 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
+                : "text-zinc-500 dark:text-zinc-400"
+            }`}
+          >
+            {task.reminderAt ? (
+              <Bell className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            ) : (
+              <Clock className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            )}
+            <span>{timeLabel}</span>
+          </span>
+        )}
+
+        {dateLabel && (
+          <span
+            className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+              isOverdue
+                ? "bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300"
+                : "text-zinc-500 dark:text-zinc-400"
+            }`}
+          >
+            {dateLabel}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}

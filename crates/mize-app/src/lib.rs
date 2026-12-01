@@ -1,8 +1,10 @@
 pub mod ai;
 pub mod app;
+pub mod notifications;
 pub mod secrets;
 pub mod settings;
 pub mod sync;
+pub mod tasks;
 
 pub use app::MizeApp;
 pub use mize_ai::{
@@ -16,6 +18,7 @@ pub use mize_domain::{
 pub use mize_storage::{
     media_content_type, media_ext_of, FsChatFileCache, WorkspaceWatcher,
 };
+pub use notifications::{run_reminder_loop, InAppNotificationChannel};
 pub use secrets::{InMemorySecretStore, NoopEventSink, SECRET_AI_API_KEY, SECRET_GITHUB_TOKEN};
 pub use settings::SettingsManager;
 pub use sync::run_auto_sync_loop;

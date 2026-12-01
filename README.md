@@ -101,7 +101,18 @@ node scripts/verify-seed.mjs  # Check sample notes consistency
 ```
 
 - [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) runs these checks on pushes to `main` and PRs.
-- [`.github/workflows/release.yml`](./.github/workflows/release.yml) runs the full check suite and builds Windows, Linux, and macOS installers into a GitHub **Draft Release** whenever changes land on `production`.
+- [`.github/workflows/release.yml`](./.github/workflows/release.yml) runs the full check suite, builds Windows, Linux, and macOS installers into a GitHub **Draft Release** whenever changes land on `production`, and attaches `SHA256SUMS.txt` plus SLSA Build Provenance attestations.
+
+### Verifying downloads & security
+
+Before opening a downloaded release installer, you can verify both its file integrity and that it was built cleanly by this repository's GitHub Actions workflow:
+
+```bash
+gh attestation verify <installer-file> --repo htthong/mize-notion
+sha256sum -c SHA256SUMS.txt --ignore-missing   # Linux (use `shasum -a 256 -c` on macOS)
+```
+
+See [`SECURITY.md`](./SECURITY.md) for the security model and vulnerability reporting, or [`docs/release-trust.md`](./docs/release-trust.md) for the OS signing & store distribution checklist.
 
 ---
 
@@ -113,6 +124,7 @@ If you're curious about the architecture or want to tweak something:
 - [01 — Architecture report & ADRs](./docs/architecture/01-architecture-report.md)
 - [02 — Rust core & Tauri IPC spec](./docs/architecture/02-core-and-ipc-spec.md)
 - [03 — GitHub sync protocol & migration plan](./docs/architecture/03-github-sync-and-migration-plan.md)
+- [Release trust & OS signing checklist](./docs/release-trust.md)
 - [Initial ideas & data design](./docs/superpowers/specs/2026-10-04-mize-notion-ideas.md)
 - [UI spec](./docs/superpowers/specs/2026-10-04-ui-spec.md)
 
