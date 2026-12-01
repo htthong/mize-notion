@@ -1,14 +1,16 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { CalendarDays, Crop, FileText, Moon, Plus, Search, Settings, Sparkles, Sun } from "lucide-react";
+import { CalendarDays, Crop, LayoutTemplate, Moon, Plus, Search, Settings, Sparkles, Sun } from "lucide-react";
 import { getMizeClient, type FullTextHit } from "@/src/client";
 import { usePages } from "@/store/usePages";
+import { PageIcon } from "./PageIcon";
 
 interface CommandPaletteProps {
   onClose: () => void;
   onSelectPage: (id: string) => void;
   onCreatePage: (title: string) => void;
+  onOpenTemplates?: () => void;
   onOpenSettings: () => void;
   onToggleAI: () => void;
   onCaptureToAI?: () => void;
@@ -17,7 +19,7 @@ interface CommandPaletteProps {
   onOpenCalendar?: () => void;
 }
 
-type ActionIconKind = "plus" | "ai" | "capture" | "theme" | "settings" | "today" | "calendar";
+type ActionIconKind = "plus" | "template" | "ai" | "capture" | "theme" | "settings" | "today" | "calendar";
 
 type PaletteItem =
   | {
@@ -25,6 +27,7 @@ type PaletteItem =
       id: string;
       title: string;
       emoji?: string;
+      isTemplate?: boolean;
       subtitle: string;
       badge?: string;
       section: "recent" | "results";
@@ -41,6 +44,7 @@ type PaletteItem =
 
 function ActionGlyph({ kind }: { kind: ActionIconKind }) {
   if (kind === "plus") return <Plus className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
+  if (kind === "template") return <LayoutTemplate className="h-4 w-4 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />;
   if (kind === "ai") return <Sparkles className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
   if (kind === "capture") return <Crop className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
   if (kind === "today") return <Sun className="h-4 w-4 text-amber-500" strokeWidth={1.75} />;
@@ -53,6 +57,7 @@ export function CommandPalette({
   onClose,
   onSelectPage,
   onCreatePage,
+  onOpenTemplates,
   onOpenSettings,
   onToggleAI,
   onCaptureToAI,
@@ -108,7 +113,12 @@ export function CommandPalette({
           id: p.id,
           title: p.title,
           emoji: p.icon,
-          subtitle: p.parentId === "root" ? "Gốc" : `Trong ${pages[p.parentId]?.title ?? p.parentId}`,
+          isTemplate: p.isTemplate,
+          subtitle: p.isTemplate
+            ? "Mẫu của tôi"
+            : p.parentId === "root"
+              ? "Gốc"
+              : `Trong ${pages[p.parentId]?.title ?? p.parentId}`,
           section: "recent",
         }));
       const actions: PaletteItem[] = [
@@ -121,6 +131,19 @@ export function CommandPalette({
           section: "actions",
           run: () => onCreatePage("Trang mới"),
         },
+        ...(onOpenTemplates
+          ? [
+              {
+                kind: "action" as const,
+                id: "__from_template__",
+                title: "Tạo trang từ mẫu…",
+                actionIcon: "template" as const,
+                subtitle: "Chọn từ 6 mẫu dựng sẵn hoặc mẫu riêng",
+                section: "actions" as const,
+                run: onOpenTemplates,
+              },
+            ]
+          : []),
         ...(onOpenToday
           ? [
               {
@@ -196,10 +219,42 @@ export function CommandPalette({
       id: h.id,
       title: h.title,
       emoji: h.icon,
-      subtitle: h.snippet || (h.parentId === "root" ? "Gốc" : pages[h.parentId]?.title ?? h.parentId),
+      isTemplate: pages[h.id]?.isTemplate,
+      subtitle:
+        h.snippet ||
+        (pages[h.id]?.isTemplate
+          ? "Mẫu của tôi"
+          : h.parentId === "root"
+            ? "Gốc"
+            : pages[h.parentId]?.title ?? h.parentId),
       badge: h.matchIn === "body" ? "nội dung" : h.matchIn === "both" ? "tiêu đề + nội dung" : "tiêu đề",
       section: "results",
     }));
+
+    const foldedQ = trimmed
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/đ/gi, "d")
+      .toLowerCase();
+    if (
+      onOpenTemplates &&
+      foldedQ.length >= 2 &&
+      ("mau".startsWith(foldedQ) ||
+        "template".startsWith(foldedQ) ||
+        "tao trang tu mau".startsWith(foldedQ) ||
+        foldedQ.includes("mau") ||
+        foldedQ.includes("template"))
+    ) {
+      pageItems.push({
+        kind: "action",
+        id: "__from_template__",
+        title: "Tạo trang từ mẫu…",
+        actionIcon: "template",
+        subtitle: "Mở thư viện mẫu trang",
+        section: "results",
+        run: onOpenTemplates,
+      });
+    }
 
     pageItems.push({
       kind: "action",
@@ -217,6 +272,7 @@ export function CommandPalette({
     hits,
     pages,
     onCreatePage,
+    onOpenTemplates,
     onOpenToday,
     onOpenCalendar,
     onToggleAI,
@@ -304,11 +360,11 @@ export function CommandPalette({
                   >
                     <span aria-hidden className="flex h-5 w-5 shrink-0 items-center justify-center">
                       {item.kind === "page" ? (
-                        item.emoji ? (
-                          <span className="text-sm leading-none">{item.emoji}</span>
-                        ) : (
-                          <FileText className="h-4 w-4 text-zinc-400" strokeWidth={1.75} />
-                        )
+                        <PageIcon
+                          icon={item.emoji}
+                          className="h-4 w-4 text-zinc-400"
+                          emojiClassName="text-sm leading-none"
+                        />
                       ) : (
                         <ActionGlyph kind={item.actionIcon} />
                       )}
@@ -318,6 +374,11 @@ export function CommandPalette({
                         <span className="truncate text-[13.5px] font-medium text-zinc-900 dark:text-zinc-100">
                           {item.title}
                         </span>
+                        {item.kind === "page" && item.isTemplate && (
+                          <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 dark:bg-white/[0.07] dark:text-zinc-400">
+                            Mẫu
+                          </span>
+                        )}
                         {item.kind === "page" && item.badge && (
                           <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 dark:bg-white/[0.07] dark:text-zinc-400">
                             {item.badge}

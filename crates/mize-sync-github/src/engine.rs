@@ -483,6 +483,7 @@ impl SyncEngine {
                         updated: now,
                         icon: fm.icon,
                         no_sync: fm.no_sync,
+                        is_template: fm.is_template,
                     };
                     let next_raw = stringify_main(&next_fm, &body);
                     let copy_path = format!("pages/{new_folder}/main.md");

@@ -7,10 +7,11 @@ use tempfile::TempDir;
 
 use mize_domain::{
     canonicalize_utc_iso, AssetRef, CachedDocumentPage, ChatFileCachePort, ChatMessageRecord,
-    CreateTaskInput, IndexCache, MatchIn, MediaInput, MediaMaintenance, MediaStore,
-    NotificationStore, PageService, PageStore, RandomIdGenerator, ReminderItem, ReminderStatus,
-    ReminderTargetKind, SyncFileRecord, SyncStateStore, SystemClock, TaskFilter, TaskIndexCache,
-    TaskItem, TaskRepeat, TaskService, TaskStatus, TaskStore, TrashStore, UpdateTaskInput,
+    CreateFromTemplateInput, CreateTaskInput, IndexCache, MatchIn, MediaInput, MediaMaintenance,
+    MediaStore, NotificationStore, PageService, PageStore, RandomIdGenerator, ReminderItem,
+    ReminderStatus, ReminderTargetKind, SyncFileRecord, SyncStateStore, SystemClock, TaskFilter,
+    TaskIndexCache, TaskItem, TaskRepeat, TaskService, TaskStatus, TaskStore, TemplateSourceKind,
+    TrashStore, UpdateTaskInput,
 };
 use mize_storage::{
     FsChatFileCache, FsMediaStore, FsPageStore, FsTaskStore, SqliteIndexCache, WorkspaceWatcher,
@@ -1281,4 +1282,95 @@ async fn sqlite_tasks_repeat_roundtrip_and_legacy_migration() {
     cache.upsert_task(&task).await.unwrap();
     let loaded = cache.get_task("rec_1").await.unwrap().unwrap();
     assert_eq!(loaded.repeat, Some(TaskRepeat::Daily));
+}
+
+#[tokio::test]
+async fn sqlite_is_template_migration_rebuild_and_copy_assets() {
+    use chrono::NaiveDate;
+
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir_all(tmp.path().join(".mize")).unwrap();
+    let db_path = tmp.path().join(".mize").join("cache.db");
+
+    // Seed a legacy `pages` table without `is_template` column
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE pages (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                title_folded TEXT NOT NULL,
+                folder TEXT NOT NULL UNIQUE,
+                parent_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                icon TEXT,
+                no_sync INTEGER NOT NULL DEFAULT 0
+            );",
+        )
+        .unwrap();
+    }
+
+    let (svc, fs_pages, cache) = make_service(tmp.path());
+    let tpl = svc.create_page("Mẫu Sơ đồ", "root").await.unwrap();
+    svc.set_is_template(&tpl.id, true).await.unwrap();
+    svc.update_body(&tpl.id, "![Ảnh mẫu](./assets/diagram.png)\nNgày {{date}}")
+        .await
+        .unwrap();
+
+    // Put an asset inside the custom template's ./assets directory
+    let tpl_assets = tmp.path().join("pages").join(&tpl.folder).join("assets");
+    fs::create_dir_all(&tpl_assets).unwrap();
+    fs::write(tpl_assets.join("diagram.png"), b"png-bytes").unwrap();
+
+    // Create new page from custom template -> copies asset & keeps regular is_template = false
+    let created = svc
+        .create_from_template(
+            &CreateFromTemplateInput {
+                kind: TemplateSourceKind::Custom,
+                template_id: tpl.id.clone(),
+                parent_id: "root".to_string(),
+                title: Some("Bản mới".to_string()),
+                local_date: Some("2026-12-01".to_string()),
+                week_label: None,
+            },
+            NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(!created.is_template);
+    let copied_asset = tmp
+        .path()
+        .join("pages")
+        .join(&created.folder)
+        .join("assets")
+        .join("diagram.png");
+    assert!(copied_asset.is_file());
+    assert_eq!(fs::read(copied_asset).unwrap(), b"png-bytes");
+
+    // save_page_as_template clones regular page + its ./assets directory without modifying original
+    let reg = svc.create_page("Ghi chú Có Ảnh", "root").await.unwrap();
+    let reg_assets = tmp.path().join("pages").join(&reg.folder).join("assets");
+    fs::create_dir_all(&reg_assets).unwrap();
+    fs::write(reg_assets.join("cover.png"), b"cover-bytes").unwrap();
+    let cloned_tpl = svc.save_page_as_template(&reg.id).await.unwrap();
+    assert!(cloned_tpl.is_template);
+    assert!(!cache.get_page_meta(&reg.id).await.unwrap().unwrap().is_template);
+    let cloned_asset = tmp
+        .path()
+        .join("pages")
+        .join(&cloned_tpl.folder)
+        .join("assets")
+        .join("cover.png");
+    assert!(cloned_asset.is_file());
+    assert_eq!(fs::read(cloned_asset).unwrap(), b"cover-bytes");
+
+    // Rebuild index preserves `is_template` from frontmatter
+    let stats = cache.rebuild().await.unwrap();
+    assert_eq!(stats.count, 4);
+    let reloaded_tpl = cache.get_page_meta(&tpl.id).await.unwrap().unwrap();
+    assert!(reloaded_tpl.is_template);
+    let reloaded_created = cache.get_page_meta(&created.id).await.unwrap().unwrap();
+    assert!(!reloaded_created.is_template);
+    assert!(fs_pages.read_page(&tpl.folder).await.unwrap().is_some());
 }

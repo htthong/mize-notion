@@ -6,13 +6,14 @@ use tokio::sync::{watch, Mutex, Notify, RwLock};
 
 use mize_domain::text::fold_vi;
 use mize_domain::{
-    AppEvent, AppSettings, AssetRef, BrowseResponse, CachedChatFileMeta, CachedDocumentPage,
-    ChatCacheStats, ChatFileCachePort, ChatMessageRecord, ChatSessionSummary, CleanupResult,
-    DocumentRenderPort, DocumentRenderRequest, DomainError, EventSink, FullTextHit, IndexCache,
-    IndexView, MediaInput, MediaMaintenance, MediaStore, NotificationChannel, PageAssetData,
-    PageAssetInfo, PageDetail, PageMeta, PageService, PageStore, PublicSettings, RandomIdGenerator,
-    RebuildStats, ReminderService, RenderedDocumentImage, SecretStore, SettingsPatch, SyncState,
-    SystemClock, TaskFilter, TaskIndexCache, TaskService, TaskStore, TrashEntry, UnusedAssetItem,
+    AppEvent, AppSettings, ApplyTemplateInput, AssetRef, BrowseResponse, BuiltinTemplate,
+    CachedChatFileMeta, CachedDocumentPage, ChatCacheStats, ChatFileCachePort, ChatMessageRecord,
+    ChatSessionSummary, CleanupResult, CreateFromTemplateInput, DocumentRenderPort,
+    DocumentRenderRequest, DomainError, EventSink, FullTextHit, IndexCache, IndexView, MediaInput,
+    MediaMaintenance, MediaStore, NotificationChannel, PageAssetData, PageAssetInfo, PageDetail,
+    PageMeta, PageService, PageStore, PublicSettings, RandomIdGenerator, RebuildStats,
+    ReminderService, RenderedDocumentImage, SecretStore, SettingsPatch, SyncState, SystemClock,
+    TaskFilter, TaskIndexCache, TaskService, TaskStore, TrashEntry, UnusedAssetItem,
 };
 use mize_storage::{
     browse_dir, make_dir, FsChatFileCache, FsMediaStore, FsPageStore, FsTaskStore,
@@ -260,6 +261,72 @@ impl MizeApp {
             let _guard = self.write_lock.lock().await;
             let rt = self.runtime.read().await;
             rt.pages.set_no_sync(id, no_sync).await?
+        };
+        self.notify_workspace_mutated().await;
+        Ok(res)
+    }
+
+    pub fn list_builtin_templates(&self) -> Vec<BuiltinTemplate> {
+        mize_domain::templates::builtin_templates()
+    }
+
+    pub async fn set_is_template(
+        &self,
+        id: &str,
+        is_template: bool,
+    ) -> Result<PageMeta, DomainError> {
+        let res = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.pages.set_is_template(id, is_template).await?
+        };
+        self.notify_workspace_mutated().await;
+        Ok(res)
+    }
+
+    pub async fn create_page_from_template(
+        &self,
+        input: CreateFromTemplateInput,
+    ) -> Result<PageMeta, DomainError> {
+        let fallback_date = chrono::Local::now().date_naive();
+        let res = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.pages.create_from_template(&input, fallback_date).await?
+        };
+        self.notify_workspace_mutated().await;
+        Ok(res)
+    }
+
+    pub async fn apply_template_to_page(
+        &self,
+        input: ApplyTemplateInput,
+    ) -> Result<PageDetail, DomainError> {
+        let fallback_date = chrono::Local::now().date_naive();
+        let res = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.pages.apply_template_to_page(&input, fallback_date).await?
+        };
+        self.notify_workspace_mutated().await;
+        Ok(res)
+    }
+
+    pub async fn clone_builtin_template(&self, template_id: &str) -> Result<PageMeta, DomainError> {
+        let res = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.pages.clone_builtin_template(template_id).await?
+        };
+        self.notify_workspace_mutated().await;
+        Ok(res)
+    }
+
+    pub async fn save_page_as_template(&self, page_id: &str) -> Result<PageMeta, DomainError> {
+        let res = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            rt.pages.save_page_as_template(page_id).await?
         };
         self.notify_workspace_mutated().await;
         Ok(res)

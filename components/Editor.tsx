@@ -3,13 +3,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
+  ArrowRight,
   ArrowUpRight,
   Check,
   CheckSquare,
   ChevronRight,
   Cloud,
   CloudOff,
-  FileText,
+  LayoutTemplate,
   Link2,
   List,
   MoveHorizontal,
@@ -45,8 +46,12 @@ import { useTasks } from "@/store/useTasks";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
 import { useAiCapture } from "@/store/useAiCapture";
 import { editorRemote } from "@/lib/editor/editorRemote";
-import { getMizeClient } from "@/src/client";
+import { formatLucideIconValue, LUCIDE_ICON_ITEMS } from "@/lib/pages/icons";
+import { getLocalTemplateDateContext, loadBuiltinTemplates } from "@/lib/templates/vars";
+import { getMizeClient, type BuiltinTemplate, type PageDetail } from "@/src/client";
 import { CaptureOverlay } from "./CaptureOverlay";
+import { PageIcon } from "./PageIcon";
+import type { TemplatePickerRequest } from "./TemplatePickerModal";
 import { PageTasksSection } from "./tasks/PageTasksSection";
 import { todayYmd } from "@/lib/tasks/selectors";
 import {
@@ -57,7 +62,7 @@ import {
 } from "@/lib/page-width";
 import { useTheme } from "@/lib/theme";
 import { decideBodyApply, decideTitleApply } from "@/lib/pages/editor-sync";
-import { backlinksOf, searchPages, validParentCandidates } from "@/lib/pages/selectors";
+import { backlinksOf, searchPages, templatePages, validParentCandidates } from "@/lib/pages/selectors";
 import { extractToc, type TocItem } from "@/lib/pages/toc";
 
 function AskAiToolbarButton() {
@@ -233,11 +238,11 @@ function PageCardView({ block }: { block: { id: string; props: { pageId: string;
       className="group flex w-full items-center gap-2.5 rounded-lg border border-zinc-200/80 bg-zinc-50/70 px-3 py-2 transition hover:border-zinc-300 hover:bg-zinc-100/80 dark:border-white/[0.08] dark:bg-white/[0.03] dark:hover:border-white/[0.14] dark:hover:bg-white/[0.06]"
     >
       <span aria-hidden className="flex w-4 shrink-0 items-center justify-center">
-        {info.icon ? (
-          <span className="text-sm leading-none">{info.icon}</span>
-        ) : (
-          <FileText className="h-4 w-4 text-zinc-400 dark:text-zinc-500" strokeWidth={1.75} />
-        )}
+        <PageIcon
+          icon={info.icon}
+          className="h-4 w-4 text-zinc-400 dark:text-zinc-500"
+          emojiClassName="text-sm leading-none"
+        />
       </span>
       <button
         type="button"
@@ -311,6 +316,28 @@ interface Toast {
 
 const AUTOSAVE_MS = 800;
 
+function isBlockNoteDocEmpty(
+  blocks: ReadonlyArray<{ type?: string; content?: unknown; children?: unknown[] }>
+): boolean {
+  if (blocks.length === 0) return true;
+  if (blocks.length > 1) return false;
+  const first = blocks[0];
+  if (first.type !== "paragraph") return false;
+  if (Array.isArray(first.children) && first.children.length > 0) return false;
+  if (!first.content) return true;
+  if (Array.isArray(first.content)) {
+    return first.content.every(
+      (item) =>
+        typeof item === "object" &&
+        item !== null &&
+        "text" in item &&
+        typeof (item as { text?: unknown }).text === "string" &&
+        (item as { text: string }).text.length === 0
+    );
+  }
+  return false;
+}
+
 const ICON_PRESETS = [
   "📄", "📝", "📌", "💡", "🚀", "🎯", "✅", "📅",
   "📋", "🔍", "📚", "💼", "🎨", "🛠", "🧪", "📊",
@@ -322,11 +349,13 @@ export function Editor({
   leftCollapsed = false,
   onOpenLeft,
   windowControls,
+  onOpenTemplatePicker,
 }: {
   pageId: string;
   leftCollapsed?: boolean;
   onOpenLeft?: () => void;
   windowControls?: ReactNode;
+  onOpenTemplatePicker?: (req?: TemplatePickerRequest) => void;
 }) {
   const { pages, trash, refresh, select } = usePages();
   const { effective: effectiveTheme } = useTheme();
@@ -334,6 +363,7 @@ export function Editor({
   const [title, setTitle] = useState("");
   const [icon, setIcon] = useState<string | undefined>(undefined);
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
+  const [iconTab, setIconTab] = useState<"lucide" | "emoji">("lucide");
   const [customIcon, setCustomIcon] = useState("");
   const [backlinksOpen, setBacklinksOpen] = useState(true);
   const [tocItems, setTocItems] = useState<TocItem[]>([]);
@@ -349,6 +379,9 @@ export function Editor({
   const [titleNotice, setTitleNotice] = useState<string | null>(null);
   const [cardDeleteTarget, setCardDeleteTarget] = useState<{ blockId: string; childId: string; title: string } | null>(null);
   const [togglingNoSync, setTogglingNoSync] = useState(false);
+  const [bodyEmpty, setBodyEmpty] = useState(false);
+  const [builtinTemplates, setBuiltinTemplates] = useState<BuiltinTemplate[]>([]);
+  const [applyingTemplate, setApplyingTemplate] = useState(false);
 
   const editor = useCreateBlockNote({
     schema,
@@ -405,6 +438,8 @@ export function Editor({
   });
   const dirtyRef = useRef(false);
   const suppressChangeRef = useRef(false);
+  const suppressSaveForApplyRef = useRef(false);
+  const wasDirtyBeforeApplyRef = useRef(false);
   const pendingAiRef = useRef<string | null>(null);
   const pendingTitleRef = useRef<string | null>(null);
   const titleFocusedRef = useRef(false);
@@ -469,7 +504,7 @@ export function Editor({
   const saveNow = useCallback(async () => {
     const id = pageIdRef.current;
     const ed = editorRef.current;
-    if (!ed || !id) return;
+    if (!ed || !id || suppressSaveForApplyRef.current) return;
     if (timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
@@ -492,6 +527,7 @@ export function Editor({
       if (bodyChanged) payload.body = body;
       if (payload.title !== undefined || payload.body !== undefined) {
         const savedMeta = await getMizeClient().updatePage(id, payload);
+        if (suppressSaveForApplyRef.current || pageIdRef.current !== id) return;
         prev.title = titleRef.current;
         prev.body = body;
         if (savedMeta?.updated) prev.updated = savedMeta.updated;
@@ -552,6 +588,8 @@ export function Editor({
   useEffect(() => {
     const seq = ++seqRef.current;
     let cancelled = false;
+    suppressSaveForApplyRef.current = false;
+    wasDirtyBeforeApplyRef.current = false;
     setSaveStatus("loading");
     setLoadError(null);
     setToast(null);
@@ -569,8 +607,12 @@ export function Editor({
         const blocks = blocksFromBody(editor, getMizeClient().toDisplayBody(detail.body, pageId));
         // The programmatic replace must not count as a user edit — otherwise
         // every page open would rewrite (normalize) the body on the server.
-        suppressChangeRef.current = true;
-        if (blocks.length > 0) editor.replaceBlocks(editor.document, blocks);
+        if (blocks.length > 0) {
+          suppressChangeRef.current = true;
+          editor.replaceBlocks(editor.document, blocks);
+        } else {
+          suppressChangeRef.current = false;
+        }
         const cards: string[] = [];
         for (const s of splitBody(detail.body)) if (s.kind === "card") cards.push(s.id);
         lastSavedRef.current = {
@@ -581,6 +623,7 @@ export function Editor({
         };
         setDiskChange(null);
         dirtyRef.current = false;
+        setBodyEmpty(detail.body.trim().length === 0);
         setTocItems(extractToc(editor.document as unknown as Parameters<typeof extractToc>[0]));
         setSaveStatus("saved");
       } catch (e) {
@@ -593,7 +636,7 @@ export function Editor({
     // Flush a pending autosave of this page on unmount (best effort).
     return () => {
       cancelled = true;
-      if (dirtyRef.current && pageIdRef.current === pageId) {
+      if (dirtyRef.current && !suppressSaveForApplyRef.current && pageIdRef.current === pageId) {
         if (timerRef.current) {
           clearTimeout(timerRef.current);
           timerRef.current = null;
@@ -609,6 +652,15 @@ export function Editor({
   useEffect(() => {
     const off = editor.onChange(() => {
       setTocItems(extractToc(editor.document as unknown as Parameters<typeof extractToc>[0]));
+      setBodyEmpty(
+        isBlockNoteDocEmpty(
+          editor.document as unknown as ReadonlyArray<{
+            type?: string;
+            content?: unknown;
+            children?: unknown[];
+          }>
+        )
+      );
       if (suppressChangeRef.current) {
         suppressChangeRef.current = false;
         return;
@@ -662,6 +714,7 @@ export function Editor({
     for (const s of splitBody(d.body)) if (s.kind === "card") cards.push(s.id);
     lastSavedRef.current = { title: d.title, body: d.body, cardIds: cards, updated: d.updated };
     dirtyRef.current = false;
+    setBodyEmpty(d.body.trim().length === 0);
     setTocItems(extractToc(editor.document as unknown as Parameters<typeof extractToc>[0]));
     setSaveStatus("saved");
     void refresh();
@@ -702,6 +755,7 @@ export function Editor({
       const titlePending = titleRef.current !== lastSavedRef.current.title;
       dirtyRef.current = titlePending;
       setDiskChange(null);
+      setBodyEmpty(body.trim().length === 0);
       setTocItems(extractToc(ed.document as unknown as Parameters<typeof extractToc>[0]));
       if (titlePending) {
         scheduleSave();
@@ -895,7 +949,14 @@ export function Editor({
         .filter((p) => p.id !== pageIdRef.current)
         .slice(0, 8)
         .map((p) => ({
-          title: `${p.icon || "📄"} ${p.title}`,
+          title: p.title,
+          icon: (
+            <PageIcon
+              icon={p.icon}
+              className="h-4 w-4 text-zinc-500 dark:text-zinc-400"
+              emojiClassName="text-sm leading-none"
+            />
+          ),
           subtext: `Liên kết tới trang (${p.id})`,
           aliases: ["link", "wiki"],
           group: "Liên kết trang",
@@ -908,7 +969,8 @@ export function Editor({
   const getSlashItems = useCallback(
     async (query: string): Promise<DefaultReactSuggestionItem[]> => {
       const defaults = getDefaultReactSlashMenuItems(editor);
-      const pageMatch = query.match(/^page(?:\s+(.*))?$/i);
+      const currentIsTemplate = Boolean(pages[pageIdRef.current]?.isTemplate);
+      const pageMatch = !currentIsTemplate ? query.match(/^page(?:\s+(.*))?$/i) : null;
       if (pageMatch) {
         const label = (pageMatch[1] ?? "").trim() || "Trang mới";
         return [
@@ -992,20 +1054,24 @@ export function Editor({
             );
           },
         },
-        {
-          title: "Tạo trang con mới (/page)",
-          subtext: "Tạo folder con + thẻ page tại đây",
-          aliases: ["page", "trang con", "subpage"],
-          group: "Trang",
-          onItemClick: () => {
-            void createChildPage("Trang mới");
-          },
-        },
+        ...(currentIsTemplate
+          ? []
+          : [
+              {
+                title: "Tạo trang con mới (/page)",
+                subtext: "Tạo folder con + thẻ page tại đây",
+                aliases: ["page", "trang con", "subpage"],
+                group: "Trang",
+                onItemClick: () => {
+                  void createChildPage("Trang mới");
+                },
+              },
+            ]),
         ...linkCandidates("").slice(0, 3).map((item) => ({ ...item, group: "Trang" })),
       ];
       return filterSuggestionItems([...customItems, ...defaults], query);
     },
-    [editor, createChildPage, linkCandidates, showInfo]
+    [editor, createChildPage, linkCandidates, showInfo, pages]
   );
 
   const getWikiLinkItems = useCallback(
@@ -1045,10 +1111,12 @@ export function Editor({
 
   // ---- header data -----------------------------------------------------------
 
-  // R-T9-orphan-ui: dangling parentId (parent trashed, page kept).
+  // R-T9-orphan-ui: dangling parentId (parent trashed or turned into template).
   const orphanParentId = (() => {
     const m = pages[pageId];
-    if (!m || m.parentId === "root" || pages[m.parentId]) return null;
+    if (!m || m.parentId === "root" || m.isTemplate) return null;
+    const parent = pages[m.parentId];
+    if (parent && !parent.isTemplate) return null;
     return m.parentId;
   })();
 
@@ -1087,6 +1155,150 @@ export function Editor({
   );
 
   const noSync = Boolean(pages[pageId]?.noSync);
+  const isTemplate = Boolean(pages[pageId]?.isTemplate);
+  const customTemplateCount = useMemo(() => templatePages(pages).length, [pages]);
+
+  useEffect(() => {
+    if (isTemplate || !bodyEmpty || builtinTemplates.length > 0) return;
+    let cancelled = false;
+    void loadBuiltinTemplates(getMizeClient())
+      .then((list) => {
+        if (!cancelled) setBuiltinTemplates(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isTemplate, bodyEmpty, builtinTemplates.length]);
+
+  const applyTemplateDetail = useCallback(
+    (detail: PageDetail) => {
+      const ed = editorRef.current;
+      if (!ed || pageIdRef.current !== detail.meta.id) return;
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      suppressSaveForApplyRef.current = false;
+      wasDirtyBeforeApplyRef.current = false;
+      pendingAiRef.current = null;
+      setPendingAi(null);
+      pendingTitleRef.current = null;
+      setTitleNotice(null);
+      setDiskChange(null);
+
+      titleRef.current = detail.meta.title;
+      setTitle(detail.meta.title);
+      setIcon(detail.meta.icon);
+
+      const blocks = blocksFromBody(ed, getMizeClient().toDisplayBody(detail.body, detail.meta.id));
+      suppressChangeRef.current = true;
+      ed.replaceBlocks(ed.document, blocks.length > 0 ? blocks : [{ type: "paragraph" }]);
+
+      const cards: string[] = [];
+      for (const s of splitBody(detail.body)) if (s.kind === "card") cards.push(s.id);
+      lastSavedRef.current = {
+        title: detail.meta.title,
+        body: detail.body,
+        cardIds: cards,
+        updated: detail.meta.updated ?? "",
+      };
+      dirtyRef.current = false;
+      setBodyEmpty(detail.body.trim().length === 0);
+      setTocItems(extractToc(ed.document as unknown as Parameters<typeof extractToc>[0]));
+      setSavedAt(new Date());
+      setSaveStatus("saved");
+    },
+    [blocksFromBody]
+  );
+
+  useEffect(() => {
+    const onTemplateApplying = (ev: Event) => {
+      const targetId = (ev as CustomEvent<{ pageId?: string }>).detail?.pageId;
+      if (!targetId || targetId !== pageIdRef.current) return;
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      wasDirtyBeforeApplyRef.current = dirtyRef.current;
+      dirtyRef.current = false;
+      suppressSaveForApplyRef.current = true;
+    };
+    const onTemplateApplyFailed = (ev: Event) => {
+      const targetId = (ev as CustomEvent<{ pageId?: string }>).detail?.pageId;
+      if (!targetId || targetId !== pageIdRef.current) return;
+      suppressSaveForApplyRef.current = false;
+      if (wasDirtyBeforeApplyRef.current) {
+        wasDirtyBeforeApplyRef.current = false;
+        dirtyRef.current = true;
+        scheduleSave();
+      }
+    };
+    const onTemplateApplied = (ev: Event) => {
+      const detail = (ev as CustomEvent<PageDetail>).detail;
+      if (detail?.meta?.id === pageIdRef.current) {
+        applyTemplateDetail(detail);
+      }
+    };
+    window.addEventListener("mize:page-template-applying", onTemplateApplying);
+    window.addEventListener("mize:page-template-apply-failed", onTemplateApplyFailed);
+    window.addEventListener("mize:page-template-applied", onTemplateApplied);
+    return () => {
+      window.removeEventListener("mize:page-template-applying", onTemplateApplying);
+      window.removeEventListener("mize:page-template-apply-failed", onTemplateApplyFailed);
+      window.removeEventListener("mize:page-template-applied", onTemplateApplied);
+    };
+  }, [applyTemplateDetail, scheduleSave]);
+
+  const handleQuickApplyBuiltin = useCallback(
+    async (tpl: BuiltinTemplate) => {
+      const id = pageIdRef.current;
+      const applyFn = getMizeClient().applyTemplateToPage;
+      if (!id || !applyFn || applyingTemplate) return;
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      const wasDirty = dirtyRef.current;
+      dirtyRef.current = false;
+      suppressSaveForApplyRef.current = true;
+      setApplyingTemplate(true);
+      try {
+        const ctx = getLocalTemplateDateContext();
+        const typedTitle = titleRef.current.trim();
+        const customTitle = typedTitle && typedTitle !== "Trang mới" ? typedTitle : undefined;
+        const detail = await applyFn({
+          pageId: id,
+          kind: "builtin",
+          templateId: tpl.id,
+          ...(customTitle ? { title: customTitle } : {}),
+          localDate: ctx.localDate,
+          weekLabel: ctx.weekLabel,
+        });
+        applyTemplateDetail(detail);
+        await refresh();
+      } catch (e) {
+        suppressSaveForApplyRef.current = false;
+        if (wasDirty) {
+          dirtyRef.current = true;
+          scheduleSave();
+        }
+        showInfo((e as Error).message);
+      } finally {
+        setApplyingTemplate(false);
+      }
+    },
+    [applyingTemplate, applyTemplateDetail, refresh, scheduleSave, showInfo]
+  );
+
+  useEffect(() => {
+    if (!iconPickerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIconPickerOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [iconPickerOpen]);
 
   const toggleNoSync = useCallback(async () => {
     const id = pageIdRef.current;
@@ -1116,7 +1328,7 @@ export function Editor({
     while (cur && cur.parentId !== "root" && !guard.has(cur.id)) {
       guard.add(cur.id);
       const parent = pages[cur.parentId];
-      if (!parent) break;
+      if (!parent || parent.isTemplate) break;
       chain.unshift(parent);
       cur = parent;
     }
@@ -1286,6 +1498,37 @@ export function Editor({
           ref={editorCaptureRef}
           className={`mx-auto w-full ${pageWidthContainerClass(pageWidthPref)} px-4 pb-28 pt-6 transition-[max-width] duration-200 sm:px-10 sm:pt-10 md:px-14`}
         >
+          {isTemplate && (
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200/80 bg-zinc-50/90 px-4 py-2.5 text-xs dark:border-white/[0.08] dark:bg-white/[0.04]">
+              <div className="min-w-0 flex-1 text-zinc-700 dark:text-zinc-200">
+                <span className="font-semibold">Đang chỉnh sửa khuôn mẫu</span>
+                <span className="ml-2 text-zinc-500 dark:text-zinc-400">
+                  Chỉ dùng để chỉnh cấu trúc mẫu — bấm “Dùng mẫu này” để tạo ghi chú mới. Hỗ trợ{" "}
+                  <code className="font-mono">{"{{date}}"}</code>,{" "}
+                  <code className="font-mono">{"{{week}}"}</code>,{" "}
+                  <code className="font-mono">{"{{title}}"}</code>
+                </span>
+              </div>
+              {onOpenTemplatePicker && (
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenTemplatePicker({
+                        initialSelectedKey: `custom:${pageId}`,
+                        targetParentId: "root",
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
+                  >
+                    <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    Dùng mẫu này
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           <div data-mize-capture-block="title" className="relative flex items-center gap-2.5">
             <button
               type="button"
@@ -1294,11 +1537,12 @@ export function Editor({
               title="Đổi biểu tượng trang"
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 active:scale-95 dark:text-zinc-500 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
             >
-              {icon || pages[pageId]?.icon ? (
-                <span className="text-[26px] leading-none">{icon || pages[pageId]?.icon}</span>
-              ) : (
-                <FileText className="h-6 w-6" strokeWidth={1.5} />
-              )}
+              <PageIcon
+                icon={icon || pages[pageId]?.icon}
+                className="h-6 w-6 text-zinc-500 dark:text-zinc-400"
+                emojiClassName="text-[26px] leading-none"
+                strokeWidth={1.5}
+              />
             </button>
             <input
               value={title}
@@ -1330,48 +1574,157 @@ export function Editor({
                   aria-label="Chọn biểu tượng"
                   className="absolute left-0 top-11 z-20 w-64 animate-pop-in rounded-xl border border-zinc-200/90 bg-white p-3 shadow-popover dark:border-white/[0.1] dark:bg-[#1b1b1f]"
                 >
-                  <div className="grid grid-cols-8 gap-1">
-                    {ICON_PRESETS.map((em) => (
+                  <div className="mb-2.5 flex items-center justify-between gap-2">
+                    <div className="inline-flex rounded-lg border border-zinc-200/80 bg-zinc-50 p-0.5 dark:border-white/[0.08] dark:bg-white/[0.04]">
                       <button
-                        key={em}
                         type="button"
-                        onClick={() => void applyIcon(em)}
-                        className="rounded-md p-1 text-lg transition hover:bg-zinc-100 dark:hover:bg-white/[0.08]"
+                        onClick={() => setIconTab("lucide")}
+                        className={`rounded-md px-2 py-0.5 text-xs font-medium transition ${
+                          iconTab === "lucide"
+                            ? "bg-white text-zinc-900 shadow-soft dark:bg-white/[0.1] dark:text-zinc-100"
+                            : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400"
+                        }`}
                       >
-                        {em}
+                        Biểu tượng
                       </button>
-                    ))}
-                  </div>
-                  <div className="mt-2.5 flex gap-1">
-                    <input
-                      value={customIcon}
-                      onChange={(e) => setCustomIcon(e.target.value)}
-                      placeholder="Emoji khác…"
-                      aria-label="Emoji tùy chọn"
-                      className="min-w-0 flex-1 rounded-md border border-zinc-200 bg-transparent px-2 py-1 text-xs outline-none focus:border-indigo-400 dark:border-white/[0.1]"
-                    />
-                    <button
-                      type="button"
-                      disabled={!customIcon.trim()}
-                      onClick={() => void applyIcon(customIcon.trim())}
-                      className="rounded-md border border-zinc-200 px-2 py-1 text-xs transition hover:bg-zinc-100 disabled:opacity-40 dark:border-white/[0.1] dark:hover:bg-white/[0.07]"
-                    >
-                      Đặt
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => setIconTab("emoji")}
+                        className={`rounded-md px-2 py-0.5 text-xs font-medium transition ${
+                          iconTab === "emoji"
+                            ? "bg-white text-zinc-900 shadow-soft dark:bg-white/[0.1] dark:text-zinc-100"
+                            : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400"
+                        }`}
+                      >
+                        Emoji
+                      </button>
+                    </div>
                     {(icon || pages[pageId]?.icon) && (
                       <button
                         type="button"
                         onClick={() => void applyIcon(null)}
-                        className="rounded-md px-2 py-1 text-xs text-red-600 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
+                        className="rounded-md px-2 py-0.5 text-xs text-red-600 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
                       >
                         Xóa
                       </button>
                     )}
                   </div>
+                  {iconTab === "lucide" ? (
+                    <div className="grid grid-cols-5 gap-1">
+                      {LUCIDE_ICON_ITEMS.map((item) => {
+                        const Comp = item.component;
+                        const active = (icon || pages[pageId]?.icon) === formatLucideIconValue(item.key);
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            title={item.label}
+                            aria-label={item.label}
+                            aria-pressed={active}
+                            onClick={() => void applyIcon(formatLucideIconValue(item.key))}
+                            className={`flex h-9 w-full items-center justify-center rounded-md transition ${
+                              active
+                                ? "bg-zinc-100 text-zinc-900 ring-1 ring-zinc-300 dark:bg-white/[0.12] dark:text-zinc-100 dark:ring-white/[0.2]"
+                                : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+                            }`}
+                          >
+                            <Comp className="h-4 w-4" strokeWidth={1.75} />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-8 gap-1">
+                        {ICON_PRESETS.map((em) => (
+                          <button
+                            key={em}
+                            type="button"
+                            onClick={() => void applyIcon(em)}
+                            className="rounded-md p-1 text-lg transition hover:bg-zinc-100 dark:hover:bg-white/[0.08]"
+                          >
+                            {em}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="mt-2.5 flex gap-1">
+                        <input
+                          value={customIcon}
+                          onChange={(e) => setCustomIcon(e.target.value)}
+                          placeholder="Emoji khác…"
+                          aria-label="Emoji tùy chọn"
+                          className="min-w-0 flex-1 rounded-md border border-zinc-200 bg-transparent px-2 py-1 text-xs outline-none focus:border-indigo-400 dark:border-white/[0.1]"
+                        />
+                        <button
+                          type="button"
+                          disabled={!customIcon.trim()}
+                          onClick={() => void applyIcon(customIcon.trim())}
+                          className="rounded-md border border-zinc-200 px-2 py-1 text-xs transition hover:bg-zinc-100 disabled:opacity-40 dark:border-white/[0.1] dark:hover:bg-white/[0.07]"
+                        >
+                          Đặt
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               </>
             )}
           </div>
+
+          {!loadError &&
+            saveStatus !== "loading" &&
+            !isTemplate &&
+            bodyEmpty &&
+            builtinTemplates.length > 0 && (
+              <section
+                aria-label="Bắt đầu nhanh từ mẫu"
+                className="mt-4 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-white/[0.08] dark:bg-white/[0.03]"
+              >
+                <p className="mb-2 text-xs text-zinc-500 dark:text-zinc-400">
+                  <span className="font-semibold text-zinc-700 dark:text-zinc-200">
+                    Bắt đầu nhanh từ mẫu
+                  </span>{" "}
+                  — hoặc gõ trực tiếp bên dưới để ẩn
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {builtinTemplates.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      disabled={applyingTemplate}
+                      title={tpl.tagline}
+                      onClick={() => void handleQuickApplyBuiltin(tpl)}
+                      className="group inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-indigo-400/60 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-50 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:border-indigo-400/50 dark:hover:bg-white/[0.08]"
+                    >
+                      <PageIcon
+                        icon={tpl.icon}
+                        className="h-3.5 w-3.5 text-zinc-400 transition group-hover:text-zinc-700 dark:text-zinc-500 dark:group-hover:text-zinc-200"
+                      />
+                      <span>{tpl.name}</span>
+                    </button>
+                  ))}
+                  {onOpenTemplatePicker && (
+                    <button
+                      type="button"
+                      disabled={applyingTemplate}
+                      onClick={() =>
+                        onOpenTemplatePicker({
+                          applyToPageId: pageId,
+                          targetParentId: pages[pageId]?.parentId ?? "root",
+                          currentTitle: titleRef.current,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-zinc-300 bg-transparent px-2.5 py-1.5 text-xs font-medium text-indigo-600 transition hover:border-indigo-400 hover:bg-indigo-50/50 disabled:opacity-50 dark:border-white/[0.14] dark:text-indigo-400 dark:hover:bg-indigo-950/30"
+                    >
+                      <LayoutTemplate className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      <span>
+                        Tất cả mẫu ({builtinTemplates.length + customTemplateCount})…
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </section>
+            )}
 
           {orphanParentId && (
             <div
@@ -1379,7 +1732,11 @@ export function Editor({
               className="mt-4 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200/90 bg-amber-50/70 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
             >
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-              <span>Trang cha đã bị xóa (cha: {orphanParentId}).</span>
+              <span>
+                {pages[orphanParentId]?.isTemplate
+                  ? "Trang cha hiện là trang mẫu — hãy chuyển trang này về thư mục khác."
+                  : `Trang cha đã bị xóa (cha: ${orphanParentId}).`}
+              </span>
               <button
                 type="button"
                 onClick={() => void reparentTo("root")}
@@ -1497,11 +1854,11 @@ export function Editor({
                       }}
                       className="group inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/80 bg-zinc-50/70 px-2.5 py-1 text-xs font-medium text-zinc-700 transition hover:border-zinc-300 hover:bg-zinc-100 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-300 dark:hover:border-white/[0.14] dark:hover:bg-white/[0.06]"
                     >
-                      {b.icon ? (
-                        <span className="text-xs leading-none">{b.icon}</span>
-                      ) : (
-                        <FileText className="h-3 w-3 text-zinc-400" strokeWidth={1.75} />
-                      )}
+                      <PageIcon
+                        icon={b.icon}
+                        className="h-3 w-3 text-zinc-400"
+                        emojiClassName="text-xs leading-none"
+                      />
                       <span className="max-w-[200px] truncate">{b.title}</span>
                       <ArrowUpRight className="h-3 w-3 text-zinc-400 opacity-60 group-hover:opacity-100" strokeWidth={1.75} />
                     </button>

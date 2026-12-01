@@ -52,7 +52,7 @@ impl IndexCache for SqliteIndexCache {
             {
                 let mut stmt = guard
                     .prepare(
-                        "SELECT id, title, folder, parent_id, updated_at, icon, no_sync
+                        "SELECT id, title, folder, parent_id, updated_at, icon, no_sync, is_template
                          FROM pages",
                     )
                     .map_err(db_err)?;
@@ -68,6 +68,7 @@ impl IndexCache for SqliteIndexCache {
                             updated: row.get(4)?,
                             icon: row.get(5)?,
                             no_sync: row.get::<_, i64>(6)? != 0,
+                            is_template: row.get::<_, i64>(7)? != 0,
                         })
                     })
                     .map_err(db_err)?;
@@ -113,7 +114,7 @@ impl IndexCache for SqliteIndexCache {
             let guard = conn.lock().unwrap();
             let meta: Option<PageMeta> = guard
                 .query_row(
-                    "SELECT id, title, folder, parent_id, updated_at, icon, no_sync
+                    "SELECT id, title, folder, parent_id, updated_at, icon, no_sync, is_template
                      FROM pages WHERE id = ?1",
                     params![pid],
                     |row| {
@@ -126,6 +127,7 @@ impl IndexCache for SqliteIndexCache {
                             links_out: Vec::new(),
                             icon: row.get(5)?,
                             no_sync: row.get::<_, i64>(6)? != 0,
+                            is_template: row.get::<_, i64>(7)? != 0,
                         })
                     },
                 )
@@ -160,8 +162,8 @@ impl IndexCache for SqliteIndexCache {
             let mut guard = conn.lock().unwrap();
             let tx = guard.transaction().map_err(db_err)?;
             tx.execute(
-                "INSERT INTO pages(id, title, title_folded, folder, parent_id, created_at, updated_at, icon, no_sync)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "INSERT INTO pages(id, title, title_folded, folder, parent_id, created_at, updated_at, icon, no_sync, is_template)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(id) DO UPDATE SET
                    title = excluded.title,
                    title_folded = excluded.title_folded,
@@ -169,7 +171,8 @@ impl IndexCache for SqliteIndexCache {
                    parent_id = excluded.parent_id,
                    updated_at = excluded.updated_at,
                    icon = excluded.icon,
-                   no_sync = excluded.no_sync",
+                   no_sync = excluded.no_sync,
+                   is_template = excluded.is_template",
                 params![
                     meta.id,
                     meta.title,
@@ -179,7 +182,8 @@ impl IndexCache for SqliteIndexCache {
                     meta.updated,
                     meta.updated,
                     meta.icon,
-                    i64::from(meta.no_sync)
+                    i64::from(meta.no_sync),
+                    i64::from(meta.is_template)
                 ],
             )
             .map_err(db_err)?;
@@ -322,6 +326,7 @@ impl IndexCache for SqliteIndexCache {
                             links_out,
                             icon: fm.icon,
                             no_sync: fm.no_sync,
+                            is_template: fm.is_template,
                         },
                         created_at: fm.created,
                         title_folded,
@@ -365,8 +370,8 @@ impl IndexCache for SqliteIndexCache {
                 let mut stmt_page = tx
                     .prepare(
                         "INSERT OR REPLACE INTO pages
-                         (id, title, title_folded, folder, parent_id, created_at, updated_at, icon, no_sync)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                         (id, title, title_folded, folder, parent_id, created_at, updated_at, icon, no_sync, is_template)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     )
                     .map_err(db_err)?;
                 let mut stmt_link = tx
@@ -391,7 +396,8 @@ impl IndexCache for SqliteIndexCache {
                             sp.created_at,
                             sp.meta.updated,
                             sp.meta.icon,
-                            i64::from(sp.meta.no_sync)
+                            i64::from(sp.meta.no_sync),
+                            i64::from(sp.meta.is_template)
                         ])
                         .map_err(db_err)?;
                     for target in &sp.meta.links_out {
