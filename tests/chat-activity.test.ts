@@ -563,6 +563,16 @@ describe("task tools in chat-activity", () => {
         hasSelection: true,
         selectionIntent: "extract_tasks",
         loadingSession: false,
+        hasKey: null,
+        sessionBusy: false,
+      })
+    ).toBe("wait");
+
+    expect(
+      decideQueuedSelectionAction({
+        hasSelection: true,
+        selectionIntent: "extract_tasks",
+        loadingSession: false,
         hasKey: true,
         sessionBusy: false,
       })

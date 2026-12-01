@@ -127,7 +127,6 @@ export async function executeContentDiffAccept(
     });
     runtime.setProposalDecision(toolCallId, {
       status: "accepted",
-      appliedBody: proposal.newBody,
       ...(res.updated ? { appliedUpdated: res.updated } : {}),
     });
     return { ok: true };
@@ -159,7 +158,6 @@ export async function executeContentDiffUndo(
     );
     runtime.setProposalDecision(toolCallId, {
       status: "undone",
-      appliedBody: proposal.prevBody,
     });
     return { ok: true };
   } catch (e) {

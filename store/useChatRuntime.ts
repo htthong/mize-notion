@@ -34,7 +34,6 @@ export interface ProposalDecision {
   status: "accepted" | "rejected" | "undone";
   appliedCount?: number;
   appliedRecords?: AppliedPlanRecord[];
-  appliedBody?: string;
   appliedUpdated?: string;
   error?: string;
 }
@@ -92,7 +91,6 @@ export function loadPersistedToolDecisions(
             ...(Array.isArray(d?.appliedRecords)
               ? { appliedRecords: d.appliedRecords as AppliedPlanRecord[] }
               : {}),
-            ...(typeof d?.appliedBody === "string" ? { appliedBody: d.appliedBody } : {}),
             ...(typeof d?.appliedUpdated === "string" ? { appliedUpdated: d.appliedUpdated } : {}),
             ...(typeof d?.error === "string" ? { error: d.error } : {}),
           };
@@ -117,7 +115,13 @@ export function savePersistedToolDecisions(
     const undoneIds = Object.keys(state.undoneToolCallIds).slice(-MAX_PERSISTED_UNDONE_IDS);
     const decisions: Record<string, ProposalDecision> = {};
     for (const [k, v] of Object.entries(state.proposalDecisions).slice(-MAX_PERSISTED_DECISIONS)) {
-      decisions[k] = v;
+      decisions[k] = {
+        status: v.status,
+        ...(typeof v.appliedCount === "number" ? { appliedCount: v.appliedCount } : {}),
+        ...(Array.isArray(v.appliedRecords) ? { appliedRecords: v.appliedRecords } : {}),
+        ...(typeof v.appliedUpdated === "string" ? { appliedUpdated: v.appliedUpdated } : {}),
+        ...(typeof v.error === "string" ? { error: v.error } : {}),
+      };
     }
     storage.setItem(TOOL_DECISIONS_STORAGE_KEY, JSON.stringify({ undoneIds, decisions }));
   } catch {
@@ -497,6 +501,7 @@ interface ChatRuntimeState {
   removeSessionState: (sessionId: string) => void;
   deleteSessionRuntime: (sessionId: string) => Promise<void>;
   clearRuntimeError: () => void;
+  clearSessionError: (sessionId: string) => void;
   resetRuntimeForTests: () => void;
 }
 
@@ -1152,6 +1157,27 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
       if (get().lastRuntimeError !== null) {
         set({ lastRuntimeError: null });
       }
+    },
+
+    clearSessionError: (sessionId) => {
+      if (!sessionId) return;
+      set((state) => {
+        const cur = state.sessions[sessionId];
+        if (!cur || (cur.error === undefined && cur.status !== "error")) {
+          return state;
+        }
+        return {
+          sessions: {
+            ...state.sessions,
+            [sessionId]: {
+              ...cur,
+              error: undefined,
+              status: cur.status === "error" ? "ready" : cur.status,
+              lastTouchedAt: Date.now(),
+            },
+          },
+        };
+      });
     },
 
     resetRuntimeForTests: () => {

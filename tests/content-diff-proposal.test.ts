@@ -46,7 +46,11 @@ import {
 import type { PageMeta } from "../lib/pages/types";
 import { resetMizeClient, setMizeClient, tauriClient } from "../src/client";
 import type { ChatToolInvocation, ChatUiMessage, PageDetail } from "../src/client/MizeClient";
-import { useChatRuntime } from "../store/useChatRuntime";
+import {
+  loadPersistedToolDecisions,
+  savePersistedToolDecisions,
+  useChatRuntime,
+} from "../store/useChatRuntime";
 import { useNotifications } from "../store/useNotifications";
 import { usePages } from "../store/usePages";
 import { useWorkspaceView } from "../store/useWorkspaceView";
@@ -196,15 +200,57 @@ describe("ContentDiffProposalCard & BL-06 helpers", () => {
     const res = await executeContentDiffAccept("tc_diff_1", proposal);
     expect(res).toEqual({ ok: true });
     expect(useChatRuntime.getState().proposalDecisions["tc_diff_1"]?.status).toBe("accepted");
-    expect(useChatRuntime.getState().proposalDecisions["tc_diff_1"]?.appliedBody).toBe("Mới");
     expect(useChatRuntime.getState().proposalDecisions["tc_diff_1"]?.appliedUpdated).toBe(
       "2026-12-01T10:02:00Z"
+    );
+    expect("appliedBody" in (useChatRuntime.getState().proposalDecisions["tc_diff_1"] ?? {})).toBe(
+      false
     );
 
     const undoRes = await executeContentDiffUndo("tc_diff_1", proposal);
     expect(undoRes).toEqual({ ok: true });
     expect(useChatRuntime.getState().proposalDecisions["tc_diff_1"]?.status).toBe("undone");
-    expect(useChatRuntime.getState().proposalDecisions["tc_diff_1"]?.appliedBody).toBe("Cũ");
+    expect("appliedBody" in (useChatRuntime.getState().proposalDecisions["tc_diff_1"] ?? {})).toBe(
+      false
+    );
+  });
+
+  it("savePersistedToolDecisions persists lightweight metadata without appliedBody note text", () => {
+    let savedRaw = "";
+    const fakeStorage = {
+      setItem: (_key: string, value: string) => {
+        savedRaw = value;
+      },
+      getItem: () => savedRaw || null,
+    };
+
+    savePersistedToolDecisions(
+      {
+        undoneToolCallIds: {},
+        proposalDecisions: {
+          tc_heavy: {
+            status: "accepted",
+            appliedUpdated: "2026-12-01T10:02:00Z",
+            // Simulate legacy/extra property at runtime
+            ...({ appliedBody: "PRIVATE_FULL_MARKDOWN_NOTE_BODY_SHOULD_NOT_BE_SAVED" } as Record<
+              string,
+              unknown
+            >),
+          },
+        },
+      },
+      fakeStorage
+    );
+
+    expect(savedRaw).toContain("accepted");
+    expect(savedRaw).toContain("2026-12-01T10:02:00Z");
+    expect(savedRaw).not.toContain("appliedBody");
+    expect(savedRaw).not.toContain("PRIVATE_FULL_MARKDOWN_NOTE_BODY_SHOULD_NOT_BE_SAVED");
+    const restored = loadPersistedToolDecisions(fakeStorage);
+    expect(restored.proposalDecisions.tc_heavy).toEqual({
+      status: "accepted",
+      appliedUpdated: "2026-12-01T10:02:00Z",
+    });
   });
 
   it("ContentDiffProposalCard renders diff stats, Accept/Reject, Accepted+Undo, Rejected, and Undone states", () => {
@@ -252,7 +298,7 @@ describe("ContentDiffProposalCard & BL-06 helpers", () => {
       createElement(ContentDiffProposalCard, {
         invocation: inv,
         pages,
-        decision: { status: "accepted", appliedBody: "Mục tiêu mới" },
+        decision: { status: "accepted", appliedUpdated: "2026-12-01T10:02:00Z" },
         busy: false,
         onAccept: () => {},
         onReject: () => {},

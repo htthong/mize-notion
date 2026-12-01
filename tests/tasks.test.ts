@@ -730,4 +730,82 @@ describe("tauriClient tasks IPC and events", () => {
     await useTasks.getState().updateTask("t_rep", { repeat: null });
     expect(updateTask).toHaveBeenCalledWith("t_rep", { repeat: null });
   });
+
+  it("useTasks.refresh awaits superseding refresh so toggleTask resolves with spawned recurring task", async () => {
+    const baseTask = makeTask("t_rec", {
+      title: "Họp nhóm",
+      repeat: "daily",
+      dueDate: "2026-12-01",
+    });
+    const doneTask = makeTask("t_rec", {
+      title: "Họp nhóm",
+      repeat: "daily",
+      status: "done",
+      dueDate: "2026-12-01",
+      completedAt: "2026-12-01T06:00:00.000Z",
+    });
+    const spawnedTask = makeTask("t_rec_next", {
+      title: "Họp nhóm",
+      repeat: "daily",
+      status: "todo",
+      dueDate: "2026-12-02",
+    });
+
+    useTasks.setState({ tasks: [baseTask], loading: false, error: null });
+
+    let resolveToggleList!: (items: TaskItem[]) => void;
+    let resolveEventList!: (items: TaskItem[]) => void;
+    const listTasks = vi
+      .fn<() => Promise<TaskItem[]>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveToggleList = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveEventList = resolve;
+          })
+      );
+    const toggleTask = vi.fn(async () => doneTask);
+
+    setMizeClient({
+      ...tauriClient,
+      listTasks,
+      toggleTask,
+      getNotificationSnapshot: vi.fn(async () => ({
+        unread: [],
+        missedPopup: [],
+        scheduled: [],
+      })),
+    });
+
+    const togglePromise = useTasks.getState().toggleTask("t_rec", true);
+    let toggleSettled = false;
+    void togglePromise.then(() => {
+      toggleSettled = true;
+    });
+
+    // Yield microtask so toggleTask enters refresh() (#1)
+    await Promise.resolve();
+
+    // Superseding "tasks:changed" refresh (#2) arrives before #1 completes
+    const eventPromise = useTasks.getState().refresh();
+
+    // Even if #1 returns stale list first, toggleTask waits for superseding #2
+    resolveToggleList([doneTask]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(toggleSettled).toBe(false);
+
+    resolveEventList([doneTask, spawnedTask]);
+    await Promise.all([togglePromise, eventPromise]);
+
+    expect(toggleSettled).toBe(true);
+    expect(listTasks).toHaveBeenCalledTimes(2);
+    expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(["t_rec", "t_rec_next"]);
+    expect(useTasks.getState().loading).toBe(false);
+  });
 });

@@ -483,7 +483,11 @@ function parseLinkAt(
 }
 
 /** Parses Markdown inline formatting, links, page refs, and code spans safely. */
-export function parseMarkdownInline(text: string, depth = 0): MarkdownInlineNode[] {
+export function parseMarkdownInline(
+  text: string,
+  depth = 0,
+  inLink = false
+): MarkdownInlineNode[] {
   if (!text) return [];
   if (depth >= MAX_INLINE_DEPTH) {
     return [{ type: "text", text }];
@@ -540,7 +544,7 @@ export function parseMarkdownInline(text: string, depth = 0): MarkdownInlineNode
       }
     }
 
-    if (ch === "[") {
+    if (!inLink && ch === "[") {
       const parsedLink = parseLinkAt(text, pos);
       if (parsedLink) {
         const safeHref = isSafeMarkdownHref(parsedLink.rawHref);
@@ -548,7 +552,7 @@ export function parseMarkdownInline(text: string, depth = 0): MarkdownInlineNode
           flush();
           out.push({
             type: "link",
-            label: parseMarkdownInline(parsedLink.rawLabel, depth + 1),
+            label: parseMarkdownInline(parsedLink.rawLabel, depth + 1, true),
             href: safeHref,
           });
           pos = parsedLink.nextPos;
@@ -569,7 +573,7 @@ export function parseMarkdownInline(text: string, depth = 0): MarkdownInlineNode
           children: [
             {
               type: "em",
-              children: parseMarkdownInline(text.slice(pos + 3, close), depth + 1),
+              children: parseMarkdownInline(text.slice(pos + 3, close), depth + 1, inLink),
             },
           ],
         });
@@ -584,7 +588,7 @@ export function parseMarkdownInline(text: string, depth = 0): MarkdownInlineNode
         flush();
         out.push({
           type: "strong",
-          children: parseMarkdownInline(text.slice(pos + 2, close), depth + 1),
+          children: parseMarkdownInline(text.slice(pos + 2, close), depth + 1, inLink),
         });
         pos = close + 2;
         continue;
@@ -602,7 +606,7 @@ export function parseMarkdownInline(text: string, depth = 0): MarkdownInlineNode
         flush();
         out.push({
           type: "strong",
-          children: parseMarkdownInline(text.slice(pos + 2, close), depth + 1),
+          children: parseMarkdownInline(text.slice(pos + 2, close), depth + 1, inLink),
         });
         pos = close + 2;
         continue;
@@ -615,7 +619,7 @@ export function parseMarkdownInline(text: string, depth = 0): MarkdownInlineNode
         flush();
         out.push({
           type: "del",
-          children: parseMarkdownInline(text.slice(pos + 2, close), depth + 1),
+          children: parseMarkdownInline(text.slice(pos + 2, close), depth + 1, inLink),
         });
         pos = close + 2;
         continue;
@@ -633,7 +637,7 @@ export function parseMarkdownInline(text: string, depth = 0): MarkdownInlineNode
         flush();
         out.push({
           type: "em",
-          children: parseMarkdownInline(text.slice(pos + 1, close), depth + 1),
+          children: parseMarkdownInline(text.slice(pos + 1, close), depth + 1, inLink),
         });
         pos = close + 1;
         continue;
@@ -652,7 +656,7 @@ export function parseMarkdownInline(text: string, depth = 0): MarkdownInlineNode
         flush();
         out.push({
           type: "em",
-          children: parseMarkdownInline(text.slice(pos + 1, close), depth + 1),
+          children: parseMarkdownInline(text.slice(pos + 1, close), depth + 1, inLink),
         });
         pos = close + 1;
         continue;

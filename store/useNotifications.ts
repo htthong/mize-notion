@@ -55,6 +55,7 @@ interface NotificationsStore {
   closeMissedPopup: () => Promise<void>;
   scheduleTest: (delaySecs?: number, title?: string) => Promise<ReminderItem | null>;
   openTarget: (item: ReminderItem) => void;
+  clearError: () => void;
 }
 
 const MAX_LOCAL_HISTORY = 20;
@@ -290,6 +291,12 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
     set({ aiThreadOpen: false });
     if (get().missedPopup.length > 0) {
       void get().closeMissedPopup();
+    }
+  },
+
+  clearError: () => {
+    if (get().error !== null) {
+      set({ error: null });
     }
   },
 }));

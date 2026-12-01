@@ -51,16 +51,106 @@ pub async fn fs_mkdir(
     Ok(MkdirOut { path: created })
 }
 
-#[tauri::command]
-pub async fn open_external_url(url: String) -> Result<(), String> {
-    let trimmed = url.trim();
-    if !trimmed.starts_with("https://github.com/")
+const INVALID_URL_ERR: &str = "Chỉ cho phép mở URL hợp lệ (http, https hoặc mailto)";
+
+pub(crate) fn validate_external_url(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
         || trimmed.chars().any(|c| {
-            c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '<' | '>' | '`' | '$')
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '"' | '\'' | '<' | '>' | '`' | '$' | '\\')
         })
     {
-        return Err("Chỉ cho phép mở URL hợp lệ thuộc https://github.com/".to_string());
+        return Err(INVALID_URL_ERR.to_string());
     }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(rest) = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.is_empty()
+            || authority.contains('@')
+            || authority.starts_with('.')
+            || authority.starts_with('-')
+        {
+            return Err(INVALID_URL_ERR.to_string());
+        }
+
+        if let Some(after_bracket) = authority.strip_prefix('[') {
+            let Some((ipv6, port_suffix)) = after_bracket.split_once(']') else {
+                return Err(INVALID_URL_ERR.to_string());
+            };
+            if ipv6.is_empty()
+                || !ipv6.chars().all(|c| c.is_ascii_hexdigit() || c == ':')
+            {
+                return Err(INVALID_URL_ERR.to_string());
+            }
+            if !port_suffix.is_empty() {
+                let Some(port) = port_suffix.strip_prefix(':') else {
+                    return Err(INVALID_URL_ERR.to_string());
+                };
+                if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                    return Err(INVALID_URL_ERR.to_string());
+                }
+            }
+        } else {
+            let (host, port_opt) = match authority.split_once(':') {
+                Some((h, p)) => (h, Some(p)),
+                None => (authority, None),
+            };
+            if host.is_empty()
+                || host.starts_with('.')
+                || host.starts_with('-')
+                || host.ends_with('-')
+                || !host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+            {
+                return Err(INVALID_URL_ERR.to_string());
+            }
+            if let Some(port) = port_opt {
+                if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                    return Err(INVALID_URL_ERR.to_string());
+                }
+            }
+        }
+
+        return Ok(trimmed);
+    }
+
+    if let Some(rest) = lower.strip_prefix("mailto:") {
+        let recipient = rest.split('?').next().unwrap_or("");
+        if recipient.is_empty() || recipient.starts_with('-') {
+            return Err(INVALID_URL_ERR.to_string());
+        }
+        let Some((local, domain)) = recipient.split_once('@') else {
+            return Err(INVALID_URL_ERR.to_string());
+        };
+        if local.is_empty()
+            || domain.is_empty()
+            || domain.contains('@')
+            || domain.starts_with('.')
+            || domain.starts_with('-')
+            || domain.ends_with('.')
+            || domain.ends_with('-')
+            || !domain
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        {
+            return Err(INVALID_URL_ERR.to_string());
+        }
+        return Ok(trimmed);
+    }
+
+    Err(INVALID_URL_ERR.to_string())
+}
+
+#[tauri::command]
+pub async fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = validate_external_url(&url)?;
 
     #[cfg(target_os = "windows")]
     {
@@ -191,4 +281,62 @@ pub fn apply_window_theme(window: &tauri::WebviewWindow, is_dark: bool) {
 pub fn window_set_theme(window: tauri::WebviewWindow, theme: String) -> Result<(), String> {
     apply_window_theme(&window, theme.trim().eq_ignore_ascii_case("dark"));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_external_url;
+
+    #[test]
+    fn validate_external_url_allows_http_https_and_mailto() {
+        assert_eq!(
+            validate_external_url("https://github.com/htthong/mize-notion"),
+            Ok("https://github.com/htthong/mize-notion")
+        );
+        assert_eq!(
+            validate_external_url("  https://docs.rs/tauri/latest/tauri/?q=window#top  "),
+            Ok("https://docs.rs/tauri/latest/tauri/?q=window#top")
+        );
+        assert_eq!(
+            validate_external_url("http://localhost:1420/docs"),
+            Ok("http://localhost:1420/docs")
+        );
+        assert_eq!(
+            validate_external_url("HTTPS://Example.COM/Path"),
+            Ok("HTTPS://Example.COM/Path")
+        );
+        assert_eq!(
+            validate_external_url("mailto:user@example.com?subject=Hello"),
+            Ok("mailto:user@example.com?subject=Hello")
+        );
+    }
+
+    #[test]
+    fn validate_external_url_rejects_unsafe_schemes_and_malformed_inputs() {
+        for bad in [
+            "",
+            "   ",
+            "file:///C:/Windows/System32/cmd.exe",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+            "https://",
+            "http:///missing-host",
+            "https://user@evil.com",
+            "https://-flag.example.com",
+            "https://example.com/with space",
+            "https://example.com/\"quote",
+            "https://example.com/`cmd`",
+            "https://example.com/$var",
+            "https://example.com/\\slash",
+            "https://example.com/\nline",
+            "mailto:",
+            "mailto:missing-at.example.com",
+            "mailto:@example.com",
+            "mailto:user@",
+            "mailto:-flag@example.com",
+        ] {
+            assert!(validate_external_url(bad).is_err(), "expected error for {bad:?}");
+        }
+    }
 }

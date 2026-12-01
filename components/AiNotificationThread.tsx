@@ -362,7 +362,11 @@ export function AiNotificationThread({
           <span className="min-w-0 flex-1">{combinedError}</span>
           <button
             type="button"
-            onClick={() => setOpError(null)}
+            onClick={() => {
+              setOpError(null);
+              useNotifications.getState().clearError();
+              useChatRuntime.getState().clearSessionError(AI_NOTIFICATION_SESSION_ID);
+            }}
             aria-label="Đóng thông báo lỗi"
             className="shrink-0 rounded p-0.5 text-red-500 transition hover:bg-red-100 dark:hover:bg-red-900/50"
           >
@@ -569,7 +573,7 @@ export function AiNotificationThread({
                   const canCompleteTask =
                     rem.targetKind === "task" &&
                     Boolean(rem.targetId) &&
-                    linkedTask?.status !== "done";
+                    Boolean(linkedTask && linkedTask.status !== "done");
 
                   return (
                     <div

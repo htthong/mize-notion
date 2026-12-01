@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, memo, useMemo, useState, type ReactNode } from "react";
 import { Check, Copy, FileText } from "lucide-react";
 import {
   parseMarkdownBlocks,
@@ -63,7 +63,7 @@ function renderInlineNodes(
               const openExternal = getMizeClient().openExternalUrl;
               if (openExternal) {
                 e.preventDefault();
-                void openExternal(node.href);
+                void Promise.resolve(openExternal(node.href)).catch(() => {});
               }
             }}
             className="break-all text-indigo-600 underline decoration-indigo-400/70 underline-offset-2 transition hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300"
@@ -205,8 +205,12 @@ const HEADING_CLASSES: Record<1 | 2 | 3 | 4, string> = {
 };
 
 /** Renders sanitized Markdown AST into styled React nodes without `dangerouslySetInnerHTML`. */
-export function ChatMarkdown({ text, onOpenPage, className }: ChatMarkdownProps) {
-  const blocks = parseMarkdownBlocks(text);
+export const ChatMarkdown = memo(function ChatMarkdown({
+  text,
+  onOpenPage,
+  className,
+}: ChatMarkdownProps) {
+  const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
   if (blocks.length === 0) return null;
 
   return (
@@ -289,4 +293,4 @@ export function ChatMarkdown({ text, onOpenPage, className }: ChatMarkdownProps)
       })}
     </div>
   );
-}
+});

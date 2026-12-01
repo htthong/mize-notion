@@ -293,7 +293,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
     getMizeClient()
       .hasAiKey()
       .then((ok) => setHasKey(ok))
-      .catch(() => setHasKey(null));
+      .catch(() => setHasKey(false));
   }
   const [opError, setOpError] = useState<string | null>(null);
   const [expandedDiffs, setExpandedDiffs] = useState<Set<string>>(new Set());
@@ -612,7 +612,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
     setPendingQuote(sel.text);
     window.setTimeout(() => textareaRef.current?.focus(), 20);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queuedSelection, loadingSession]);
+  }, [queuedSelection, loadingSession, hasKey]);
 
   const startNewChat = () => {
     loadSeqRef.current += 1;
@@ -934,15 +934,26 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
     if (backup.pageRestores && backup.pageRestores.length > 0) {
       setRevertingPages(true);
       try {
+        const updatedByToolId = new Map<string, string>();
         for (const r of backup.pageRestores) {
-          await getMizeClient().updatePage(r.pageId, { body: r.afterBody });
+          const saved = await getMizeClient().updatePage(r.pageId, { body: r.afterBody });
+          if (typeof saved?.updated === "string" && saved.updated) {
+            for (const tcId of r.toolCallIds) {
+              updatedByToolId.set(tcId, saved.updated);
+            }
+          }
           if (r.pageId === currentIdRef.current) {
             editorRemote.setBody?.(r.afterBody, { force: true });
           }
         }
-        useChatRuntime
-          .getState()
-          .unmarkToolsUndone(backup.pageRestores.flatMap((r) => r.toolCallIds));
+        const rt = useChatRuntime.getState();
+        rt.unmarkToolsUndone(backup.pageRestores.flatMap((r) => r.toolCallIds));
+        updatedByToolId.forEach((appliedUpdated, tcId) => {
+          const prev = rt.proposalDecisions[tcId];
+          if (prev?.status === "accepted" && prev.appliedUpdated !== undefined) {
+            rt.setProposalDecision(tcId, { ...prev, appliedUpdated });
+          }
+        });
         await refresh();
       } catch (e) {
         setOpError(e instanceof Error ? e.message : "Không thể khôi phục trang.");

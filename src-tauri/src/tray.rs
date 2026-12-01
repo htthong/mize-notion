@@ -55,6 +55,25 @@ pub(crate) fn rollback_pending_open(
     }
 }
 
+pub(crate) fn try_defer_reopen_while_closing(
+    closing: &AtomicBool,
+    reopen_after_close: &AtomicBool,
+    pending_open: &AtomicBool,
+    open_notifications: bool,
+) -> bool {
+    if !closing.load(Ordering::SeqCst) {
+        return false;
+    }
+    if open_notifications {
+        pending_open.store(true, Ordering::SeqCst);
+    }
+    reopen_after_close.store(true, Ordering::SeqCst);
+    if closing.load(Ordering::SeqCst) {
+        return true;
+    }
+    !reopen_after_close.swap(false, Ordering::SeqCst)
+}
+
 fn focus_existing_main_window(app: &AppHandle, win: &WebviewWindow, open_notifications: bool) {
     let _ = win.unminimize();
     let _ = win.show();
@@ -93,23 +112,45 @@ pub fn attach_main_window_close_flush(win: &WebviewWindow) {
             drop(tauri::async_runtime::spawn(async move {
                 let _ = tokio::time::timeout(Duration::from_millis(350), notify.notified()).await;
                 app_cleanup.unlisten(listener_id);
-                app_cleanup
-                    .state::<DesktopState>()
-                    .closing_main_window
-                    .store(false, Ordering::SeqCst);
                 let _ = win_destroy.destroy();
+                let st = app_cleanup.state::<DesktopState>();
+                st.closing_main_window.store(false, Ordering::SeqCst);
+                if !st.quitting.load(Ordering::SeqCst)
+                    && st.reopen_after_close.swap(false, Ordering::SeqCst)
+                {
+                    let wants_notif = st
+                        .pending_open_ai_notifications
+                        .swap(false, Ordering::SeqCst);
+                    show_or_recreate_main_window(&app_cleanup, wants_notif);
+                }
             }));
         }
     });
 }
 
 pub fn show_or_recreate_main_window(app: &AppHandle, open_notifications: bool) {
-    if let Some(win) = app.get_webview_window("main") {
-        focus_existing_main_window(app, &win, open_notifications);
+    let state = app.state::<DesktopState>();
+    if state.quitting.load(Ordering::SeqCst) {
+        return;
+    }
+    if try_defer_reopen_while_closing(
+        &state.closing_main_window,
+        &state.reopen_after_close,
+        &state.pending_open_ai_notifications,
+        open_notifications,
+    ) {
         return;
     }
 
-    let state = app.state::<DesktopState>();
+    if let Some(win) = app.get_webview_window("main") {
+        let wants_notif = open_notifications
+            || state
+                .pending_open_ai_notifications
+                .swap(false, Ordering::SeqCst);
+        focus_existing_main_window(app, &win, wants_notif);
+        return;
+    }
+
     let Some(prev_pending) = try_begin_window_create(
         &state.creating_main_window,
         &state.pending_open_ai_notifications,
@@ -125,12 +166,9 @@ pub fn show_or_recreate_main_window(app: &AppHandle, open_notifications: bool) {
         if let Some(win) = app_c.get_webview_window("main") {
             let state = app_c.state::<DesktopState>();
             let wants_notif = open_notifications
-                || state.pending_open_ai_notifications.load(Ordering::SeqCst);
-            rollback_pending_open(
-                &state.pending_open_ai_notifications,
-                wants_notif,
-                prev_pending,
-            );
+                || state
+                    .pending_open_ai_notifications
+                    .swap(false, Ordering::SeqCst);
             focus_existing_main_window(&app_c, &win, wants_notif);
             return;
         }
@@ -178,10 +216,19 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             "open" => show_or_recreate_main_window(app, false),
             "notifications" => show_or_recreate_main_window(app, true),
             "quit" => {
-                app.state::<DesktopState>()
-                    .quitting
-                    .store(true, Ordering::SeqCst);
-                app.exit(0);
+                let st = app.state::<DesktopState>();
+                st.quitting.store(true, Ordering::SeqCst);
+                st.reopen_after_close.store(false, Ordering::SeqCst);
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.close();
+                    let app_fallback = app.clone();
+                    drop(tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(600)).await;
+                        app_fallback.exit(0);
+                    }));
+                } else {
+                    app.exit(0);
+                }
             }
             _ => {}
         })
@@ -240,5 +287,31 @@ mod tests {
         pending2.store(true, Ordering::SeqCst);
         rollback_pending_open(&pending2, true, true);
         assert!(pending2.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn try_defer_reopen_while_closing_records_deferred_reopen_and_notifications() {
+        let closing = AtomicBool::new(false);
+        let reopen = AtomicBool::new(false);
+        let pending = AtomicBool::new(false);
+
+        assert!(!try_defer_reopen_while_closing(
+            &closing, &reopen, &pending, true
+        ));
+        assert!(!reopen.load(Ordering::SeqCst));
+        assert!(!pending.load(Ordering::SeqCst));
+
+        closing.store(true, Ordering::SeqCst);
+        assert!(try_defer_reopen_while_closing(
+            &closing, &reopen, &pending, false
+        ));
+        assert!(reopen.load(Ordering::SeqCst));
+        assert!(!pending.load(Ordering::SeqCst));
+
+        assert!(try_defer_reopen_while_closing(
+            &closing, &reopen, &pending, true
+        ));
+        assert!(reopen.load(Ordering::SeqCst));
+        assert!(pending.load(Ordering::SeqCst));
     }
 }

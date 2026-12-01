@@ -949,8 +949,10 @@ export function decideQueuedSelectionAction(opts: {
 }): QueuedSelectionAction {
   if (!opts.hasSelection) return "noop";
   if (opts.loadingSession) return "wait";
-  if (opts.selectionIntent === "extract_tasks" && opts.hasKey !== false && !opts.sessionBusy) {
-    return "send_extract_tasks";
+  if (opts.selectionIntent === "extract_tasks") {
+    if (opts.hasKey === null) return "wait";
+    if (opts.hasKey && !opts.sessionBusy) return "send_extract_tasks";
+    return "quote";
   }
   return "quote";
 }

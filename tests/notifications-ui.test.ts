@@ -305,11 +305,18 @@ describe("AiNotificationThread component and helpers", () => {
       targetKind: "task",
       targetId: "t_done_hist",
     });
+    const dismissedDeletedRem = makeReminder("h3", {
+      title: "Nhắc hẹn task đã xóa",
+      status: "dismissed",
+      popupAcked: true,
+      targetKind: "task",
+      targetId: "t_missing",
+    });
 
     // Empty unread -> "Đã xem gần đây" auto-expands with actionable controls
     useNotifications.setState({
       unread: [],
-      history: [dismissedTodoRem, dismissedDoneRem],
+      history: [dismissedTodoRem, dismissedDoneRem, dismissedDeletedRem],
     });
     const expandedHtml = renderToStaticMarkup(
       createElement(AiNotificationThread, {
@@ -317,12 +324,13 @@ describe("AiNotificationThread component and helpers", () => {
         initialHasKey: false,
       })
     );
-    expect(expandedHtml).toContain("Đã xem gần đây (2)");
+    expect(expandedHtml).toContain("Đã xem gần đây (3)");
     expect(expandedHtml).toContain('aria-expanded="true"');
     expect(expandedHtml).toContain("Testing");
+    expect(expandedHtml).toContain("Nhắc hẹn task đã xóa");
     expect(expandedHtml).toContain("Nhắc lại +15p");
     expect(expandedHtml).toContain('aria-label="Xóa khỏi lịch sử"');
-    // Only todo task exposes Hoàn thành button (one button occurrence)
+    // Only active todo task exposes Hoàn thành button (deleted/done tasks do not)
     const completeButtons = Array.from(expandedHtml.matchAll(/<button[^>]*>[\s\S]*?<\/button>/g))
       .map((m) => m[0])
       .filter((b) => b.includes("Hoàn thành"));

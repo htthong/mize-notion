@@ -23,6 +23,7 @@ pub struct DesktopState {
     pub pending_open_ai_notifications: AtomicBool,
     pub creating_main_window: AtomicBool,
     pub closing_main_window: AtomicBool,
+    pub reopen_after_close: AtomicBool,
 }
 
 impl DesktopState {
@@ -40,6 +41,7 @@ impl DesktopState {
             pending_open_ai_notifications: AtomicBool::new(false),
             creating_main_window: AtomicBool::new(false),
             closing_main_window: AtomicBool::new(false),
+            reopen_after_close: AtomicBool::new(false),
         }
     }
 

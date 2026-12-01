@@ -131,4 +131,16 @@ describe("lib/ai/markdown & ChatMarkdown", () => {
     expect(html).toContain("code_mo");
     expect(html).toContain("fn main() {");
   });
+
+  it("does not emit nested anchor elements for nested markdown link labels", () => {
+    const html = renderToStaticMarkup(
+      createElement(ChatMarkdown, {
+        text: "[outer [inner](https://a.com)](https://b.com)",
+      })
+    );
+    const anchorMatches = html.match(/<a\s/g) ?? [];
+    expect(anchorMatches).toHaveLength(1);
+    expect(html).toContain('href="https://b.com"');
+    expect(html).not.toContain('href="https://a.com"');
+  });
 });
