@@ -31,6 +31,7 @@ function buildUpdateTaskPatch(patch: UpdateTaskInput): UpdateTaskInput {
   if (patch.dueDate !== undefined) clean.dueDate = patch.dueDate;
   if (patch.dueTime !== undefined) clean.dueTime = patch.dueTime;
   if (patch.reminderAt !== undefined) clean.reminderAt = patch.reminderAt;
+  if (patch.repeat !== undefined) clean.repeat = patch.repeat;
   if (patch.pageId !== undefined) clean.pageId = patch.pageId;
   if (patch.notes !== undefined) clean.notes = patch.notes;
   if (patch.status !== undefined) clean.status = patch.status;

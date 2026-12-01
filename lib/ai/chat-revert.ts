@@ -32,7 +32,8 @@ function extractUserMessageText(msg: ChatUiMessage): string {
 export function computeRevertPlan(
   messages: readonly ChatUiMessage[],
   targetIndex: number,
-  alreadyUndoneIds?: ReadonlySet<string>
+  alreadyUndoneIds?: ReadonlySet<string>,
+  proposalDecisions?: Readonly<Record<string, { status?: string }>>
 ): RevertPlan | null {
   if (!Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= messages.length) {
     return null;
@@ -59,10 +60,17 @@ export function computeRevertPlan(
 
       const r = inv.result as Record<string, unknown>;
       if (typeof r.error === "string" || r.needsConfirm === true) continue;
+      if (r.proposal === true) {
+        const decisionStatus = proposalDecisions?.[inv.toolCallId]?.status;
+        if (r.kind !== "contentDiff" || decisionStatus !== "accepted") {
+          continue;
+        }
+      }
 
       const isEditableTool =
         inv.toolName === "updateContent" ||
-        (inv.toolName === "saveDocumentImageToPage" && r.appended === true);
+        (inv.toolName === "saveDocumentImageToPage" &&
+          (r.appended === true || (r.proposal === true && r.kind === "contentDiff")));
       if (!isEditableTool || typeof r.prevBody !== "string") continue;
 
       const meta = r.meta && typeof r.meta === "object" ? (r.meta as Record<string, unknown>) : null;
@@ -80,7 +88,12 @@ export function computeRevertPlan(
       } else {
         byPage.set(pageId, {
           pageId,
-          pageTitle: typeof meta?.title === "string" ? meta.title : undefined,
+          pageTitle:
+            typeof meta?.title === "string"
+              ? meta.title
+              : typeof r.title === "string"
+                ? r.title
+                : undefined,
           prevBody: r.prevBody,
           toolCallIds: [inv.toolCallId],
         });

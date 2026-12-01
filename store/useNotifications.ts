@@ -5,49 +5,95 @@ import type { ReminderItem } from "@/src/client/MizeClient";
 import { usePages } from "./usePages";
 import { useWorkspaceView } from "./useWorkspaceView";
 
-const MAX_LIVE_TOASTS = 3;
+export interface AiLauncherPreview {
+  unreadCount: number;
+  latest: ReminderItem | null;
+  showBubble: boolean;
+}
+
+export function selectAiLauncherPreview(
+  unread: ReminderItem[],
+  previewDismissed: boolean
+): AiLauncherPreview {
+  const unreadCount = unread.length;
+  if (unreadCount === 0) {
+    return { unreadCount: 0, latest: null, showBubble: false };
+  }
+  let latest = unread[0];
+  for (let i = 1; i < unread.length; i += 1) {
+    if (unread[i].fireAt >= latest.fireAt) {
+      latest = unread[i];
+    }
+  }
+  return {
+    unreadCount,
+    latest,
+    showBubble: !previewDismissed,
+  };
+}
 
 interface NotificationsStore {
   unread: ReminderItem[];
   missedPopup: ReminderItem[];
   scheduled: ReminderItem[];
-  liveToasts: ReminderItem[];
-  bellOpen: boolean;
+  history: ReminderItem[];
+  aiThreadOpen: boolean;
+  aiPreviewDismissed: boolean;
   soundEnabled: boolean;
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
-  setBellOpen: (open: boolean) => void;
+  openAiNotifications: () => void;
+  closeAiNotifications: () => void;
+  dismissAiPreview: () => void;
   setSoundEnabled: (enabled: boolean) => void;
   handleTriggered: (item: ReminderItem, chime?: () => void) => void;
-  dismissToast: (id: string) => void;
   snooze: (id: string, newFireAt: string) => Promise<void>;
   dismiss: (id: string) => Promise<void>;
   dismissAll: () => Promise<void>;
+  remove: (id: string) => Promise<void>;
   closeMissedPopup: () => Promise<void>;
   scheduleTest: (delaySecs?: number, title?: string) => Promise<ReminderItem | null>;
   openTarget: (item: ReminderItem) => void;
 }
 
+const MAX_LOCAL_HISTORY = 20;
 let refreshSeq = 0;
 
 function removeIdFromLists(
-  prev: Pick<NotificationsStore, "liveToasts" | "missedPopup" | "unread">,
+  prev: Pick<NotificationsStore, "missedPopup" | "unread">,
   id: string
 ) {
   return {
-    liveToasts: prev.liveToasts.filter((item) => item.id !== id),
     missedPopup: prev.missedPopup.filter((item) => item.id !== id),
     unread: prev.unread.filter((item) => item.id !== id),
   };
+}
+
+function prependDismissedHistory(
+  existing: ReminderItem[],
+  incoming: ReminderItem[]
+): ReminderItem[] {
+  if (incoming.length === 0) return existing;
+  const incomingIds = new Set(incoming.map((item) => item.id));
+  const normalized = incoming.map((item) => ({
+    ...item,
+    status: "dismissed" as const,
+    popupAcked: true,
+  }));
+  return [...normalized, ...existing.filter((item) => !incomingIds.has(item.id))].slice(
+    0,
+    MAX_LOCAL_HISTORY
+  );
 }
 
 export const useNotifications = create<NotificationsStore>((set, get) => ({
   unread: [],
   missedPopup: [],
   scheduled: [],
-  liveToasts: [],
-  bellOpen: false,
+  history: [],
+  aiThreadOpen: false,
+  aiPreviewDismissed: false,
   soundEnabled: true,
   loading: false,
   error: null,
@@ -60,12 +106,13 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
     try {
       const snapshot = await fn();
       if (seq !== refreshSeq) return;
-      set({
+      set((prev) => ({
         unread: snapshot.unread,
         missedPopup: snapshot.missedPopup,
         scheduled: snapshot.scheduled,
+        history: Array.isArray(snapshot.history) ? snapshot.history : prev.history,
         loading: false,
-      });
+      }));
     } catch (e) {
       if (seq !== refreshSeq) return;
       set({
@@ -75,30 +122,35 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
     }
   },
 
-  setBellOpen: (open) => set({ bellOpen: open }),
+  openAiNotifications: () => {
+    set({ aiThreadOpen: true });
+    if (get().missedPopup.length > 0) {
+      void get().closeMissedPopup();
+    }
+  },
+
+  closeAiNotifications: () => set({ aiThreadOpen: false }),
+
+  dismissAiPreview: () => set({ aiPreviewDismissed: true }),
 
   setSoundEnabled: (enabled) => set({ soundEnabled: enabled }),
 
   handleTriggered: (item, chime) => {
-    const { soundEnabled, liveToasts } = get();
-    const alreadyInLiveToasts = liveToasts.some((t) => t.id === item.id);
-    const shouldPlayChime = soundEnabled && !alreadyInLiveToasts;
+    const { soundEnabled, unread } = get();
+    const alreadyUnread = unread.some((u) => u.id === item.id);
+    const shouldPlayChime = soundEnabled && !alreadyUnread;
 
     set((prev) => {
-      const hasToast = prev.liveToasts.some((t) => t.id === item.id);
-      const nextToasts = hasToast
-        ? prev.liveToasts.map((t) => (t.id === item.id ? item : t))
-        : [item, ...prev.liveToasts].slice(0, MAX_LIVE_TOASTS);
-
       const hasUnread = prev.unread.some((u) => u.id === item.id);
       const nextUnread = hasUnread
         ? prev.unread.map((u) => (u.id === item.id ? item : u))
         : [item, ...prev.unread];
 
       return {
-        liveToasts: nextToasts,
         unread: nextUnread,
         scheduled: prev.scheduled.filter((s) => s.id !== item.id),
+        history: prev.history.filter((h) => h.id !== item.id),
+        aiPreviewDismissed: false,
       };
     });
 
@@ -107,18 +159,16 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
     }
   },
 
-  dismissToast: (id) =>
-    set((prev) => ({
-      liveToasts: prev.liveToasts.filter((item) => item.id !== id),
-    })),
-
   snooze: async (id, newFireAt) => {
     const fn = getMizeClient().snoozeReminder;
     if (!fn) return;
     set({ error: null });
     try {
       await fn(id, newFireAt);
-      set((prev) => removeIdFromLists(prev, id));
+      set((prev) => ({
+        ...removeIdFromLists(prev, id),
+        history: prev.history.filter((item) => item.id !== id),
+      }));
       await get().refresh();
     } catch (e) {
       set({
@@ -130,10 +180,19 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
   dismiss: async (id) => {
     const fn = getMizeClient().dismissReminder;
     if (!fn) return;
+    const existing =
+      get().unread.find((r) => r.id === id) ??
+      get().missedPopup.find((r) => r.id === id) ??
+      get().scheduled.find((r) => r.id === id);
     set({ error: null });
     try {
       await fn(id);
-      set((prev) => removeIdFromLists(prev, id));
+      set((prev) => ({
+        ...removeIdFromLists(prev, id),
+        ...(existing
+          ? { history: prependDismissedHistory(prev.history, [existing]) }
+          : {}),
+      }));
       await get().refresh();
     } catch (e) {
       set({
@@ -145,14 +204,38 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
   dismissAll: async () => {
     const fn = getMizeClient().dismissAllNotifications;
     if (!fn) return;
+    const dismissedItems = get().unread;
     set({ error: null });
     try {
       await fn();
-      set({ unread: [], liveToasts: [], missedPopup: [] });
+      set((prev) => ({
+        unread: [],
+        missedPopup: [],
+        history: prependDismissedHistory(prev.history, dismissedItems),
+      }));
       await get().refresh();
     } catch (e) {
       set({
         error: e instanceof Error ? e.message : "Không thể xóa tất cả thông báo",
+      });
+    }
+  },
+
+  remove: async (id) => {
+    const fn = getMizeClient().deleteReminder;
+    if (!fn) return;
+    set({ error: null });
+    try {
+      await fn(id);
+      set((prev) => ({
+        ...removeIdFromLists(prev, id),
+        scheduled: prev.scheduled.filter((item) => item.id !== id),
+        history: prev.history.filter((item) => item.id !== id),
+      }));
+      await get().refresh();
+    } catch (e) {
+      set({
+        error: e instanceof Error ? e.message : "Không thể xóa thông báo",
       });
     }
   },
@@ -204,10 +287,7 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
         window.dispatchEvent(new Event("mize:open-main-view"));
       }
     }
-    set((prev) => ({
-      bellOpen: false,
-      liveToasts: prev.liveToasts.filter((t) => t.id !== item.id),
-    }));
+    set({ aiThreadOpen: false });
     if (get().missedPopup.length > 0) {
       void get().closeMissedPopup();
     }

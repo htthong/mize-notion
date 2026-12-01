@@ -22,13 +22,13 @@ import { TaskErrorBanner, TaskRow } from "./TaskRow";
 export interface TodayViewProps {
   leftCollapsed?: boolean;
   onOpenLeft?: () => void;
-  headerRightSlot?: ReactNode;
+  windowControls?: ReactNode;
 }
 
 export function TodayView({
   leftCollapsed = false,
   onOpenLeft,
-  headerRightSlot,
+  windowControls,
 }: TodayViewProps) {
   const tasks = useTasks((s) => s.tasks);
   const error = useTasks((s) => s.error);
@@ -150,7 +150,10 @@ export function TodayView({
 
   return (
     <div className="flex min-h-full flex-col">
-      <header className="sticky top-0 z-10 flex h-11 shrink-0 items-center gap-2 border-b border-zinc-200/60 bg-white/95 px-4 text-xs text-zinc-500 backdrop-blur-md dark:border-white/[0.06] dark:bg-[#141416]/95 dark:text-zinc-400">
+      <header
+        data-tauri-drag-region
+        className={`sticky top-0 z-10 flex h-11 shrink-0 select-none items-center gap-2 border-b border-zinc-200/60 bg-white/95 ${windowControls ? "pl-4 pr-0" : "px-4"} text-xs text-zinc-500 backdrop-blur-md dark:border-white/[0.06] dark:bg-[#141416]/95 dark:text-zinc-400`}
+      >
         {leftCollapsed && onOpenLeft && (
           <button
             type="button"
@@ -162,13 +165,16 @@ export function TodayView({
             <PanelLeft className="h-4 w-4" strokeWidth={1.75} />
           </button>
         )}
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-          <Sun className="h-3.5 w-3.5 shrink-0 text-amber-500" strokeWidth={1.75} />
-          <span className="truncate font-medium text-zinc-800 dark:text-zinc-200">
+        <div
+          data-tauri-drag-region
+          className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch overflow-hidden"
+        >
+          <Sun className="pointer-events-none h-3.5 w-3.5 shrink-0 text-amber-500" strokeWidth={1.75} />
+          <span className="pointer-events-none truncate font-medium text-zinc-800 dark:text-zinc-200">
             Lịch &amp; Việc › {formatVietnameseDateHeading(today)}
           </span>
         </div>
-        {headerRightSlot}
+        {windowControls}
       </header>
 
       <div className="mx-auto w-full max-w-3xl flex-1 px-4 py-6 sm:px-8">

@@ -142,6 +142,7 @@ fn init_schema(conn: &Connection) -> Result<(), DomainError> {
             due_date     TEXT,
             due_time     TEXT,
             reminder_at  TEXT,
+            repeat       TEXT,
             page_id      TEXT,
             notes        TEXT NOT NULL DEFAULT '',
             completed_at TEXT,
@@ -155,6 +156,7 @@ fn init_schema(conn: &Connection) -> Result<(), DomainError> {
     .map_err(db_err)?;
 
     ensure_pages_no_sync_column(conn)?;
+    ensure_tasks_repeat_column(conn)?;
     migrate_legacy_chat_threads(conn)?;
     Ok(())
 }
@@ -276,23 +278,34 @@ fn migrate_legacy_chat_threads(conn: &Connection) -> Result<(), DomainError> {
 }
 
 fn ensure_pages_no_sync_column(conn: &Connection) -> Result<(), DomainError> {
-    let mut stmt = conn.prepare("PRAGMA table_info(pages)").map_err(db_err)?;
+    ensure_column_exists(conn, "pages", "no_sync", "INTEGER NOT NULL DEFAULT 0")
+}
+
+fn ensure_tasks_repeat_column(conn: &Connection) -> Result<(), DomainError> {
+    ensure_column_exists(conn, "tasks", "repeat", "TEXT")
+}
+
+fn ensure_column_exists(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    column_def: &str,
+) -> Result<(), DomainError> {
+    let pragma_sql = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&pragma_sql).map_err(db_err)?;
     let cols = stmt
         .query_map([], |row| row.get::<_, String>(1))
         .map_err(db_err)?;
-    let mut has_no_sync = false;
+    let mut exists = false;
     for col in cols {
-        if col.map_err(db_err)? == "no_sync" {
-            has_no_sync = true;
+        if col.map_err(db_err)? == column {
+            exists = true;
             break;
         }
     }
-    if !has_no_sync {
-        conn.execute(
-            "ALTER TABLE pages ADD COLUMN no_sync INTEGER NOT NULL DEFAULT 0",
-            [],
-        )
-        .map_err(db_err)?;
+    if !exists {
+        let alter_sql = format!("ALTER TABLE {table} ADD COLUMN {column} {column_def}");
+        conn.execute(&alter_sql, []).map_err(db_err)?;
     }
     Ok(())
 }

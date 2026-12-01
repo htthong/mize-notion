@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Bell, ExternalLink, Trash2, X } from "lucide-react";
+import { Bell, ExternalLink, Repeat, Trash2, X } from "lucide-react";
 import type { PageMeta } from "@/lib/pages/types";
 import {
   addDaysYmd,
@@ -10,7 +10,7 @@ import {
   todayYmd,
   utcIsoToLocalDateAndTime,
 } from "@/lib/tasks/selectors";
-import type { TaskItem, UpdateTaskInput } from "@/src/client/MizeClient";
+import type { TaskItem, TaskRepeat, UpdateTaskInput } from "@/src/client/MizeClient";
 import { usePages } from "@/store/usePages";
 import { useTasks } from "@/store/useTasks";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
@@ -36,6 +36,7 @@ export interface TaskDetailDraft {
   dueTime: string;
   reminderEnabled: boolean;
   reminderTime: string;
+  repeat?: TaskRepeat | "";
   pageId: string;
   notes: string;
 }
@@ -59,6 +60,7 @@ export function buildTaskDetailSavePatch(
     dueDate: cleanDate ? cleanDate : null,
     dueTime: cleanTime ? cleanTime : null,
     reminderAt: reminderIso ?? null,
+    ...(draft.repeat !== undefined ? { repeat: draft.repeat ? draft.repeat : null } : {}),
     pageId: cleanPage ? cleanPage : null,
     notes: draft.notes,
   };
@@ -75,6 +77,7 @@ function draftFromTask(task: TaskItem, today: string): TaskDetailDraft {
     dueTime: task.dueTime ?? "",
     reminderEnabled: Boolean(task.reminderAt),
     reminderTime: reminderLocal?.timeHm ?? defaultReminderTimeForDate(baseDate),
+    repeat: task.repeat ?? "",
     pageId: task.pageId ?? "",
     notes: task.notes ?? "",
   };
@@ -280,6 +283,26 @@ export function TaskDetailStrip({
             className={fieldCls}
           />
         )}
+
+        <label className="inline-flex items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+          <Repeat className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+          <select
+            aria-label="Lặp lại"
+            value={draft.repeat ?? ""}
+            onChange={(e) =>
+              setDraft((d) => ({
+                ...d,
+                repeat: (e.target.value as TaskRepeat | "") || "",
+              }))
+            }
+            className={fieldCls}
+          >
+            <option value="">Không lặp</option>
+            <option value="daily">Hằng ngày</option>
+            <option value="weekdays">Ngày làm việc (T2–T6)</option>
+            <option value="weekly">Hằng tuần</option>
+          </select>
+        </label>
       </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-1.5">

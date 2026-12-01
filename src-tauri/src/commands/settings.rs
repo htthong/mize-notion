@@ -23,6 +23,9 @@ pub async fn settings_update(
 ) -> Result<PublicSettings, String> {
     let root_before = state.app.current_root().await;
     let out = state.app.save_settings(patch).await.map_err(err_str)?;
+    state
+        .minimize_to_tray
+        .store(out.notifications.minimize_to_tray, std::sync::atomic::Ordering::Relaxed);
     let root_after = state.app.current_root().await;
     if root_after != root_before {
         state.restart_watcher(&root_after);

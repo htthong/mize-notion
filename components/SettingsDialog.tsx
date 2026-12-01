@@ -26,15 +26,23 @@ import { GithubSettingsTab } from "./settings/GithubSettingsTab";
 
 export type SettingsTab = "general" | "ai" | "github";
 
-export function persistNotificationSoundSetting(next: boolean): void {
-  useNotifications.getState().setSoundEnabled(next);
+export function persistNotificationSettingsPatch(
+  patch: NonNullable<SettingsPatch["notifications"]>
+): void {
+  if (typeof patch.soundEnabled === "boolean") {
+    useNotifications.getState().setSoundEnabled(patch.soundEnabled);
+  }
   void getMizeClient()
-    .saveSettings({ notifications: { soundEnabled: next } })
+    .saveSettings({ notifications: patch })
     .catch(() => {});
 }
 
+export function persistNotificationSoundSetting(next: boolean): void {
+  persistNotificationSettingsPatch({ soundEnabled: next });
+}
+
 export function shouldCloseSettingsOnEscape(key: string): boolean {
-  return key === "Escape" && useNotifications.getState().missedPopup.length === 0;
+  return key === "Escape";
 }
 
 export function buildSettingsSavePatch({
@@ -44,6 +52,8 @@ export function buildSettingsSavePatch({
   clearAiKey,
   dataDir,
   soundEnabled,
+  osEnabled,
+  minimizeToTray,
   syncSupported,
   syncEnabled,
   syncRepo,
@@ -57,6 +67,8 @@ export function buildSettingsSavePatch({
   clearAiKey: boolean;
   dataDir: string;
   soundEnabled: boolean;
+  osEnabled?: boolean;
+  minimizeToTray?: boolean;
   syncSupported: boolean;
   syncEnabled: boolean;
   syncRepo: string;
@@ -72,7 +84,11 @@ export function buildSettingsSavePatch({
       ...(clearAiKey ? { apiKey: "" } : apiKey ? { apiKey } : {}),
     },
     dataDir,
-    notifications: { soundEnabled },
+    notifications: {
+      soundEnabled,
+      ...(osEnabled !== undefined ? { osEnabled } : {}),
+      ...(minimizeToTray !== undefined ? { minimizeToTray } : {}),
+    },
     ...(syncSupported
       ? {
           sync: {
@@ -137,6 +153,8 @@ export function SettingsDialog({
 
   // Notifications settings state
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [osEnabled, setOsEnabled] = useState(true);
+  const [minimizeToTray, setMinimizeToTray] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -209,6 +227,8 @@ export function SettingsDialog({
         }
         const initialSound = s.notifications?.soundEnabled ?? true;
         setSoundEnabled(initialSound);
+        setOsEnabled(s.notifications?.osEnabled ?? true);
+        setMinimizeToTray(s.notifications?.minimizeToTray ?? false);
         useNotifications.getState().setSoundEnabled(initialSound);
         setLoaded(true);
       })
@@ -218,6 +238,16 @@ export function SettingsDialog({
   function handleToggleSound(next: boolean) {
     setSoundEnabled(next);
     persistNotificationSoundSetting(next);
+  }
+
+  function handleToggleOsEnabled(next: boolean) {
+    setOsEnabled(next);
+    persistNotificationSettingsPatch({ osEnabled: next });
+  }
+
+  function handleToggleMinimizeToTray(next: boolean) {
+    setMinimizeToTray(next);
+    persistNotificationSettingsPatch({ minimizeToTray: next });
   }
 
   async function save(clearAiKey: boolean) {
@@ -232,6 +262,8 @@ export function SettingsDialog({
           clearAiKey,
           dataDir,
           soundEnabled,
+          osEnabled,
+          minimizeToTray,
           syncSupported,
           syncEnabled,
           syncRepo,
@@ -483,6 +515,10 @@ export function SettingsDialog({
                   setPageWidthPref={setPageWidthPref}
                   soundEnabled={soundEnabled}
                   onToggleSoundEnabled={handleToggleSound}
+                  osEnabled={osEnabled}
+                  onToggleOsEnabled={handleToggleOsEnabled}
+                  minimizeToTray={minimizeToTray}
+                  onToggleMinimizeToTray={handleToggleMinimizeToTray}
                   inputCls={inputCls}
                 />
               )}

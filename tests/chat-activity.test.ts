@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { analyzeAssistantMessage, serializeMessagesForAi } from "../lib/ai/chat-activity";
+import {
+  analyzeAssistantMessage,
+  decideQueuedSelectionAction,
+  formatConfirmCard,
+  serializeMessagesForAi,
+} from "../lib/ai/chat-activity";
 import type { ChatMessagePart, ChatUiMessage } from "../src/client";
 
 function makeToolPart(
@@ -36,6 +41,8 @@ describe("analyzeAssistantMessage", () => {
     expect(res.groups).toEqual([]);
     expect(res.confirmParts).toEqual([]);
     expect(res.mutationCards).toEqual([]);
+    expect(res.taskCards).toEqual([]);
+    expect(res.proposalCards).toEqual([]);
     expect(res.finalTextParts).toEqual([{ key: "a-text-0", text: "Xin chào!" }]);
   });
 
@@ -290,5 +297,327 @@ describe("serializeMessagesForAi", () => {
     expect(summaries.some((s) => s.summary?.includes("./assets/fig.webp"))).toBe(true);
     expect(summaries.some((s) => s.summary?.includes("updateContent: đã cập nhật nội dung trang zc3e"))).toBe(true);
     expect(summaries.some((s) => s.summary?.includes("targetId=old9"))).toBe(true);
+  });
+});
+
+describe("task tools in chat-activity", () => {
+  it("groups task read/edit actions and extracts taskCards while hiding zero-count/needsConfirm", () => {
+    const parts: ChatMessagePart[] = [
+      makeToolPart(
+        "lt1",
+        "listTasks",
+        { overdueOnly: true },
+        { today: "2026-12-01", total: 2, truncated: false, tasks: [{ id: "t1" }, { id: "t2" }] }
+      ),
+      makeToolPart(
+        "ct1",
+        "createTask",
+        { title: "Nộp báo cáo" },
+        { action: "create", task: { id: "t3", title: "Nộp báo cáo", dueDate: "2026-12-03" } }
+      ),
+      makeToolPart(
+        "rt0",
+        "rescheduleTasks",
+        { mode: "overdue", targetDate: "2026-12-02" },
+        { action: "reschedule", targetDate: "2026-12-02", count: 0, updated: [], prevTasks: [] }
+      ),
+      makeToolPart(
+        "dt_confirm",
+        "deleteTask",
+        { id: "t1" },
+        { needsConfirm: true, preview: { id: "t1", title: "Việc cũ" } }
+      ),
+      makeToolPart(
+        "ut1",
+        "updateTask",
+        { id: "t3", dueTime: "10:00" },
+        {
+          action: "update",
+          task: { id: "t3", title: "Nộp báo cáo", dueDate: "2026-12-03", dueTime: "10:00" },
+          prevTask: { id: "t3", title: "Nộp báo cáo", dueDate: "2026-12-03" },
+        }
+      ),
+    ];
+
+    const res = analyzeAssistantMessage({ id: "a-task", role: "assistant", content: "", parts }, false);
+    expect(res.groups.map((g) => g.groupKey)).toEqual(["read_tasks", "edit_tasks"]);
+    expect(res.confirmParts).toHaveLength(1);
+    expect(res.taskCards.map((c) => c.toolInvocation.toolCallId)).toEqual(["ct1", "ut1"]);
+  });
+
+  it("formatConfirmCard formats deleteTask and multi-item rescheduleTasks cleanly without [object Object]", () => {
+    const delCard = formatConfirmCard({
+      state: "result",
+      step: 0,
+      toolCallId: "d1",
+      toolName: "deleteTask",
+      args: { id: "t1" },
+      result: {
+        needsConfirm: true,
+        preview: {
+          id: "t1",
+          title: "Mua cáp USB-C",
+          status: "todo",
+          dueDate: "2026-12-01",
+          dueTime: "14:00",
+          pageTitle: "Mua sắm",
+        },
+      },
+    });
+    expect(delCard.summary).toContain("xóa công việc");
+    expect(delCard.summary).toContain("Mua cáp USB-C");
+    expect(delCard.rows.some((r) => r.includes("2026-12-01"))).toBe(true);
+    expect(delCard.rows.some((r) => r.includes("Mua sắm"))).toBe(true);
+
+    const previewTasks = Array.from({ length: 10 }, (_, idx) => ({
+      id: `t${idx + 1}`,
+      title: `Công việc ${idx + 1}`,
+      fromDate: "2026-11-30",
+      toDate: "2026-12-02",
+    }));
+    const reschedCard = formatConfirmCard({
+      state: "result",
+      step: 0,
+      toolCallId: "r1",
+      toolName: "rescheduleTasks",
+      args: { mode: "overdue", targetDate: "2026-12-02" },
+      result: {
+        needsConfirm: true,
+        preview: {
+          mode: "overdue",
+          targetDate: "2026-12-02",
+          targetTime: "09:00",
+          count: 10,
+          tasks: previewTasks,
+        },
+      },
+    });
+    expect(reschedCard.summary).toContain("10 công việc");
+    expect(reschedCard.summary).toContain("2026-12-02");
+    expect(reschedCard.rows.join("\n")).not.toContain("[object Object]");
+    expect(reschedCard.rows.some((r) => r.includes("…và 2 công việc khác"))).toBe(true);
+  });
+
+  it("serializeMessagesForAi preserves task confirm parameters and task mutation summaries", () => {
+    const history: ChatUiMessage[] = [
+      { id: "u1", role: "user", content: "Quản lý task", parts: [{ type: "text", text: "Quản lý task" }] },
+      {
+        id: "a1",
+        role: "assistant",
+        content: "",
+        parts: [
+          makeToolPart(
+            "ct1",
+            "createTask",
+            { title: "Họp nhóm" },
+            { action: "create", task: { id: "t1", title: "Họp nhóm", dueDate: "2026-12-02", dueTime: "09:00" } }
+          ),
+          makeToolPart(
+            "rs_conf",
+            "rescheduleTasks",
+            { mode: "ids", targetDate: "2026-12-05" },
+            {
+              needsConfirm: true,
+              preview: {
+                mode: "ids",
+                targetDate: "2026-12-05",
+                targetTime: "15:00",
+                count: 2,
+                tasks: [
+                  { id: "t1", title: "A", fromDate: "2026-12-01", toDate: "2026-12-05" },
+                  { id: "t2", title: "B", fromDate: "2026-12-01", toDate: "2026-12-05" },
+                ],
+              },
+            }
+          ),
+          makeToolPart(
+            "del_conf",
+            "deleteTask",
+            { id: "t9" },
+            { needsConfirm: true, preview: { id: "t9", title: "Xóa thử" } }
+          ),
+        ],
+      },
+    ];
+
+    const out = serializeMessagesForAi(history);
+    const summaries = (out[1].parts ?? []).filter((p) => p.type === "tool-summary");
+    expect(summaries.some((s) => s.summary?.includes("createTask") && s.summary?.includes("t1"))).toBe(true);
+    expect(
+      summaries.some(
+        (s) =>
+          s.summary?.includes("rescheduleTasks") &&
+          s.summary?.includes("2026-12-05") &&
+          s.summary?.includes("targetTime=15:00") &&
+          s.summary?.includes("t1,t2")
+      )
+    ).toBe(true);
+    expect(summaries.some((s) => s.summary?.includes("deleteTask") && s.summary?.includes("id=t9"))).toBe(true);
+  });
+
+  it("extracts proposalCards for proposeTaskPlan without leaking into taskCards or confirmParts", () => {
+    const planPart = makeToolPart(
+      "pp1",
+      "proposeTaskPlan",
+      { summary: "Lập lịch hôm nay" },
+      {
+        proposal: true,
+        kind: "taskPlan",
+        summary: "Lập lịch hôm nay",
+        conflicts: [],
+        suggestedFreeSlots: ["10:30"],
+        items: [
+          { itemId: "p_0", op: "create", title: "Việc A", dueDate: "2026-12-01" },
+          { itemId: "p_1", op: "complete", taskId: "t2", title: "Việc B", done: true },
+        ],
+      }
+    );
+    const msg: ChatUiMessage = {
+      id: "a-prop",
+      role: "assistant",
+      content: "",
+      parts: [planPart, { type: "text", text: "Đã đề xuất kế hoạch." }],
+    };
+
+    const res = analyzeAssistantMessage(msg, false);
+    expect(res.proposalCards).toHaveLength(1);
+    expect(res.proposalCards[0].toolInvocation.toolCallId).toBe("pp1");
+    expect(res.taskCards).toEqual([]);
+    expect(res.mutationCards).toEqual([]);
+    expect(res.confirmParts).toEqual([]);
+
+    const out = serializeMessagesForAi([msg]);
+    const summaries = (out[0].parts ?? []).filter((p) => p.type === "tool-summary");
+    expect(
+      summaries.some(
+        (s) =>
+          s.toolName === "proposeTaskPlan" &&
+          s.summary?.includes("2") &&
+          s.summary?.includes("Lập lịch hôm nay")
+      )
+    ).toBe(true);
+  });
+
+  it("extracts contentDiff proposalCards for updateContent review mode and summarizes as pending approval", () => {
+    const diffPart = makeToolPart(
+      "cd-1",
+      "updateContent",
+      { pageId: "pg_x" },
+      {
+        proposal: true,
+        kind: "contentDiff",
+        pageId: "pg_x",
+        title: "Trang thử",
+        baseUpdated: "2026-12-01T10:00:00Z",
+        prevBody: "A",
+        newBody: "B",
+      }
+    );
+    const msg: ChatUiMessage = {
+      id: "a-cd",
+      role: "assistant",
+      content: "",
+      parts: [diffPart],
+    };
+
+    const res = analyzeAssistantMessage(msg, false);
+    expect(res.proposalCards).toHaveLength(1);
+    expect(res.mutationCards).toEqual([]);
+    expect(res.groups[0].items[0].doneLabel).toContain("Đề xuất sửa");
+
+    const out = serializeMessagesForAi([msg]);
+    const summaries = (out[0].parts ?? []).filter((p) => p.type === "tool-summary");
+    expect(
+      summaries.some(
+        (s) =>
+          s.toolName === "updateContent" &&
+          s.summary?.includes("chờ người dùng duyệt diff") &&
+          s.summary?.includes("pageId=pg_x")
+      )
+    ).toBe(true);
+  });
+
+  it("decideQueuedSelectionAction waits while session is loading and extracts tasks once ready", () => {
+    expect(
+      decideQueuedSelectionAction({
+        hasSelection: false,
+        selectionIntent: "extract_tasks",
+        loadingSession: false,
+        hasKey: true,
+        sessionBusy: false,
+      })
+    ).toBe("noop");
+
+    expect(
+      decideQueuedSelectionAction({
+        hasSelection: true,
+        selectionIntent: "extract_tasks",
+        loadingSession: true,
+        hasKey: true,
+        sessionBusy: false,
+      })
+    ).toBe("wait");
+
+    expect(
+      decideQueuedSelectionAction({
+        hasSelection: true,
+        selectionIntent: "extract_tasks",
+        loadingSession: false,
+        hasKey: true,
+        sessionBusy: false,
+      })
+    ).toBe("send_extract_tasks");
+
+    expect(
+      decideQueuedSelectionAction({
+        hasSelection: true,
+        selectionIntent: "extract_tasks",
+        loadingSession: false,
+        hasKey: false,
+        sessionBusy: false,
+      })
+    ).toBe("quote");
+  });
+
+  it("treats saveDocumentImageToPage contentDiff proposal as proposal card and labels summary accurately", () => {
+    const imgDiffPart = makeToolPart(
+      "img-cd",
+      "saveDocumentImageToPage",
+      { page: 4, targetPageId: "pg_x", appendToPage: true },
+      {
+        proposal: true,
+        kind: "contentDiff",
+        pageId: "pg_x",
+        title: "Trang X",
+        sourcePage: 4,
+        fileName: "fig.webp",
+        relPath: "./assets/fig.webp",
+        appended: false,
+        baseUpdated: "2026-12-01T10:00:00Z",
+        prevBody: "A",
+        newBody: "A\n\n![Trang 4](./assets/fig.webp)\n",
+      }
+    );
+    const msg: ChatUiMessage = {
+      id: "a-img-cd",
+      role: "assistant",
+      content: "",
+      parts: [imgDiffPart],
+    };
+
+    const res = analyzeAssistantMessage(msg, false);
+    expect(res.proposalCards).toHaveLength(1);
+    expect(res.mutationCards).toEqual([]);
+    expect(res.groups[0].items[0].doneLabel).toContain("chờ duyệt chèn");
+
+    const out = serializeMessagesForAi([msg]);
+    const summaries = (out[0].parts ?? []).filter((p) => p.type === "tool-summary");
+    expect(
+      summaries.some(
+        (s) =>
+          s.toolName === "saveDocumentImageToPage" &&
+          s.summary?.includes("chờ người dùng duyệt diff")
+      )
+    ).toBe(true);
   });
 });

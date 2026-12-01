@@ -303,12 +303,18 @@ fn default_true() -> bool {
 pub struct NotificationSettings {
     #[serde(default = "default_true")]
     pub sound_enabled: bool,
+    #[serde(default = "default_true")]
+    pub os_enabled: bool,
+    #[serde(default)]
+    pub minimize_to_tray: bool,
 }
 
 impl Default for NotificationSettings {
     fn default() -> Self {
         Self {
             sound_enabled: true,
+            os_enabled: true,
+            minimize_to_tray: false,
         }
     }
 }
@@ -317,6 +323,8 @@ impl Default for NotificationSettings {
 #[serde(rename_all = "camelCase")]
 pub struct NotificationSettingsPatch {
     pub sound_enabled: Option<bool>,
+    pub os_enabled: Option<bool>,
+    pub minimize_to_tray: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -694,6 +702,8 @@ pub struct NotificationSnapshot {
     pub unread: Vec<ReminderItem>,
     pub missed_popup: Vec<ReminderItem>,
     pub scheduled: Vec<ReminderItem>,
+    #[serde(default)]
+    pub history: Vec<ReminderItem>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -739,6 +749,54 @@ impl TaskStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskRepeat {
+    Daily,
+    Weekdays,
+    Weekly,
+}
+
+impl TaskRepeat {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Daily => "daily",
+            Self::Weekdays => "weekdays",
+            Self::Weekly => "weekly",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("daily") {
+            Some(Self::Daily)
+        } else if trimmed.eq_ignore_ascii_case("weekdays") {
+            Some(Self::Weekdays)
+        } else if trimmed.eq_ignore_ascii_case("weekly") {
+            Some(Self::Weekly)
+        } else {
+            None
+        }
+    }
+
+    pub fn next_due_date(&self, anchor: chrono::NaiveDate) -> chrono::NaiveDate {
+        use chrono::{Datelike, Days, Weekday};
+
+        let step_days = match self {
+            Self::Daily => 1,
+            Self::Weekdays => match anchor.weekday() {
+                Weekday::Fri => 3,
+                Weekday::Sat => 2,
+                _ => 1,
+            },
+            Self::Weekly => 7,
+        };
+        anchor
+            .checked_add_days(Days::new(step_days))
+            .unwrap_or(anchor)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskFrontmatter {
@@ -752,6 +810,8 @@ pub struct TaskFrontmatter {
     pub due_time: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reminder_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<TaskRepeat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -775,6 +835,8 @@ pub struct TaskItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reminder_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<TaskRepeat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_id: Option<String>,
     pub notes: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -790,6 +852,7 @@ pub struct CreateTaskInput {
     pub due_date: Option<String>,
     pub due_time: Option<String>,
     pub reminder_at: Option<String>,
+    pub repeat: Option<TaskRepeat>,
     pub page_id: Option<String>,
     pub notes: Option<String>,
 }
@@ -817,6 +880,12 @@ pub struct UpdateTaskInput {
         deserialize_with = "deserialize_double_option"
     )]
     pub reminder_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub repeat: Option<Option<TaskRepeat>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

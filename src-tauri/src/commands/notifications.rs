@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use tauri::State;
 
 use mize_domain::{NotificationSnapshot, ReminderItem, UpsertReminderInput};
@@ -91,6 +93,13 @@ pub async fn notifications_schedule_test(
         .schedule_test_reminder(secs, title)
         .await
         .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn tray_consume_open_notifications(state: State<'_, DesktopState>) -> bool {
+    state
+        .pending_open_ai_notifications
+        .swap(false, Ordering::SeqCst)
 }
 
 #[cfg(test)]

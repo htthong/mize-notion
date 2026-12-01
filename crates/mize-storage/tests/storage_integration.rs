@@ -10,7 +10,7 @@ use mize_domain::{
     CreateTaskInput, IndexCache, MatchIn, MediaInput, MediaMaintenance, MediaStore,
     NotificationStore, PageService, PageStore, RandomIdGenerator, ReminderItem, ReminderStatus,
     ReminderTargetKind, SyncFileRecord, SyncStateStore, SystemClock, TaskFilter, TaskIndexCache,
-    TaskItem, TaskService, TaskStatus, TaskStore, TrashStore, UpdateTaskInput,
+    TaskItem, TaskRepeat, TaskService, TaskStatus, TaskStore, TrashStore, UpdateTaskInput,
 };
 use mize_storage::{
     FsChatFileCache, FsMediaStore, FsPageStore, FsTaskStore, SqliteIndexCache, WorkspaceWatcher,
@@ -767,6 +767,23 @@ async fn sqlite_reminders_crud_source_key_and_utc_due_ordering() {
         .collect();
     assert_eq!(active_ids, vec!["f1", "r1", "r2"]);
 
+    let recent_history: Vec<String> = cache
+        .list_recent_dismissed(10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(recent_history, vec!["d_recent", "d_old"]);
+    let capped_history: Vec<String> = cache
+        .list_recent_dismissed(1)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(capped_history, vec!["d_recent"]);
+
     let due_still_scheduled_only: Vec<String> = cache
         .list_due_scheduled("2026-11-30T11:00:00.000Z")
         .await
@@ -979,6 +996,7 @@ async fn sqlite_task_index_crud_filters_ordering_and_rebuild_preserves_reminders
         due_date: Some("2026-12-01".into()),
         due_time: Some("08:00".into()),
         reminder_at: None,
+        repeat: None,
         page_id: Some(page_a.id.clone()),
         notes: "Hoàn thành".into(),
         completed_at: Some("2026-11-30T10:00:00.000Z".into()),
@@ -993,6 +1011,7 @@ async fn sqlite_task_index_crud_filters_ordering_and_rebuild_preserves_reminders
         due_date: Some("2026-12-01".into()),
         due_time: None,
         reminder_at: None,
+        repeat: None,
         page_id: Some(page_a.id.clone()),
         notes: String::new(),
         completed_at: None,
@@ -1007,6 +1026,7 @@ async fn sqlite_task_index_crud_filters_ordering_and_rebuild_preserves_reminders
         due_date: Some("2026-12-01".into()),
         due_time: Some("09:30".into()),
         reminder_at: Some("2026-12-01T02:00:00.000Z".into()),
+        repeat: None,
         page_id: Some(page_a.id.clone()),
         notes: "Chi tiết".into(),
         completed_at: None,
@@ -1021,6 +1041,7 @@ async fn sqlite_task_index_crud_filters_ordering_and_rebuild_preserves_reminders
         due_date: Some("2026-12-05".into()),
         due_time: Some("14:00".into()),
         reminder_at: None,
+        repeat: None,
         page_id: Some("other_page".into()),
         notes: String::new(),
         completed_at: None,
@@ -1035,6 +1056,7 @@ async fn sqlite_task_index_crud_filters_ordering_and_rebuild_preserves_reminders
         due_date: None,
         due_time: None,
         reminder_at: None,
+        repeat: None,
         page_id: Some(page_a.id.clone()),
         notes: String::new(),
         completed_at: None,
@@ -1208,4 +1230,55 @@ fn workspace_watcher_initializes_tasks_directory() {
     assert!(tmp.path().join("pages").is_dir());
     assert!(tmp.path().join(".trash").is_dir());
     assert!(tmp.path().join("tasks").is_dir());
+}
+
+#[tokio::test]
+async fn sqlite_tasks_repeat_roundtrip_and_legacy_migration() {
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir_all(tmp.path().join(".mize")).unwrap();
+    let db_path = tmp.path().join(".mize").join("cache.db");
+
+    // Seed a legacy `tasks` table without `repeat` column
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE tasks (
+                id TEXT PRIMARY KEY,
+                file_name TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL,
+                title_folded TEXT NOT NULL,
+                status TEXT NOT NULL,
+                due_date TEXT,
+                due_time TEXT,
+                reminder_at TEXT,
+                page_id TEXT,
+                notes TEXT NOT NULL DEFAULT '',
+                completed_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+    }
+
+    // Reopen through SqliteIndexCache -> migrates `repeat` column automatically
+    let cache = SqliteIndexCache::open(tmp.path()).unwrap();
+    let task = TaskItem {
+        id: "rec_1".into(),
+        file_name: "tap-the-duc_rec_1.md".into(),
+        title: "Tập thể dục".into(),
+        status: TaskStatus::Todo,
+        due_date: Some("2026-12-01".into()),
+        due_time: Some("07:00".into()),
+        reminder_at: None,
+        repeat: Some(TaskRepeat::Daily),
+        page_id: None,
+        notes: String::new(),
+        completed_at: None,
+        created: "2026-12-01T00:00:00.000Z".into(),
+        updated: "2026-12-01T00:00:00.000Z".into(),
+    };
+    cache.upsert_task(&task).await.unwrap();
+    let loaded = cache.get_task("rec_1").await.unwrap().unwrap();
+    assert_eq!(loaded.repeat, Some(TaskRepeat::Daily));
 }

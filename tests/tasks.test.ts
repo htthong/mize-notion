@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveReminderTargetLabel } from "../components/NotificationBell";
+import { resolveReminderTargetLabel } from "../lib/notifications/format";
 import {
   addDaysYmd,
   addMonthsYmd,
+  buildClientTimeContext,
   buildMonthGrid,
   buildWeekDates,
   countTodayBadge,
@@ -82,8 +83,8 @@ function resetAllStores() {
     unread: [],
     missedPopup: [],
     scheduled: [],
-    liveToasts: [],
-    bellOpen: false,
+    aiThreadOpen: false,
+    aiPreviewDismissed: false,
     soundEnabled: true,
     loading: false,
     error: null,
@@ -563,14 +564,14 @@ describe("notifications routing & target label integration", () => {
     });
 
     useNotifications.setState({
-      bellOpen: true,
-      liveToasts: [taskRem, pageRem],
+      aiThreadOpen: true,
+      unread: [taskRem, pageRem],
     });
     useNotifications.getState().openTarget(taskRem);
     expect(useWorkspaceView.getState().view).toBe("today");
     expect(useWorkspaceView.getState().focusedTaskId).toBe("task_1");
     expect(usePages.getState().currentId).toBeNull();
-    expect(useNotifications.getState().bellOpen).toBe(false);
+    expect(useNotifications.getState().aiThreadOpen).toBe(false);
 
     useNotifications.getState().openTarget(pageRem);
     expect(usePages.getState().currentId).toBe("pg_target");
@@ -692,5 +693,41 @@ describe("tauriClient tasks IPC and events", () => {
         (globalThis as { window?: unknown }).window = prevWindow;
       }
     }
+  });
+
+  it("buildClientTimeContext returns local date, HH:MM and east-positive UTC offset without -0", () => {
+    const sample = new Date(2026, 11, 1, 9, 5, 0);
+    const spy = vi.spyOn(sample, "getTimezoneOffset").mockReturnValue(-420);
+    const ctx = buildClientTimeContext(sample);
+    expect(spy).toHaveBeenCalled();
+    expect(ctx.localDate).toBe("2026-12-01");
+    expect(ctx.localTime).toBe("09:05");
+    expect(ctx.utcOffsetMinutes).toBe(420);
+
+    const utcZero = new Date(2026, 11, 1, 0, 0, 0);
+    vi.spyOn(utcZero, "getTimezoneOffset").mockReturnValue(0);
+    const zeroCtx = buildClientTimeContext(utcZero);
+    expect(Object.is(zeroCtx.utcOffsetMinutes, 0)).toBe(true);
+  });
+
+  it("useTasks.updateTask forwards repeat updates and explicit null clears cleanly", async () => {
+    const updateTask = vi.fn(async (_id: string, _patch: UpdateTaskInput) => makeTask("t_rep"));
+    const listTasks = vi.fn(async () => [makeTask("t_rep")]);
+    setMizeClient({
+      ...tauriClient,
+      updateTask,
+      listTasks,
+      getNotificationSnapshot: vi.fn(async () => ({
+        unread: [],
+        missedPopup: [],
+        scheduled: [],
+      })),
+    });
+
+    await useTasks.getState().updateTask("t_rep", { repeat: "daily" });
+    expect(updateTask).toHaveBeenCalledWith("t_rep", { repeat: "daily" });
+
+    await useTasks.getState().updateTask("t_rep", { repeat: null });
+    expect(updateTask).toHaveBeenCalledWith("t_rep", { repeat: null });
   });
 });

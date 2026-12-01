@@ -2,7 +2,7 @@ use serde::Serialize;
 use serde_yaml::Value;
 
 use crate::error::DomainError;
-use crate::models::{TaskFrontmatter, TaskStatus};
+use crate::models::{TaskFrontmatter, TaskRepeat, TaskStatus};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,6 +16,8 @@ struct TaskFrontmatterSer<'a> {
     due_time: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reminder_at: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repeat: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     page_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -120,6 +122,7 @@ pub fn parse_task(raw: &str) -> Result<(TaskFrontmatter, String), DomainError> {
             due_date: get_optional_field(map, "dueDate"),
             due_time: get_optional_field(map, "dueTime"),
             reminder_at: get_optional_field(map, "reminderAt"),
+            repeat: get_optional_field(map, "repeat").as_deref().and_then(TaskRepeat::parse),
             page_id: get_optional_field(map, "pageId"),
             completed_at: get_optional_field(map, "completedAt"),
             created,
@@ -138,6 +141,7 @@ pub fn stringify_task(meta: &TaskFrontmatter, notes: &str) -> String {
         due_date: meta.due_date.as_deref().and_then(clean_opt_str),
         due_time: meta.due_time.as_deref().and_then(clean_opt_str),
         reminder_at: meta.reminder_at.as_deref().and_then(clean_opt_str),
+        repeat: meta.repeat.map(|r| r.as_str()),
         page_id: meta.page_id.as_deref().and_then(clean_opt_str),
         completed_at: meta.completed_at.as_deref().and_then(clean_opt_str),
         created: meta.created.trim(),

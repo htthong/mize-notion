@@ -19,6 +19,7 @@ export function resetMizeClient(): void {
 
 export { createTauriClient, isTauriRuntime };
 export type {
+  ActiveReminderContext,
   AiChatAttachmentInput,
   AiChatMessageInput,
   AiChatRequest,
@@ -34,6 +35,7 @@ export type {
   ChatSessionSummary,
   ChatToolInvocation,
   ChatUiMessage,
+  ClientTimeContext,
   CreateTaskInput,
   DocumentRenderRequest,
   DocumentRenderResponse,

@@ -12,6 +12,8 @@ export type ActionGroupKey =
   | "inspect_page_image"
   | "read_notes"
   | "edit_notes"
+  | "read_tasks"
+  | "edit_tasks"
   | "compact_context"
   | "other";
 
@@ -50,6 +52,8 @@ export interface AnalyzedAssistantMessage {
   latestActionLabel: string;
   confirmParts: ToolInvocationPart[];
   mutationCards: ToolInvocationPart[];
+  taskCards: ToolInvocationPart[];
+  proposalCards: ToolInvocationPart[];
   finalTextParts: { key: string; text: string }[];
 }
 
@@ -110,6 +114,14 @@ const GROUP_META: Record<ActionGroupKey, { title: string; activeTitle: string }>
     title: "Cập nhật ghi chú",
     activeTitle: "Đang cập nhật ghi chú…",
   },
+  read_tasks: {
+    title: "Tra cứu lịch & công việc",
+    activeTitle: "Đang tra cứu công việc…",
+  },
+  edit_tasks: {
+    title: "Cập nhật lịch & công việc",
+    activeTitle: "Đang cập nhật công việc…",
+  },
   compact_context: {
     title: "Tự động nén ngữ cảnh",
     activeTitle: "Đang nén ngữ cảnh để tiếp tục…",
@@ -143,6 +155,15 @@ export function toolActionGroup(toolName: string): ActionGroupKey {
     case "moveToTrash":
     case "restorePage":
       return "edit_notes";
+    case "listTasks":
+      return "read_tasks";
+    case "createTask":
+    case "updateTask":
+    case "completeTask":
+    case "rescheduleTasks":
+    case "deleteTask":
+    case "proposeTaskPlan":
+      return "edit_tasks";
     case "compactContext":
       return "compact_context";
     default:
@@ -186,11 +207,14 @@ export function describeToolAction(inv: ChatToolInvocation): Omit<ActivityItem, 
             : "ảnh";
       const pageId = typeof r?.pageId === "string" ? r.pageId : typeof args.targetPageId === "string" ? args.targetPageId : undefined;
       const appended = r?.appended === true;
+      const isDiffProposal = r?.proposal === true && r?.kind === "contentDiff";
       const runningLabel =
         page === "?"
           ? "Đang chuẩn bị cắt & lưu ảnh tài liệu…"
           : `Đang cắt & lưu ảnh trang ${String(page)}…`;
-      const doneLabel = `Trang ${String(page)} → ${fileName}${appended ? " (đã chèn vào note)" : ""}`;
+      const doneLabel = `Trang ${String(page)} → ${fileName}${
+        isDiffProposal ? " (chờ duyệt chèn)" : appended ? " (đã chèn vào note)" : ""
+      }`;
       const detail =
         r && typeof r.width === "number" && typeof r.height === "number"
           ? `${r.width}×${r.height} px`
@@ -269,11 +293,20 @@ export function describeToolAction(inv: ChatToolInvocation): Omit<ActivityItem, 
         error: err,
       });
     case "updateContent": {
-      const target = String((asRecord(r?.meta)?.title as string | undefined) ?? args.pageId ?? "").trim();
+      const target = String(
+        r?.title ?? (asRecord(r?.meta)?.title as string | undefined) ?? args.pageId ?? ""
+      ).trim();
+      const isProposal = r?.proposal === true;
       return finish(
         {
           runningLabel: "Đang ghi nội dung vào trang…",
-          doneLabel: target ? `Cập nhật trang ${target}` : "Cập nhật nội dung trang",
+          doneLabel: isProposal
+            ? target
+              ? `Đề xuất sửa “${target}” (chờ duyệt)`
+              : "Đề xuất sửa nội dung (chờ duyệt)"
+            : target
+              ? `Cập nhật trang ${target}`
+              : "Cập nhật nội dung trang",
           error: err,
         },
         "Đang soạn nội dung cập nhật trang"
@@ -330,6 +363,88 @@ export function describeToolAction(inv: ChatToolInvocation): Omit<ActivityItem, 
         error: err,
       };
     }
+    case "listTasks": {
+      const count = typeof r?.total === "number" ? r.total : Array.isArray(r?.tasks) ? r.tasks.length : 0;
+      return finish({
+        runningLabel: "Đang tra cứu công việc…",
+        doneLabel: `Tìm thấy ${count} công việc`,
+        error: err,
+      });
+    }
+    case "createTask": {
+      const task = asRecord(r?.task);
+      const title = String(task?.title ?? args.title ?? "").trim();
+      return finish({
+        runningLabel: title ? `Đang tạo việc “${title}”…` : "Đang tạo công việc…",
+        doneLabel: title ? `Tạo việc “${title}”` : "Tạo công việc",
+        error: err,
+      });
+    }
+    case "updateTask": {
+      const task = asRecord(r?.task);
+      const title = String(task?.title ?? args.title ?? args.id ?? "").trim();
+      return finish({
+        runningLabel: title ? `Đang cập nhật việc “${title}”…` : "Đang cập nhật công việc…",
+        doneLabel: title ? `Cập nhật việc “${title}”` : "Cập nhật công việc",
+        error: err,
+      });
+    }
+    case "completeTask": {
+      const task = asRecord(r?.task);
+      const title = String(task?.title ?? args.id ?? "").trim();
+      const done = r?.done !== false && args.done !== false;
+      return finish({
+        runningLabel: done ? "Đang đánh dấu hoàn thành…" : "Đang mở lại công việc…",
+        doneLabel: title
+          ? `${done ? "Hoàn thành" : "Mở lại"} “${title}”`
+          : done
+            ? "Hoàn thành công việc"
+            : "Mở lại công việc",
+        error: err,
+      });
+    }
+    case "rescheduleTasks": {
+      const count = typeof r?.count === "number" ? r.count : 0;
+      const target = String(r?.targetDate ?? args.targetDate ?? "").trim();
+      return finish({
+        runningLabel: "Đang dời lịch công việc…",
+        doneLabel:
+          r?.needsConfirm === true
+            ? "Chờ xác nhận dời lịch hàng loạt"
+            : `Dời ${count} việc${target ? ` sang ${target}` : ""}`,
+        error: err,
+      });
+    }
+    case "deleteTask": {
+      const prev = asRecord(r?.prevTask);
+      const preview = asRecord(r?.preview);
+      const title = String(prev?.title ?? preview?.title ?? args.id ?? "").trim();
+      return finish({
+        runningLabel: "Đang xóa công việc…",
+        doneLabel:
+          r?.needsConfirm === true
+            ? `Chờ xác nhận xóa “${title || String(args.id ?? "")}”`
+            : title
+              ? `Xóa việc “${title}”`
+              : "Xóa công việc",
+        error: err,
+      });
+    }
+    case "proposeTaskPlan": {
+      const summary = String(r?.summary ?? args.summary ?? "").trim();
+      const count = Array.isArray(r?.items)
+        ? r.items.length
+        : Array.isArray(args.items)
+          ? args.items.length
+          : 0;
+      return finish({
+        runningLabel: "Đang lập đề xuất kế hoạch…",
+        doneLabel: summary
+          ? `Đề xuất ${count} thay đổi · ${summary}`
+          : "Đề xuất kế hoạch công việc",
+        error: err,
+      });
+    }
     default:
       return finish({
         runningLabel: `Đang thực thi ${inv.toolName}…`,
@@ -372,6 +487,8 @@ export function analyzeAssistantMessage(
       latestActionLabel: "",
       confirmParts: [],
       mutationCards: [],
+      taskCards: [],
+      proposalCards: [],
       finalTextParts,
     };
   }
@@ -379,6 +496,8 @@ export function analyzeAssistantMessage(
   const groups: ActivityStepGroup[] = [];
   const confirmParts: ToolInvocationPart[] = [];
   const mutationCards: ToolInvocationPart[] = [];
+  const taskCards: ToolInvocationPart[] = [];
+  const proposalCards: ToolInvocationPart[] = [];
   const finalTextParts: { key: string; text: string }[] = [];
   let pendingThoughts: string[] = [];
   let totalActions = 0;
@@ -449,6 +568,11 @@ export function analyzeAssistantMessage(
     const r = inv.state === "result" ? asRecord(inv.result) : null;
     if (!r || typeof r.error === "string") continue;
 
+    if (r.proposal === true && (r.kind === "taskPlan" || r.kind === "contentDiff")) {
+      proposalCards.push(part);
+      continue;
+    }
+
     if (r.needsConfirm === true) {
       confirmParts.push(part);
       continue;
@@ -463,6 +587,20 @@ export function analyzeAssistantMessage(
         typeof r.fileName === "string");
     if (isMutationCard) {
       mutationCards.push(part);
+      continue;
+    }
+
+    const isTaskCard =
+      ((inv.toolName === "createTask" ||
+        inv.toolName === "updateTask" ||
+        inv.toolName === "completeTask") &&
+        asRecord(r.task) !== null) ||
+      (inv.toolName === "deleteTask" && r.deleted === true && asRecord(r.prevTask) !== null) ||
+      (inv.toolName === "rescheduleTasks" &&
+        ((typeof r.count === "number" && r.count > 0) ||
+          (Array.isArray(r.updated) && r.updated.length > 0)));
+    if (isTaskCard) {
+      taskCards.push(part);
     }
   }
 
@@ -497,7 +635,89 @@ export function analyzeAssistantMessage(
     latestActionLabel,
     confirmParts,
     mutationCards,
+    taskCards,
+    proposalCards,
     finalTextParts,
+  };
+}
+
+export interface ConfirmCardDisplay {
+  summary: string;
+  rows: string[];
+}
+
+export function formatConfirmCard(inv: ChatToolInvocation): ConfirmCardDisplay {
+  const r = inv.state === "result" ? asRecord(inv.result) : null;
+  const preview = asRecord(r?.preview) ?? {};
+
+  if (inv.toolName === "moveToTrash") {
+    return {
+      summary: `xóa trang “${String(preview.title ?? preview.id ?? "")}”`,
+      rows: Object.entries(preview).map(([k, v]) => `${k}: ${String(v)}`),
+    };
+  }
+  if (inv.toolName === "movePage") {
+    return {
+      summary: `di chuyển trang “${String(preview.title ?? preview.id ?? "")}” sang “${String(
+        preview.toParentTitle ?? preview.toParentId ?? ""
+      )}”`,
+      rows: Object.entries(preview).map(([k, v]) => `${k}: ${String(v)}`),
+    };
+  }
+  if (inv.toolName === "renamePage") {
+    return {
+      summary: `đổi tên “${String(preview.id ?? "")}” kèm folder`,
+      rows: Object.entries(preview).map(([k, v]) => `${k}: ${String(v)}`),
+    };
+  }
+  if (inv.toolName === "deleteTask") {
+    const title = String(preview.title ?? preview.id ?? "").trim();
+    const rows: string[] = [];
+    if (preview.id) rows.push(`Mã: ${String(preview.id)}`);
+    if (preview.dueDate || preview.dueTime) {
+      rows.push(
+        `Hạn: ${[preview.dueDate, preview.dueTime].filter(Boolean).map(String).join(" ")}`
+      );
+    }
+    if (preview.status) {
+      rows.push(`Trạng thái: ${preview.status === "done" ? "Đã xong" : "Chưa xong"}`);
+    }
+    if (preview.pageTitle) {
+      rows.push(`Trang liên kết: ${String(preview.pageTitle)}`);
+    } else if (preview.pageId) {
+      rows.push(`Trang liên kết: ${String(preview.pageId)}`);
+    }
+    return {
+      summary: `xóa công việc “${title}”`,
+      rows,
+    };
+  }
+  if (inv.toolName === "rescheduleTasks") {
+    const count = typeof preview.count === "number" ? preview.count : 0;
+    const targetDate = String(preview.targetDate ?? "").trim();
+    const targetTime = typeof preview.targetTime === "string" && preview.targetTime ? ` (${preview.targetTime})` : "";
+    const tasks = Array.isArray(preview.tasks) ? preview.tasks : [];
+    const maxPreview = 8;
+    const rows = tasks.slice(0, maxPreview).map((item) => {
+      const t = asRecord(item);
+      if (!t) return "• Công việc";
+      const title = String(t.title ?? t.id ?? "Công việc");
+      const from = typeof t.fromDate === "string" && t.fromDate ? t.fromDate : "chưa xếp";
+      const to = typeof t.toDate === "string" && t.toDate ? t.toDate : targetDate;
+      return `• ${title} (${from} → ${to})`;
+    });
+    if (tasks.length > maxPreview) {
+      rows.push(`…và ${tasks.length - maxPreview} công việc khác`);
+    }
+    return {
+      summary: `dời ${count} công việc sang ${targetDate}${targetTime}`,
+      rows,
+    };
+  }
+
+  return {
+    summary: inv.toolName,
+    rows: Object.entries(preview).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : String(v)}`),
   };
 }
 
@@ -530,6 +750,31 @@ function summarizeToolForPrompt(
         summary: `renamePage (chờ xác nhận renameFolder): id=${id}, newTitle=“${String(preview.newTitle ?? preview.title ?? "")}”`,
       };
     }
+    if (inv.toolName === "deleteTask") {
+      return {
+        priority: true,
+        summary: `deleteTask (chờ xác nhận): id=${id}, title=“${String(preview.title ?? id)}”`,
+      };
+    }
+    if (inv.toolName === "rescheduleTasks") {
+      const mode = String(preview.mode ?? "");
+      const targetDate = String(preview.targetDate ?? "");
+      const targetTime =
+        typeof preview.targetTime === "string" && preview.targetTime.trim()
+          ? `, targetTime=${preview.targetTime.trim()}`
+          : "";
+      const count = String(preview.count ?? 0);
+      const taskIds = Array.isArray(preview.tasks)
+        ? preview.tasks
+            .map((x) => asRecord(x)?.id)
+            .filter((tid): tid is string => typeof tid === "string" && tid.length > 0)
+            .join(",")
+        : "";
+      return {
+        priority: true,
+        summary: `rescheduleTasks (chờ xác nhận): mode=${mode}, targetDate=${targetDate}${targetTime}, count=${count}, taskIds=[${taskIds}]`,
+      };
+    }
     return {
       priority: true,
       summary: `${inv.toolName} (chờ xác nhận): id=${id}`,
@@ -543,15 +788,24 @@ function summarizeToolForPrompt(
       const src = r.sourcePage ?? "?";
       const pageId = typeof r.pageId === "string" ? ` của trang ${r.pageId}` : "";
       const stateLabel =
-        r.appended === true
-          ? "đã chèn vào main.md"
-          : "appendToPage=false, CHƯA chèn vào main.md";
+        r.proposal === true
+          ? "đề xuất chèn vào main.md, chờ người dùng duyệt diff"
+          : r.appended === true
+            ? "đã chèn vào main.md"
+            : "appendToPage=false, CHƯA chèn vào main.md";
       return {
         priority: true,
         summary: `saveDocumentImageToPage: đã lưu ảnh tài liệu trang ${String(src)} vào ${rel}${pageId} (${stateLabel})`,
       };
     }
     case "updateContent": {
+      if (r.proposal === true) {
+        const pid = typeof r.pageId === "string" ? r.pageId : "";
+        return {
+          priority: true,
+          summary: `updateContent (chờ người dùng duyệt diff): pageId=${pid}`.trim(),
+        };
+      }
       const meta = asRecord(r.meta);
       const pid = typeof meta?.id === "string" ? meta.id : "";
       return {
@@ -594,6 +848,38 @@ function summarizeToolForPrompt(
         priority: false,
         summary: `renderDocumentPage: đã xem ${String(r.fileName ?? "")} trang ${String(r.page ?? "?")}${r.cropped ? " (crop)" : ""}`,
       };
+    case "listTasks":
+      return {
+        priority: false,
+        summary: `listTasks: tìm thấy ${String(r.total ?? 0)} công việc (today=${String(r.today ?? "")})`,
+      };
+    case "createTask":
+    case "updateTask":
+    case "completeTask": {
+      const task = asRecord(r.task);
+      return {
+        priority: true,
+        summary: `${inv.toolName}: id=${String(task?.id ?? "")}, title=“${String(task?.title ?? "")}”, status=${String(task?.status ?? "")}`,
+      };
+    }
+    case "rescheduleTasks":
+      return {
+        priority: true,
+        summary: `rescheduleTasks: đã dời ${String(r.count ?? 0)} công việc sang ${String(r.targetDate ?? "")}`,
+      };
+    case "deleteTask":
+      return {
+        priority: true,
+        summary: `deleteTask: đã xóa công việc ${String(r.id ?? "")}`,
+      };
+    case "proposeTaskPlan": {
+      const count = Array.isArray(r.items) ? r.items.length : 0;
+      const summary = String(r.summary ?? "");
+      return {
+        priority: true,
+        summary: `proposeTaskPlan (đề xuất ${count} thao tác): ${summary}`,
+      };
+    }
     default:
       return null;
   }
@@ -649,4 +935,22 @@ export function serializeMessagesForAi(history: ChatUiMessage[]): AiChatMessageI
       experimental_attachments: m.experimental_attachments,
     };
   });
+}
+
+export type QueuedSelectionAction = "noop" | "wait" | "send_extract_tasks" | "quote";
+
+/** Decides whether a queued editor selection must wait for session load, auto-extract tasks, or quote. */
+export function decideQueuedSelectionAction(opts: {
+  hasSelection: boolean;
+  selectionIntent?: string;
+  loadingSession: boolean;
+  hasKey: boolean | null;
+  sessionBusy: boolean;
+}): QueuedSelectionAction {
+  if (!opts.hasSelection) return "noop";
+  if (opts.loadingSession) return "wait";
+  if (opts.selectionIntent === "extract_tasks" && opts.hasKey !== false && !opts.sessionBusy) {
+    return "send_extract_tasks";
+  }
+  return "quote";
 }
