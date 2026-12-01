@@ -10,8 +10,9 @@ import type {
   ReminderItem,
   UpsertReminderInput,
 } from "../src/client/MizeClient";
-import { useNotifications } from "../store/useNotifications";
+import { selectAiLauncherPreview, useNotifications } from "../store/useNotifications";
 import { usePages } from "../store/usePages";
+import { useWorkspaceView } from "../store/useWorkspaceView";
 
 function makeReminder(
   id: string,
@@ -35,8 +36,9 @@ function resetStores() {
     unread: [],
     missedPopup: [],
     scheduled: [],
-    liveToasts: [],
-    bellOpen: false,
+    history: [],
+    aiThreadOpen: false,
+    aiPreviewDismissed: false,
     soundEnabled: true,
     loading: false,
     error: null,
@@ -47,6 +49,10 @@ function resetStores() {
     currentId: null,
     loading: false,
     error: null,
+  });
+  useWorkspaceView.setState({
+    view: "page",
+    focusedTaskId: null,
   });
 }
 
@@ -168,43 +174,45 @@ describe("notifications helpers", () => {
 });
 
 describe("useNotifications store", () => {
-  it("handleTriggered_deduplicates_liveToasts_and_respects_soundEnabled", () => {
-    const r1 = makeReminder("r1");
-    const r2 = makeReminder("r2");
-    const r3 = makeReminder("r3");
-    const r4 = makeReminder("r4");
+  it("handleTriggered deduplicates chimes, resets aiPreviewDismissed, and updates launcher preview", () => {
+    const r1 = makeReminder("r1", { fireAt: "2026-12-01T01:00:00.000Z" });
+    const r2 = makeReminder("r2", { fireAt: "2026-12-01T02:00:00.000Z" });
     const chime = vi.fn();
 
-    useNotifications.setState({ soundEnabled: true });
+    useNotifications.setState({ soundEnabled: true, aiPreviewDismissed: true });
     useNotifications.getState().handleTriggered(r1, chime);
 
-    expect(useNotifications.getState().liveToasts).toHaveLength(1);
-    expect(useNotifications.getState().liveToasts[0].id).toBe("r1");
     expect(useNotifications.getState().unread.map((r) => r.id)).toEqual(["r1"]);
+    expect(useNotifications.getState().aiPreviewDismissed).toBe(false);
     expect(chime).toHaveBeenCalledTimes(1);
 
+    // Same reminder triggered again does not chime twice
     useNotifications.getState().handleTriggered(r1, chime);
-    expect(useNotifications.getState().liveToasts).toHaveLength(1);
     expect(chime).toHaveBeenCalledTimes(1);
 
+    // Dismissing preview hides floating bubble while keeping unread badge
+    useNotifications.getState().dismissAiPreview();
+    let preview = selectAiLauncherPreview(
+      useNotifications.getState().unread,
+      useNotifications.getState().aiPreviewDismissed
+    );
+    expect(preview.unreadCount).toBe(1);
+    expect(preview.showBubble).toBe(false);
+
+    // New reminder brings the preview bubble back and honors soundEnabled=false
     useNotifications.getState().setSoundEnabled(false);
     useNotifications.getState().handleTriggered(r2, chime);
-    expect(useNotifications.getState().liveToasts).toHaveLength(2);
     expect(chime).toHaveBeenCalledTimes(1);
-
-    useNotifications.getState().handleTriggered(r3, chime);
-    useNotifications.getState().handleTriggered(r4, chime);
-    const toastIds = useNotifications
-      .getState()
-      .liveToasts.map((item) => item.id);
-    expect(toastIds).toHaveLength(3);
-    expect(toastIds).toContain("r2");
-    expect(toastIds).toContain("r3");
-    expect(toastIds).toContain("r4");
-    expect(toastIds).not.toContain("r1");
+    preview = selectAiLauncherPreview(
+      useNotifications.getState().unread,
+      useNotifications.getState().aiPreviewDismissed
+    );
+    expect(preview.unreadCount).toBe(2);
+    expect(preview.showBubble).toBe(true);
+    expect(preview.latest?.id).toBe("r2");
   });
 
-  it("closeMissedPopup_acks_popup_while_keeping_unread_in_bell", async () => {
+  it("openAiNotifications opens AI thread and acknowledges missedPopup while keeping unread items", async () => {
     const r1 = makeReminder("r1", { status: "missed" });
     const r2 = makeReminder("r2", { status: "missed" });
     const ackMissedPopup = vi.fn(async (ids: string[]) => ids.length);
@@ -217,25 +225,34 @@ describe("useNotifications store", () => {
     useNotifications.setState({
       missedPopup: [r1, r2],
       unread: [r1, r2],
+      aiThreadOpen: false,
     });
 
-    await useNotifications.getState().closeMissedPopup();
+    useNotifications.getState().openAiNotifications();
+    await vi.waitFor(() => expect(ackMissedPopup).toHaveBeenCalledTimes(1));
 
-    expect(ackMissedPopup).toHaveBeenCalledTimes(1);
+    expect(useNotifications.getState().aiThreadOpen).toBe(true);
     expect(ackMissedPopup).toHaveBeenCalledWith(["r1", "r2"]);
     expect(useNotifications.getState().missedPopup).toEqual([]);
     expect(useNotifications.getState().unread).toEqual([r1, r2]);
+
+    useNotifications.getState().closeAiNotifications();
+    expect(useNotifications.getState().aiThreadOpen).toBe(false);
   });
 
-  it("snooze_and_dismiss_update_store_and_clear_live_toast", async () => {
+  it("snooze and dismiss update unread/missedPopup/scheduled cleanly", async () => {
     const r1 = makeReminder("r1");
     const r2 = makeReminder("r2");
     let backendUnread: ReminderItem[] = [r1, r2];
     let backendMissed: ReminderItem[] = [r1];
     let backendScheduled: ReminderItem[] = [];
+    let backendHistory: ReminderItem[] = [];
 
     const snoozeReminder = vi.fn(async (id: string, newFireAt: string) => {
-      const target = backendUnread.find((r) => r.id === id) ?? r1;
+      const target =
+        backendUnread.find((r) => r.id === id) ??
+        backendHistory.find((r) => r.id === id) ??
+        r1;
       const updated: ReminderItem = {
         ...target,
         fireAt: newFireAt,
@@ -244,15 +261,25 @@ describe("useNotifications store", () => {
       };
       backendUnread = backendUnread.filter((r) => r.id !== id);
       backendMissed = backendMissed.filter((r) => r.id !== id);
+      backendHistory = backendHistory.filter((r) => r.id !== id);
       backendScheduled = [...backendScheduled, updated];
       return updated;
     });
 
     const dismissReminder = vi.fn(async (id: string) => {
       const target = backendUnread.find((r) => r.id === id) ?? r2;
+      const dismissed: ReminderItem = { ...target, status: "dismissed", popupAcked: true };
       backendUnread = backendUnread.filter((r) => r.id !== id);
       backendMissed = backendMissed.filter((r) => r.id !== id);
-      return { ...target, status: "dismissed" as const };
+      backendHistory = [dismissed, ...backendHistory.filter((r) => r.id !== id)];
+      return dismissed;
+    });
+
+    const deleteReminder = vi.fn(async (id: string) => {
+      backendUnread = backendUnread.filter((r) => r.id !== id);
+      backendMissed = backendMissed.filter((r) => r.id !== id);
+      backendScheduled = backendScheduled.filter((r) => r.id !== id);
+      backendHistory = backendHistory.filter((r) => r.id !== id);
     });
 
     const getNotificationSnapshot = vi.fn(
@@ -260,6 +287,7 @@ describe("useNotifications store", () => {
         unread: backendUnread,
         missedPopup: backendMissed,
         scheduled: backendScheduled,
+        history: backendHistory,
       })
     );
 
@@ -267,39 +295,49 @@ describe("useNotifications store", () => {
       ...tauriClient,
       snoozeReminder,
       dismissReminder,
+      deleteReminder,
       getNotificationSnapshot,
     });
 
     useNotifications.setState({
-      liveToasts: [r1, r2],
       missedPopup: [r1],
       unread: [r1, r2],
+      history: [],
     });
 
     const futureIso = "2026-12-01T09:00:00.000Z";
     await useNotifications.getState().snooze("r1", futureIso);
 
     expect(snoozeReminder).toHaveBeenCalledWith("r1", futureIso);
-    expect(useNotifications.getState().liveToasts.map((r) => r.id)).toEqual([
-      "r2",
-    ]);
     expect(useNotifications.getState().missedPopup).toEqual([]);
-    expect(useNotifications.getState().unread.map((r) => r.id)).toEqual([
-      "r2",
-    ]);
-    expect(useNotifications.getState().scheduled.map((r) => r.id)).toEqual([
-      "r1",
-    ]);
+    expect(useNotifications.getState().unread.map((r) => r.id)).toEqual(["r2"]);
+    expect(useNotifications.getState().scheduled.map((r) => r.id)).toEqual(["r1"]);
 
     await useNotifications.getState().dismiss("r2");
 
     expect(dismissReminder).toHaveBeenCalledWith("r2");
-    expect(useNotifications.getState().liveToasts).toEqual([]);
     expect(useNotifications.getState().missedPopup).toEqual([]);
     expect(useNotifications.getState().unread).toEqual([]);
+    expect(useNotifications.getState().history.map((r) => r.id)).toEqual(["r2"]);
+    expect(useNotifications.getState().history[0].status).toBe("dismissed");
+
+    // Snooze from history moves it back out to scheduled
+    await useNotifications.getState().snooze("r2", futureIso);
+    expect(useNotifications.getState().history).toEqual([]);
+    expect(useNotifications.getState().scheduled.map((r) => r.id)).toEqual(["r1", "r2"]);
+
+    // Dismiss again, then remove from history invokes deleteReminder
+    useNotifications.setState({ unread: [r2], history: [] });
+    backendUnread = [r2];
+    await useNotifications.getState().dismiss("r2");
+    expect(useNotifications.getState().history.map((r) => r.id)).toEqual(["r2"]);
+
+    await useNotifications.getState().remove("r2");
+    expect(deleteReminder).toHaveBeenCalledWith("r2");
+    expect(useNotifications.getState().history).toEqual([]);
   });
 
-  it("refresh_dismissAll_scheduleTest_and_openTarget_work_cleanly", async () => {
+  it("refresh, dismissAll, scheduleTest, and openTarget work cleanly", async () => {
     const r1 = makeReminder("r1", {
       targetKind: "page",
       targetId: "pg_target",
@@ -312,12 +350,23 @@ describe("useNotifications store", () => {
       unread: [r1, r2],
       missedPopup: [r1],
       scheduled: [],
+      history: [],
     };
 
     const getNotificationSnapshot = vi.fn(async () => snapshot);
     const dismissAllNotifications = vi.fn(async () => {
       const count = snapshot.unread.length;
-      snapshot = { unread: [], missedPopup: [], scheduled: [] };
+      const dismissed = snapshot.unread.map((item) => ({
+        ...item,
+        status: "dismissed" as const,
+        popupAcked: true,
+      }));
+      snapshot = {
+        unread: [],
+        missedPopup: [],
+        scheduled: snapshot.scheduled,
+        history: [...dismissed, ...(snapshot.history ?? [])],
+      };
       return count;
     });
     const scheduleTestReminder = vi.fn(
@@ -352,29 +401,25 @@ describe("useNotifications store", () => {
       .scheduleTest(10, "Nhắc thử");
     expect(scheduleTestReminder).toHaveBeenCalledWith(10, "Nhắc thử");
     expect(created?.id).toBe("r_test");
-    expect(useNotifications.getState().scheduled.map((r) => r.id)).toEqual([
-      "r_test",
-    ]);
+    expect(useNotifications.getState().scheduled.map((r) => r.id)).toEqual(["r_test"]);
 
-    useNotifications.setState({ bellOpen: true, liveToasts: [r1, r2] });
+    useNotifications.setState({ aiThreadOpen: true });
     useNotifications.getState().openTarget(r2);
-    expect(usePages.getState().currentId).toBeNull();
-    expect(useNotifications.getState().bellOpen).toBe(false);
-    expect(useNotifications.getState().liveToasts.map((r) => r.id)).toEqual([
-      "r1",
-    ]);
+    expect(useWorkspaceView.getState().view).toBe("today");
+    expect(useWorkspaceView.getState().focusedTaskId).toBe("task_1");
+    expect(useNotifications.getState().aiThreadOpen).toBe(false);
 
-    useNotifications.setState({ bellOpen: true, missedPopup: [r1] });
+    useNotifications.setState({ aiThreadOpen: true, missedPopup: [r1] });
     useNotifications.getState().openTarget(r1);
+    expect(useWorkspaceView.getState().view).toBe("page");
     expect(usePages.getState().currentId).toBe("pg_target");
-    expect(useNotifications.getState().bellOpen).toBe(false);
-    expect(useNotifications.getState().liveToasts).toEqual([]);
+    expect(useNotifications.getState().aiThreadOpen).toBe(false);
 
     await useNotifications.getState().dismissAll();
     expect(dismissAllNotifications).toHaveBeenCalledTimes(1);
     expect(useNotifications.getState().unread).toEqual([]);
     expect(useNotifications.getState().missedPopup).toEqual([]);
-    expect(useNotifications.getState().liveToasts).toEqual([]);
+    expect(useNotifications.getState().history.map((r) => r.id)).toEqual(["r1", "r2"]);
   });
 
   it("tauriClient_invokes_expected_notification_commands_and_events", async () => {
@@ -410,6 +455,9 @@ describe("useNotifications store", () => {
           if (cmd === "notifications_delete") {
             return undefined;
           }
+          if (cmd === "tray_consume_open_notifications") {
+            return true;
+          }
           return makeReminder("rem_ipc");
         },
       },
@@ -433,6 +481,7 @@ describe("useNotifications store", () => {
       await tauriClient.ackMissedPopup?.(["r1", "r2"]);
       await tauriClient.deleteReminder?.("r1");
       await tauriClient.scheduleTestReminder?.(undefined, undefined);
+      expect(await tauriClient.consumeTrayOpenNotifications?.()).toBe(true);
 
       expect(invoked).toEqual([
         { cmd: "notifications_snapshot", args: {} },
@@ -449,13 +498,16 @@ describe("useNotifications store", () => {
           cmd: "notifications_schedule_test",
           args: { delaySecs: null, title: null },
         },
+        { cmd: "tray_consume_open_notifications", args: {} },
       ]);
 
       const onChanged = vi.fn();
       const onTriggered = vi.fn();
+      const onOpenAiNotifications = vi.fn();
       const unsub = tauriClient.subscribeEvents?.({
         onNotificationsChanged: onChanged,
         onReminderTriggered: onTriggered,
+        onOpenAiNotifications,
       });
       await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -463,21 +515,27 @@ describe("useNotifications store", () => {
       const triggeredCb = callbacks.get(
         listeners.get("notifications:triggered")!
       );
+      const trayOpenCb = callbacks.get(
+        listeners.get("tray:open-ai-notifications")!
+      );
       expect(changedCb).toBeDefined();
       expect(triggeredCb).toBeDefined();
+      expect(trayOpenCb).toBeDefined();
 
       const sample = makeReminder("ev_1");
       changedCb?.({ payload: null });
       triggeredCb?.({ payload: sample });
+      trayOpenCb?.({ payload: null });
       expect(onChanged).toHaveBeenCalledTimes(1);
       expect(onChanged).toHaveBeenCalledWith();
       expect(onTriggered).toHaveBeenCalledWith(sample);
+      expect(onOpenAiNotifications).toHaveBeenCalledTimes(1);
 
       unsub?.();
       await new Promise((resolve) => setTimeout(resolve, 0));
       changedCb?.({ payload: null });
       expect(onChanged).toHaveBeenCalledTimes(1);
-      expect(invoked.filter((c) => c.cmd === "plugin:event|unlisten")).toHaveLength(2);
+      expect(invoked.filter((c) => c.cmd === "plugin:event|unlisten")).toHaveLength(3);
     } finally {
       if (prevWindow === undefined) {
         delete (globalThis as { window?: unknown }).window;

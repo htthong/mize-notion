@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveReminderTargetLabel } from "../components/NotificationBell";
+import { resolveReminderTargetLabel } from "../lib/notifications/format";
 import {
   addDaysYmd,
   addMonthsYmd,
+  buildClientTimeContext,
   buildMonthGrid,
   buildWeekDates,
   countTodayBadge,
@@ -82,8 +83,8 @@ function resetAllStores() {
     unread: [],
     missedPopup: [],
     scheduled: [],
-    liveToasts: [],
-    bellOpen: false,
+    aiThreadOpen: false,
+    aiPreviewDismissed: false,
     soundEnabled: true,
     loading: false,
     error: null,
@@ -563,14 +564,14 @@ describe("notifications routing & target label integration", () => {
     });
 
     useNotifications.setState({
-      bellOpen: true,
-      liveToasts: [taskRem, pageRem],
+      aiThreadOpen: true,
+      unread: [taskRem, pageRem],
     });
     useNotifications.getState().openTarget(taskRem);
     expect(useWorkspaceView.getState().view).toBe("today");
     expect(useWorkspaceView.getState().focusedTaskId).toBe("task_1");
     expect(usePages.getState().currentId).toBeNull();
-    expect(useNotifications.getState().bellOpen).toBe(false);
+    expect(useNotifications.getState().aiThreadOpen).toBe(false);
 
     useNotifications.getState().openTarget(pageRem);
     expect(usePages.getState().currentId).toBe("pg_target");
@@ -692,5 +693,119 @@ describe("tauriClient tasks IPC and events", () => {
         (globalThis as { window?: unknown }).window = prevWindow;
       }
     }
+  });
+
+  it("buildClientTimeContext returns local date, HH:MM and east-positive UTC offset without -0", () => {
+    const sample = new Date(2026, 11, 1, 9, 5, 0);
+    const spy = vi.spyOn(sample, "getTimezoneOffset").mockReturnValue(-420);
+    const ctx = buildClientTimeContext(sample);
+    expect(spy).toHaveBeenCalled();
+    expect(ctx.localDate).toBe("2026-12-01");
+    expect(ctx.localTime).toBe("09:05");
+    expect(ctx.utcOffsetMinutes).toBe(420);
+
+    const utcZero = new Date(2026, 11, 1, 0, 0, 0);
+    vi.spyOn(utcZero, "getTimezoneOffset").mockReturnValue(0);
+    const zeroCtx = buildClientTimeContext(utcZero);
+    expect(Object.is(zeroCtx.utcOffsetMinutes, 0)).toBe(true);
+  });
+
+  it("useTasks.updateTask forwards repeat updates and explicit null clears cleanly", async () => {
+    const updateTask = vi.fn(async (_id: string, _patch: UpdateTaskInput) => makeTask("t_rep"));
+    const listTasks = vi.fn(async () => [makeTask("t_rep")]);
+    setMizeClient({
+      ...tauriClient,
+      updateTask,
+      listTasks,
+      getNotificationSnapshot: vi.fn(async () => ({
+        unread: [],
+        missedPopup: [],
+        scheduled: [],
+      })),
+    });
+
+    await useTasks.getState().updateTask("t_rep", { repeat: "daily" });
+    expect(updateTask).toHaveBeenCalledWith("t_rep", { repeat: "daily" });
+
+    await useTasks.getState().updateTask("t_rep", { repeat: null });
+    expect(updateTask).toHaveBeenCalledWith("t_rep", { repeat: null });
+  });
+
+  it("useTasks.refresh awaits superseding refresh so toggleTask resolves with spawned recurring task", async () => {
+    const baseTask = makeTask("t_rec", {
+      title: "Họp nhóm",
+      repeat: "daily",
+      dueDate: "2026-12-01",
+    });
+    const doneTask = makeTask("t_rec", {
+      title: "Họp nhóm",
+      repeat: "daily",
+      status: "done",
+      dueDate: "2026-12-01",
+      completedAt: "2026-12-01T06:00:00.000Z",
+    });
+    const spawnedTask = makeTask("t_rec_next", {
+      title: "Họp nhóm",
+      repeat: "daily",
+      status: "todo",
+      dueDate: "2026-12-02",
+    });
+
+    useTasks.setState({ tasks: [baseTask], loading: false, error: null });
+
+    let resolveToggleList!: (items: TaskItem[]) => void;
+    let resolveEventList!: (items: TaskItem[]) => void;
+    const listTasks = vi
+      .fn<() => Promise<TaskItem[]>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveToggleList = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveEventList = resolve;
+          })
+      );
+    const toggleTask = vi.fn(async () => doneTask);
+
+    setMizeClient({
+      ...tauriClient,
+      listTasks,
+      toggleTask,
+      getNotificationSnapshot: vi.fn(async () => ({
+        unread: [],
+        missedPopup: [],
+        scheduled: [],
+      })),
+    });
+
+    const togglePromise = useTasks.getState().toggleTask("t_rec", true);
+    let toggleSettled = false;
+    void togglePromise.then(() => {
+      toggleSettled = true;
+    });
+
+    // Yield microtask so toggleTask enters refresh() (#1)
+    await Promise.resolve();
+
+    // Superseding "tasks:changed" refresh (#2) arrives before #1 completes
+    const eventPromise = useTasks.getState().refresh();
+
+    // Even if #1 returns stale list first, toggleTask waits for superseding #2
+    resolveToggleList([doneTask]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(toggleSettled).toBe(false);
+
+    resolveEventList([doneTask, spawnedTask]);
+    await Promise.all([togglePromise, eventPromise]);
+
+    expect(toggleSettled).toBe(true);
+    expect(listTasks).toHaveBeenCalledTimes(2);
+    expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(["t_rec", "t_rec_next"]);
+    expect(useTasks.getState().loading).toBe(false);
   });
 });

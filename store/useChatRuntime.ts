@@ -4,19 +4,130 @@ import {
   type ChatSessionSummary,
   type ChatUiMessage,
 } from "@/src/client";
+import type { TaskItem } from "@/src/client/MizeClient";
 import type { ChatAttachment } from "@/lib/ai/attachments";
 import { serializeMessagesForAi } from "@/lib/ai/chat-activity";
 import { deleteSession, saveSessionMessages } from "@/lib/ai/chat-history";
 import { editorRemote } from "@/lib/editor/editorRemote";
 import { formatPageLinkLine } from "@/lib/pages/pagecard";
+import { buildClientTimeContext } from "@/lib/tasks/selectors";
 import {
   applyAiStreamEvent,
   type AssistantDraft,
   type ChatBodyOptions,
 } from "@/src/hooks/useMizeChat";
+import { useNotifications } from "@/store/useNotifications";
 import { usePages } from "@/store/usePages";
+import { useTasks } from "@/store/useTasks";
 
 export type ChatRunStatus = "ready" | "submitted" | "streaming" | "error";
+
+export interface AppliedPlanRecord {
+  op: "create" | "update" | "complete" | "delete";
+  taskId?: string;
+  createdTask?: TaskItem;
+  spawnedTaskId?: string;
+  prevTask?: TaskItem;
+}
+
+export interface ProposalDecision {
+  status: "accepted" | "rejected" | "undone";
+  appliedCount?: number;
+  appliedRecords?: AppliedPlanRecord[];
+  appliedUpdated?: string;
+  error?: string;
+}
+
+const TOOL_DECISIONS_STORAGE_KEY = "mize:chatToolDecisions:v1";
+const MAX_PERSISTED_DECISIONS = 100;
+const MAX_PERSISTED_UNDONE_IDS = 300;
+
+function getBrowserStorage(): Storage | null {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      return window.localStorage;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function loadPersistedToolDecisions(
+  storage: Pick<Storage, "getItem"> | null = getBrowserStorage()
+): {
+  undoneToolCallIds: Record<string, true>;
+  proposalDecisions: Record<string, ProposalDecision>;
+} {
+  if (!storage) {
+    return { undoneToolCallIds: {}, proposalDecisions: {} };
+  }
+  try {
+    const raw = storage.getItem(TOOL_DECISIONS_STORAGE_KEY);
+    if (!raw) return { undoneToolCallIds: {}, proposalDecisions: {} };
+    const parsed = JSON.parse(raw) as unknown;
+    const rec = asRecord(parsed);
+    const undoneOut: Record<string, true> = {};
+    if (Array.isArray(rec?.undoneIds)) {
+      for (const id of rec.undoneIds.slice(-MAX_PERSISTED_UNDONE_IDS)) {
+        if (typeof id === "string" && id.trim()) {
+          undoneOut[id] = true;
+        }
+      }
+    }
+    const decisionsOut: Record<string, ProposalDecision> = {};
+    const decRec = asRecord(rec?.decisions);
+    if (decRec) {
+      for (const [id, val] of Object.entries(decRec).slice(-MAX_PERSISTED_DECISIONS)) {
+        const d = asRecord(val);
+        const status = d?.status;
+        if (
+          typeof id === "string" &&
+          (status === "accepted" || status === "rejected" || status === "undone")
+        ) {
+          decisionsOut[id] = {
+            status,
+            ...(typeof d?.appliedCount === "number" ? { appliedCount: d.appliedCount } : {}),
+            ...(Array.isArray(d?.appliedRecords)
+              ? { appliedRecords: d.appliedRecords as AppliedPlanRecord[] }
+              : {}),
+            ...(typeof d?.appliedUpdated === "string" ? { appliedUpdated: d.appliedUpdated } : {}),
+            ...(typeof d?.error === "string" ? { error: d.error } : {}),
+          };
+        }
+      }
+    }
+    return { undoneToolCallIds: undoneOut, proposalDecisions: decisionsOut };
+  } catch {
+    return { undoneToolCallIds: {}, proposalDecisions: {} };
+  }
+}
+
+export function savePersistedToolDecisions(
+  state: {
+    undoneToolCallIds: Record<string, true>;
+    proposalDecisions: Record<string, ProposalDecision>;
+  },
+  storage: Pick<Storage, "setItem"> | null = getBrowserStorage()
+): void {
+  if (!storage) return;
+  try {
+    const undoneIds = Object.keys(state.undoneToolCallIds).slice(-MAX_PERSISTED_UNDONE_IDS);
+    const decisions: Record<string, ProposalDecision> = {};
+    for (const [k, v] of Object.entries(state.proposalDecisions).slice(-MAX_PERSISTED_DECISIONS)) {
+      decisions[k] = {
+        status: v.status,
+        ...(typeof v.appliedCount === "number" ? { appliedCount: v.appliedCount } : {}),
+        ...(Array.isArray(v.appliedRecords) ? { appliedRecords: v.appliedRecords } : {}),
+        ...(typeof v.appliedUpdated === "string" ? { appliedUpdated: v.appliedUpdated } : {}),
+        ...(typeof v.error === "string" ? { error: v.error } : {}),
+      };
+    }
+    storage.setItem(TOOL_DECISIONS_STORAGE_KEY, JSON.stringify({ undoneIds, decisions }));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export interface SessionRuntime {
   sessionId: string;
@@ -169,10 +280,30 @@ async function insertSubPageCardLine(parentId: string, childId: string, childTit
   }
 }
 
-function applySingleImmediateToolEffect(toolName: string, result: unknown): boolean {
-  if (toolName === "compactContext") return false;
+const TASK_MUTATION_TOOLS = new Set([
+  "createTask",
+  "updateTask",
+  "completeTask",
+  "rescheduleTasks",
+  "deleteTask",
+]);
+
+function applySingleImmediateToolEffect(
+  toolName: string,
+  result: unknown
+): "page" | "task" | null {
+  if (toolName === "compactContext") return null;
   const r = asRecord(result);
-  if (!r || typeof r.error === "string" || r.needsConfirm === true) return false;
+  if (!r || typeof r.error === "string" || r.needsConfirm === true || r.proposal === true) {
+    return null;
+  }
+
+  if (TASK_MUTATION_TOOLS.has(toolName)) {
+    if (toolName === "rescheduleTasks" && typeof r.count === "number" && r.count === 0) {
+      return null;
+    }
+    return "task";
+  }
 
   if (
     (toolName === "updateContent" ||
@@ -189,7 +320,7 @@ function applySingleImmediateToolEffect(toolName: string, result: unknown): bool
     if (targetId && targetId === usePages.getState().currentId) {
       editorRemote.setBody?.(r.body);
     }
-    return true;
+    return "page";
   }
 
   if (toolName === "moveToTrash" && typeof r.id === "string" && "deletedFrom" in r) {
@@ -198,7 +329,7 @@ function applySingleImmediateToolEffect(toolName: string, result: unknown): bool
       const df = typeof r.deletedFrom === "string" ? r.deletedFrom : "root";
       pagesState.select(df !== "root" && pagesState.pages[df] ? df : null);
     }
-    return true;
+    return "page";
   }
 
   if (
@@ -209,10 +340,10 @@ function applySingleImmediateToolEffect(toolName: string, result: unknown): bool
     if (r.id === usePages.getState().currentId) {
       editorRemote.setTitle?.(r.title);
     }
-    return true;
+    return "page";
   }
 
-  return false;
+  return null;
 }
 
 function isImmediateToolName(toolName: string): boolean {
@@ -220,7 +351,8 @@ function isImmediateToolName(toolName: string): boolean {
     toolName === "updateContent" ||
     toolName === "saveDocumentImageToPage" ||
     toolName === "moveToTrash" ||
-    toolName === "renamePage"
+    toolName === "renamePage" ||
+    TASK_MUTATION_TOOLS.has(toolName)
   );
 }
 
@@ -229,7 +361,8 @@ async function applyAssistantToolEffects(
   reportError: (msg: string) => void,
   alreadyAppliedIds?: ReadonlySet<string>
 ): Promise<void> {
-  let hasUnappliedResults = false;
+  let hasUnappliedPageResults = false;
+  let hasUnappliedTaskResults = false;
   const subPageCreations: { parentId: string; id: string; title: string }[] = [];
   const trashedIds = new Set<string>();
   try {
@@ -239,13 +372,23 @@ async function applyAssistantToolEffects(
       if (inv.state !== "result") continue;
       if (inv.toolName === "compactContext") continue;
       const r = asRecord(inv.result);
-      if (!r || typeof r.error === "string" || r.needsConfirm === true) continue;
+      if (!r || typeof r.error === "string" || r.needsConfirm === true || r.proposal === true) {
+        continue;
+      }
 
       if (inv.toolName === "moveToTrash" && typeof r.id === "string" && "deletedFrom" in r) {
         trashedIds.add(r.id);
       }
       if (alreadyAppliedIds?.has(inv.toolCallId)) continue;
-      hasUnappliedResults = true;
+
+      if (TASK_MUTATION_TOOLS.has(inv.toolName)) {
+        if (!(inv.toolName === "rescheduleTasks" && typeof r.count === "number" && r.count === 0)) {
+          hasUnappliedTaskResults = true;
+        }
+        continue;
+      }
+
+      hasUnappliedPageResults = true;
 
       if (
         inv.toolName === "createSubPage" &&
@@ -269,11 +412,19 @@ async function applyAssistantToolEffects(
     reportError(e instanceof Error ? e.message : "Lỗi cập nhật trang từ phản hồi AI.");
   }
 
-  if (hasUnappliedResults) {
+  if (hasUnappliedPageResults) {
     try {
       await usePages.getState().refresh();
     } catch (e) {
       reportError(e instanceof Error ? e.message : "Không thể làm mới danh sách trang.");
+    }
+  }
+  if (hasUnappliedTaskResults) {
+    try {
+      await useTasks.getState().refresh();
+      void useNotifications.getState().refresh();
+    } catch (e) {
+      reportError(e instanceof Error ? e.message : "Không thể làm mới danh sách công việc.");
     }
   }
 }
@@ -303,6 +454,7 @@ interface ChatRuntimeState {
   sessions: Record<string, SessionRuntime>;
   activeSessionByThread: Record<string, { sessionId: string; contextKey: string }>;
   undoneToolCallIds: Record<string, true>;
+  proposalDecisions: Record<string, ProposalDecision>;
   revertBackups: Record<string, RevertBackup>;
   summaryRevision: number;
   summaryChanges: Record<string, SummaryChangeEntry>;
@@ -343,11 +495,13 @@ interface ChatRuntimeState {
   ) => Promise<ChatSessionSummary | null>;
   markToolsUndone: (ids: string[]) => void;
   unmarkToolsUndone: (ids: string[]) => void;
+  setProposalDecision: (toolCallId: string, decision: ProposalDecision) => void;
   setRevertBackup: (backup: RevertBackup) => void;
   clearRevertBackup: (sessionId?: string) => void;
   removeSessionState: (sessionId: string) => void;
   deleteSessionRuntime: (sessionId: string) => Promise<void>;
   clearRuntimeError: () => void;
+  clearSessionError: (sessionId: string) => void;
   resetRuntimeForTests: () => void;
 }
 
@@ -503,6 +657,11 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
       includeTree: body.includeTree !== false,
       includePageImages: body.includePageImages !== false,
       sessionId: body.sessionId ?? sessionId,
+      clientTime: buildClientTimeContext(),
+      ...(body.activeReminders && body.activeReminders.length > 0
+        ? { activeReminders: body.activeReminders }
+        : {}),
+      ...(body.reviewEditsBeforeApply ? { reviewEditsBeforeApply: true } : {}),
       messages: serializeMessagesForAi(history),
     };
 
@@ -553,8 +712,12 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
             .then(async () => {
               if (getMutationEpoch(sessionId) !== mutationEpoch) return;
               try {
-                if (applySingleImmediateToolEffect(ev.toolName, ev.result)) {
+                const effectKind = applySingleImmediateToolEffect(ev.toolName, ev.result);
+                if (effectKind === "page") {
                   await usePages.getState().refresh();
+                } else if (effectKind === "task") {
+                  await useTasks.getState().refresh();
+                  void useNotifications.getState().refresh();
                 }
               } catch (e) {
                 reportError(
@@ -672,10 +835,13 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
     }
   };
 
+  const initialToolDecisions = loadPersistedToolDecisions();
+
   return {
     sessions: {},
     activeSessionByThread: {},
-    undoneToolCallIds: {},
+    undoneToolCallIds: initialToolDecisions.undoneToolCallIds,
+    proposalDecisions: initialToolDecisions.proposalDecisions,
     revertBackups: {},
     summaryRevision: 0,
     summaryChanges: {},
@@ -891,7 +1057,12 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
             changed = true;
           }
         }
-        return changed ? { undoneToolCallIds: next } : state;
+        if (!changed) return state;
+        savePersistedToolDecisions({
+          undoneToolCallIds: next,
+          proposalDecisions: state.proposalDecisions,
+        });
+        return { undoneToolCallIds: next };
       });
     },
 
@@ -906,7 +1077,27 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
             changed = true;
           }
         }
-        return changed ? { undoneToolCallIds: next } : state;
+        if (!changed) return state;
+        savePersistedToolDecisions({
+          undoneToolCallIds: next,
+          proposalDecisions: state.proposalDecisions,
+        });
+        return { undoneToolCallIds: next };
+      });
+    },
+
+    setProposalDecision: (toolCallId, decision) => {
+      if (!toolCallId) return;
+      set((state) => {
+        const nextDecisions = {
+          ...state.proposalDecisions,
+          [toolCallId]: decision,
+        };
+        savePersistedToolDecisions({
+          undoneToolCallIds: state.undoneToolCallIds,
+          proposalDecisions: nextDecisions,
+        });
+        return { proposalDecisions: nextDecisions };
       });
     },
 
@@ -968,6 +1159,27 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
       }
     },
 
+    clearSessionError: (sessionId) => {
+      if (!sessionId) return;
+      set((state) => {
+        const cur = state.sessions[sessionId];
+        if (!cur || (cur.error === undefined && cur.status !== "error")) {
+          return state;
+        }
+        return {
+          sessions: {
+            ...state.sessions,
+            [sessionId]: {
+              ...cur,
+              error: undefined,
+              status: cur.status === "error" ? "ready" : cur.status,
+              lastTouchedAt: Date.now(),
+            },
+          },
+        };
+      });
+    },
+
     resetRuntimeForTests: () => {
       Array.from(activeRuns.values()).forEach((entry) => {
         entry.abort?.();
@@ -977,10 +1189,16 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
       mutationEpochs.clear();
       activeLiveChains.clear();
       persistQueues.clear();
+      try {
+        getBrowserStorage()?.removeItem(TOOL_DECISIONS_STORAGE_KEY);
+      } catch {
+        // ignore storage errors
+      }
       set({
         sessions: {},
         activeSessionByThread: {},
         undoneToolCallIds: {},
+        proposalDecisions: {},
         revertBackups: {},
         summaryRevision: 0,
         summaryChanges: {},

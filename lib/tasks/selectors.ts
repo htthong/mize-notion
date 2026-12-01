@@ -1,4 +1,4 @@
-import type { TaskItem } from "@/src/client/MizeClient";
+import type { ClientTimeContext, TaskItem } from "@/src/client/MizeClient";
 
 const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME_HM_RE = /^(\d{2}):(\d{2})$/;
@@ -348,4 +348,36 @@ export function buildWeekDates(
       weekdayLabel,
     };
   });
+}
+
+/** Builds local time context for AI chat with east-positive `utcOffsetMinutes` (never `-0`). */
+export function buildClientTimeContext(now: Date = new Date()): ClientTimeContext {
+  const rawOffset = -now.getTimezoneOffset();
+  const utcOffsetMinutes = rawOffset === 0 ? 0 : rawOffset;
+  let timeZone: string | undefined;
+  try {
+    timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  } catch {
+    timeZone = undefined;
+  }
+  return {
+    localDate: formatYmd(now),
+    localTime: `${pad2(now.getHours())}:${pad2(now.getMinutes())}`,
+    utcOffsetMinutes,
+    ...(timeZone ? { timeZone } : {}),
+  };
+}
+
+/** Formats concise Vietnamese label for recurring task schedules. */
+export function formatTaskRepeatLabel(repeat?: string | null): string | null {
+  switch (repeat) {
+    case "daily":
+      return "Hằng ngày";
+    case "weekdays":
+      return "T2–T6";
+    case "weekly":
+      return "Hằng tuần";
+    default:
+      return null;
+  }
 }

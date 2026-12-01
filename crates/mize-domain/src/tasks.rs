@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
-use chrono::{NaiveDate, NaiveTime};
+use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Utc};
 
 use crate::error::DomainError;
 use crate::models::{
-    CreateTaskInput, TaskFilter, TaskFrontmatter, TaskItem, TaskStatus, UpdateTaskInput,
+    CreateTaskInput, TaskFilter, TaskFrontmatter, TaskItem, TaskRepeat, TaskStatus,
+    UpdateTaskInput,
 };
 use crate::ports::{Clock, IdGenerator, TaskIndexCache, TaskStore};
 use crate::reminders::canonicalize_utc_iso;
@@ -121,6 +122,7 @@ impl TaskService {
             due_date: item.due_date.clone(),
             due_time: item.due_time.clone(),
             reminder_at: item.reminder_at.clone(),
+            repeat: item.repeat,
             page_id: item.page_id.clone(),
             completed_at: item.completed_at.clone(),
             created: item.created.clone(),
@@ -175,6 +177,7 @@ impl TaskService {
             due_date,
             due_time,
             reminder_at,
+            repeat: input.repeat,
             page_id,
             notes,
             completed_at: None,
@@ -215,6 +218,10 @@ impl TaskService {
         let due_time = patch_double_opt(existing.due_time, patch.due_time, validate_due_time)?;
         let reminder_at =
             patch_double_opt(existing.reminder_at, patch.reminder_at, canonicalize_utc_iso)?;
+        let repeat = match patch.repeat {
+            None => existing.repeat,
+            Some(opt) => opt,
+        };
         let page_id = patch_double_opt(existing.page_id, patch.page_id, |s| Ok(s.to_string()))?;
         let notes = match patch.notes {
             Some(n) => n.replace("\r\n", "\n"),
@@ -239,6 +246,7 @@ impl TaskService {
             due_date,
             due_time,
             reminder_at,
+            repeat,
             page_id,
             notes,
             completed_at,
@@ -250,20 +258,132 @@ impl TaskService {
         Ok(next)
     }
 
-    pub async fn toggle_task(&self, id: &str, done: bool) -> Result<TaskItem, DomainError> {
+    /// Toggles completion status and, on `Todo -> Done` for repeating tasks, spawns the next occurrence.
+    pub async fn toggle_task_with_next(
+        &self,
+        id: &str,
+        done: bool,
+    ) -> Result<(TaskItem, Option<TaskItem>), DomainError> {
+        self.toggle_task_with_next_at(id, done, None, None).await
+    }
+
+    /// Toggles completion status using explicit local calendar context for recurring recurrence & reminders.
+    pub async fn toggle_task_with_next_at(
+        &self,
+        id: &str,
+        done: bool,
+        local_today: Option<NaiveDate>,
+        utc_offset_minutes: Option<i32>,
+    ) -> Result<(TaskItem, Option<TaskItem>), DomainError> {
+        let prev_status = self
+            .cache
+            .get_task(id.trim())
+            .await?
+            .map(|t| t.status);
         let status = if done {
             TaskStatus::Done
         } else {
             TaskStatus::Todo
         };
-        self.update_task(
-            id,
-            UpdateTaskInput {
-                status: Some(status),
-                ..Default::default()
-            },
-        )
+        let toggled = self
+            .update_task(
+                id,
+                UpdateTaskInput {
+                    status: Some(status),
+                    ..Default::default()
+                },
+            )
+            .await?;
+
+        let spawned = if done
+            && prev_status == Some(TaskStatus::Todo)
+            && toggled.repeat.is_some()
+        {
+            Some(
+                self.spawn_next_recurring_task(&toggled, local_today, utc_offset_minutes)
+                    .await?,
+            )
+        } else {
+            None
+        };
+
+        Ok((toggled, spawned))
+    }
+
+    async fn spawn_next_recurring_task(
+        &self,
+        completed: &TaskItem,
+        local_today: Option<NaiveDate>,
+        utc_offset_minutes: Option<i32>,
+    ) -> Result<TaskItem, DomainError> {
+        let repeat: TaskRepeat = completed
+            .repeat
+            .ok_or_else(|| DomainError::Validation("missing repeat on recurring task".into()))?;
+        let now_iso = self.now_utc_iso()?;
+        let now_utc = DateTime::parse_from_rfc3339(&now_iso)
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+        let fixed_offset = utc_offset_minutes
+            .filter(|&m| (-840..=840).contains(&m))
+            .and_then(|m| FixedOffset::east_opt(m * 60))
+            .unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
+        let today =
+            local_today.unwrap_or_else(|| now_utc.with_timezone(&fixed_offset).date_naive());
+        let base_date = completed
+            .due_date
+            .as_deref()
+            .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+        let anchor = match base_date {
+            Some(d) if d > today => d,
+            _ => today,
+        };
+        let next_date = repeat.next_due_date(anchor);
+
+        let shifted_reminder = completed
+            .reminder_at
+            .as_deref()
+            .and_then(|rem| DateTime::parse_from_rfc3339(rem).ok())
+            .and_then(|dt| {
+                let old_local = dt.with_timezone(&fixed_offset);
+                let old_time = old_local.time();
+                let target_date = match base_date {
+                    Some(bd) => {
+                        let lead_days = (bd - old_local.date_naive()).num_days().clamp(0, 30);
+                        next_date - Duration::days(lead_days)
+                    }
+                    None => next_date,
+                };
+                let candidate = fixed_offset
+                    .from_local_datetime(&target_date.and_time(old_time))
+                    .single()
+                    .map(|local_dt| local_dt.with_timezone(&Utc));
+                let chosen = match candidate {
+                    Some(ts) if ts > now_utc => Some(ts),
+                    _ => fixed_offset
+                        .from_local_datetime(&next_date.and_time(old_time))
+                        .single()
+                        .map(|local_dt| local_dt.with_timezone(&Utc))
+                        .filter(|ts| *ts > now_utc),
+                };
+                chosen.map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true))
+            });
+
+        self.create_task(CreateTaskInput {
+            title: completed.title.clone(),
+            due_date: Some(next_date.format("%Y-%m-%d").to_string()),
+            due_time: completed.due_time.clone(),
+            reminder_at: shifted_reminder,
+            repeat: Some(repeat),
+            page_id: completed.page_id.clone(),
+            notes: Some(completed.notes.clone()),
+        })
         .await
+    }
+
+    pub async fn toggle_task(&self, id: &str, done: bool) -> Result<TaskItem, DomainError> {
+        self.toggle_task_with_next(id, done)
+            .await
+            .map(|(item, _)| item)
     }
 
     pub async fn reschedule_overdue(&self, today_ymd: &str) -> Result<Vec<TaskItem>, DomainError> {

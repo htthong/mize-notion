@@ -105,6 +105,25 @@ impl NotificationStore for InMemoryNotificationStore {
             .collect())
     }
 
+    async fn list_recent_dismissed(&self, limit: usize) -> Result<Vec<ReminderItem>, DomainError> {
+        let mut items: Vec<ReminderItem> = self
+            .items
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|item| item.status == ReminderStatus::Dismissed)
+            .cloned()
+            .collect();
+        items.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.fire_at.cmp(&a.fire_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        items.truncate(limit);
+        Ok(items)
+    }
+
     async fn list_due_scheduled(&self, now_iso: &str) -> Result<Vec<ReminderItem>, DomainError> {
         let mut due: Vec<ReminderItem> = self
             .items
@@ -516,6 +535,21 @@ async fn dismiss_all_unread_marks_only_fired_and_missed_leaves_scheduled() {
     assert!(snap.missed_popup.is_empty());
     assert_eq!(snap.scheduled.len(), 1);
     assert_eq!(snap.scheduled[0].id, scheduled_item.id);
+    assert_eq!(snap.history.len(), 2);
+    assert!(snap.history.iter().all(|r| r.status == ReminderStatus::Dismissed));
+
+    // Snoozing a dismissed item moves it back from history to scheduled
+    svc.snooze(&fired_item.id, "2026-11-30T11:00:00Z").await.unwrap();
+    let after_snooze = svc.snapshot().await.unwrap();
+    assert_eq!(
+        after_snooze.history.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        vec![missed_item.id.as_str()]
+    );
+    assert_eq!(after_snooze.scheduled.len(), 2);
+
+    // Deleting a history item removes it completely
+    svc.delete(&missed_item.id).await.unwrap();
+    assert!(svc.snapshot().await.unwrap().history.is_empty());
 }
 
 #[test]
@@ -525,12 +559,16 @@ fn notification_settings_and_events_serde_contract() {
     assert_eq!(
         NotificationSettings::default(),
         NotificationSettings {
-            sound_enabled: true
+            sound_enabled: true,
+            os_enabled: true,
+            minimize_to_tray: false,
         }
     );
 
     let raw_notif: NotificationSettings = serde_json::from_str("{}").unwrap();
     assert!(raw_notif.sound_enabled);
+    assert!(raw_notif.os_enabled);
+    assert!(!raw_notif.minimize_to_tray);
 
     let ev = serde_json::to_value(AppEvent::NotificationsChanged).unwrap();
     assert_eq!(ev["event"], "notifications:changed");

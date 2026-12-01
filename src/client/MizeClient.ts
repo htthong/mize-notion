@@ -96,6 +96,8 @@ export interface FullTextHit {
 
 export interface NotificationSettings {
   soundEnabled: boolean;
+  osEnabled?: boolean;
+  minimizeToTray?: boolean;
 }
 
 export interface PublicSyncSettings {
@@ -127,7 +129,11 @@ export interface SettingsPatch {
     oauthClientId?: unknown;
     githubToken?: unknown;
   };
-  notifications?: { soundEnabled?: boolean };
+  notifications?: {
+    soundEnabled?: boolean;
+    osEnabled?: boolean;
+    minimizeToTray?: boolean;
+  };
 }
 
 export interface ChatToolInvocation {
@@ -231,11 +237,29 @@ export interface AiChatMessageInput {
   experimental_attachments?: AiChatAttachmentInput[];
 }
 
+export interface ClientTimeContext {
+  localDate: string;
+  localTime: string;
+  utcOffsetMinutes: number;
+  timeZone?: string;
+}
+
+export interface ActiveReminderContext {
+  id: string;
+  title: string;
+  fireAt: string;
+  targetKind?: string;
+  targetId?: string;
+}
+
 export interface AiChatRequest {
   pageId: string | null;
   includeTree: boolean;
   includePageImages?: boolean;
   sessionId?: string;
+  clientTime?: ClientTimeContext;
+  activeReminders?: ActiveReminderContext[];
+  reviewEditsBeforeApply?: boolean;
   messages: AiChatMessageInput[];
 }
 
@@ -387,9 +411,12 @@ export interface NotificationSnapshot {
   unread: ReminderItem[];
   missedPopup: ReminderItem[];
   scheduled: ReminderItem[];
+  history?: ReminderItem[];
 }
 
 export type TaskStatus = "todo" | "done";
+
+export type TaskRepeat = "daily" | "weekdays" | "weekly";
 
 export interface TaskItem {
   id: string;
@@ -399,6 +426,7 @@ export interface TaskItem {
   dueDate?: string;
   dueTime?: string;
   reminderAt?: string;
+  repeat?: TaskRepeat;
   pageId?: string;
   notes: string;
   completedAt?: string;
@@ -411,6 +439,7 @@ export interface CreateTaskInput {
   dueDate?: string;
   dueTime?: string;
   reminderAt?: string;
+  repeat?: TaskRepeat;
   pageId?: string;
   notes?: string;
 }
@@ -420,6 +449,7 @@ export interface UpdateTaskInput {
   dueDate?: string | null;
   dueTime?: string | null;
   reminderAt?: string | null;
+  repeat?: TaskRepeat | null;
   pageId?: string | null;
   notes?: string;
   status?: TaskStatus;
@@ -441,6 +471,8 @@ export interface MizeEventHandlers {
   onPdfRenderRequest?: (payload: DocumentRenderRequest) => void;
   onNotificationsChanged?: () => void;
   onReminderTriggered?: (payload: ReminderItem) => void;
+  onOpenAiNotifications?: () => void;
+  onPrepareClose?: () => void;
   onTasksChanged?: () => void;
 }
 
@@ -540,6 +572,8 @@ export interface NotificationsClient {
   ackMissedPopup?: (ids: string[]) => Promise<number>;
   deleteReminder?: (id: string) => Promise<void>;
   scheduleTestReminder?: (delaySecs?: number, title?: string) => Promise<ReminderItem>;
+  consumeTrayOpenNotifications?: () => Promise<boolean>;
+  signalCloseReady?: () => Promise<void>;
 }
 
 export interface TasksClient {

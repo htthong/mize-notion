@@ -12,22 +12,28 @@ use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
 use mize_ai::{
-    build_compacted_continuation, build_context_block_with_assets, build_context_block_with_images,
-    build_document_manifest, build_opencode_headers, build_openai_messages, build_tree_snapshot,
-    execute_tool, execute_tool_with_media, extract_document_pages, extract_file_bytes,
-    extract_file_bytes_with_options, is_opencode_base_url, optimize_image_data_url,
-    prepare_vision_image, prune_old_tool_images, tool_action_group, truncate_body, AttachmentKind,
-    ExtractOptions, IncomingChatMessage, ProgressLedger, StallDetector, StepBudget,
+    build_active_reminders_block, build_compacted_continuation, build_context_block_full,
+    build_context_block_with_assets, build_context_block_with_images, build_document_manifest,
+    build_opencode_headers, build_openai_messages, build_static_system_prompt,
+    build_task_summary_block, build_time_context_block,
+    build_tree_snapshot, execute_tool, execute_tool_with_context, execute_tool_with_media,
+    execute_tool_with_options, extract_document_pages, extract_file_bytes,
+    extract_file_bytes_with_options,
+    is_opencode_base_url, optimize_image_data_url, prepare_vision_image, prune_old_tool_images,
+    tool_action_group, truncate_body, ActiveReminderContext, AttachmentKind, ExtractOptions,
+    IncomingChatMessage, ProgressLedger, ResolvedTimeContext, StallDetector, StepBudget,
     BODY_CONTEXT_LIMIT, MAX_AUTO_COMPACTS, MAX_RAW_ROUNDS, MAX_SAME_GROUP_MERGE, MAX_STEPS,
     TREE_SNAPSHOT_LIMIT, VISION_MAX_DIM,
 };
 use mize_domain::frontmatter::parse_main;
+use mize_domain::task_frontmatter::parse_task;
 use mize_domain::text::{extract_image_refs, extract_links, fold_vi, make_snippet};
 use mize_domain::{
-    AiWorkspacePort, CachedChatFileMeta, CachedDocumentPage, Clock, DocumentRenderRequest,
-    DomainError, FullTextHit, IndexCache, IndexView, MainFrontmatter, MatchIn, MediaInput,
-    PageAssetData, PageAssetInfo, PageDetail, PageMeta, PageService, PageStore, RandomIdGenerator,
-    RebuildStats, RenderedDocumentImage, TrashEntry, TrashStore,
+    AiWorkspacePort, CachedChatFileMeta, CachedDocumentPage, Clock, CreateTaskInput,
+    DocumentRenderRequest, DomainError, FullTextHit, IndexCache, IndexView, MainFrontmatter,
+    MatchIn, MediaInput, PageAssetData, PageAssetInfo, PageDetail, PageMeta, PageService,
+    PageStore, RandomIdGenerator, RebuildStats, RenderedDocumentImage, TaskFilter, TaskIndexCache,
+    TaskItem, TaskService, TaskStatus, TaskStore, TrashEntry, TrashStore, UpdateTaskInput,
 };
 
 #[derive(Default)]
@@ -38,6 +44,8 @@ struct MemState {
     index_pages: HashMap<String, PageMeta>,
     index_bodies: HashMap<String, String>,
     index_trash: HashMap<String, TrashEntry>,
+    tasks_raw: HashMap<String, String>,
+    index_tasks: HashMap<String, TaskItem>,
 }
 
 #[derive(Default)]
@@ -226,6 +234,147 @@ impl IndexCache for MemAdapter {
     }
 }
 
+#[async_trait]
+impl TaskStore for MemAdapter {
+    async fn read_task(&self, file_name: &str) -> Result<Option<String>, DomainError> {
+        Ok(self.state.lock().unwrap().tasks_raw.get(file_name).cloned())
+    }
+    async fn write_task(&self, file_name: &str, raw: &str) -> Result<(), DomainError> {
+        self.state
+            .lock()
+            .unwrap()
+            .tasks_raw
+            .insert(file_name.to_string(), raw.to_string());
+        Ok(())
+    }
+    async fn delete_task(&self, file_name: &str) -> Result<bool, DomainError> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .tasks_raw
+            .remove(file_name)
+            .is_some())
+    }
+    async fn list_task_files(&self) -> Result<Vec<String>, DomainError> {
+        let mut files: Vec<String> = self
+            .state
+            .lock()
+            .unwrap()
+            .tasks_raw
+            .keys()
+            .cloned()
+            .collect();
+        files.sort();
+        Ok(files)
+    }
+}
+
+#[async_trait]
+impl TaskIndexCache for MemAdapter {
+    async fn list_tasks(&self, filter: &TaskFilter) -> Result<Vec<TaskItem>, DomainError> {
+        let guard = self.state.lock().unwrap();
+        let has_date_bounds = filter.from_date.is_some() || filter.to_date.is_some();
+        let include_undated = filter.include_undated.unwrap_or(!has_date_bounds);
+
+        let mut out: Vec<TaskItem> = guard
+            .index_tasks
+            .values()
+            .filter(|item| {
+                if let Some(status) = filter.status {
+                    if item.status != status {
+                        return false;
+                    }
+                }
+                if let Some(ref page_id) = filter.page_id {
+                    if item.page_id.as_deref() != Some(page_id.as_str()) {
+                        return false;
+                    }
+                }
+                match item.due_date.as_deref() {
+                    None => include_undated,
+                    Some(d) => {
+                        if let Some(ref from) = filter.from_date {
+                            if d < from.as_str() {
+                                return false;
+                            }
+                        }
+                        if let Some(ref to) = filter.to_date {
+                            if d > to.as_str() {
+                                return false;
+                            }
+                        }
+                        true
+                    }
+                }
+            })
+            .cloned()
+            .collect();
+
+        out.sort_by(|a, b| {
+            a.due_date
+                .is_none()
+                .cmp(&b.due_date.is_none())
+                .then_with(|| a.due_date.cmp(&b.due_date))
+                .then_with(|| a.due_time.is_none().cmp(&b.due_time.is_none()))
+                .then_with(|| a.due_time.cmp(&b.due_time))
+                .then_with(|| a.created.cmp(&b.created))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(out)
+    }
+
+    async fn get_task(&self, id: &str) -> Result<Option<TaskItem>, DomainError> {
+        Ok(self.state.lock().unwrap().index_tasks.get(id).cloned())
+    }
+
+    async fn upsert_task(&self, item: &TaskItem) -> Result<(), DomainError> {
+        self.state
+            .lock()
+            .unwrap()
+            .index_tasks
+            .insert(item.id.clone(), item.clone());
+        Ok(())
+    }
+
+    async fn delete_task(&self, id: &str) -> Result<bool, DomainError> {
+        Ok(self.state.lock().unwrap().index_tasks.remove(id).is_some())
+    }
+
+    async fn rebuild_tasks(&self) -> Result<usize, DomainError> {
+        let mut st = self.state.lock().unwrap();
+        st.index_tasks.clear();
+        let entries: Vec<(String, String)> = st
+            .tasks_raw
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (file_name, raw) in entries {
+            if let Ok((fm, notes)) = parse_task(&raw) {
+                st.index_tasks.insert(
+                    fm.id.clone(),
+                    TaskItem {
+                        id: fm.id,
+                        file_name,
+                        title: fm.title,
+                        status: fm.status,
+                        due_date: fm.due_date,
+                        due_time: fm.due_time,
+                        reminder_at: fm.reminder_at,
+                        repeat: fm.repeat,
+                        page_id: fm.page_id,
+                        notes,
+                        completed_at: fm.completed_at,
+                        created: fm.created,
+                        updated: fm.updated,
+                    },
+                );
+            }
+        }
+        Ok(st.index_tasks.len())
+    }
+}
+
 struct SeqClock(Mutex<u64>);
 impl Clock for SeqClock {
     fn now_iso(&self) -> String {
@@ -243,6 +392,7 @@ struct CachedDocEntry {
 
 struct FakeWorkspace {
     pages: PageService,
+    tasks: TaskService,
     mem: Arc<MemAdapter>,
     assets: Mutex<HashMap<(String, String), PageAssetData>>,
     cached_docs: Mutex<HashMap<String, CachedDocEntry>>,
@@ -252,15 +402,19 @@ struct FakeWorkspace {
 impl FakeWorkspace {
     fn new() -> Self {
         let mem = Arc::new(MemAdapter::default());
+        let clock: Arc<dyn Clock> = Arc::new(SeqClock(Mutex::new(0)));
+        let ids: Arc<dyn mize_domain::IdGenerator> = Arc::new(RandomIdGenerator);
         let pages = PageService::new(
             mem.clone(),
             mem.clone(),
             mem.clone(),
-            Arc::new(SeqClock(Mutex::new(0))),
-            Arc::new(RandomIdGenerator),
+            clock.clone(),
+            ids.clone(),
         );
+        let tasks = TaskService::new(mem.clone(), mem.clone(), clock, ids);
         Self {
             pages,
+            tasks,
             mem,
             assets: Mutex::new(HashMap::new()),
             cached_docs: Mutex::new(HashMap::new()),
@@ -454,6 +608,34 @@ impl AiWorkspacePort for FakeWorkspace {
             page: req.page,
             total_pages,
         })
+    }
+    async fn list_tasks(&self, filter: TaskFilter) -> Result<Vec<TaskItem>, DomainError> {
+        self.tasks.list_tasks(filter).await
+    }
+    async fn get_task(&self, id: &str) -> Result<Option<TaskItem>, DomainError> {
+        self.tasks.get_task(id).await
+    }
+    async fn create_task(&self, input: CreateTaskInput) -> Result<TaskItem, DomainError> {
+        self.tasks.create_task(input).await
+    }
+    async fn update_task(&self, id: &str, patch: UpdateTaskInput) -> Result<TaskItem, DomainError> {
+        self.tasks.update_task(id, patch).await
+    }
+    async fn toggle_task(&self, id: &str, done: bool) -> Result<TaskItem, DomainError> {
+        self.tasks.toggle_task(id, done).await
+    }
+    async fn toggle_task_with_next(
+        &self,
+        id: &str,
+        done: bool,
+        utc_offset_minutes: Option<i32>,
+    ) -> Result<(TaskItem, Option<TaskItem>), DomainError> {
+        self.tasks
+            .toggle_task_with_next_at(id, done, None, utc_offset_minutes)
+            .await
+    }
+    async fn delete_task(&self, id: &str) -> Result<bool, DomainError> {
+        self.tasks.delete_task(id).await
     }
 }
 
@@ -1348,4 +1530,1057 @@ fn progress_ledger_compacted_continuation_and_stall_detector_work() {
     assert!(!err_stall.record_round(&[("a", &json!({ "p": 1 }), &err_res)]));
     assert!(!err_stall.record_round(&[("a", &json!({ "p": 2 }), &err_res)]));
     assert!(err_stall.record_round(&[("a", &json!({ "p": 3 }), &err_res)]));
+}
+
+fn make_sample_task(
+    id: &str,
+    title: &str,
+    status: TaskStatus,
+    due_date: Option<&str>,
+    due_time: Option<&str>,
+    page_id: Option<&str>,
+) -> TaskItem {
+    TaskItem {
+        id: id.to_string(),
+        file_name: format!("{id}.md"),
+        title: title.to_string(),
+        status,
+        due_date: due_date.map(str::to_string),
+        due_time: due_time.map(str::to_string),
+        reminder_at: None,
+        repeat: None,
+        page_id: page_id.map(str::to_string),
+        notes: String::new(),
+        completed_at: None,
+        created: "2026-11-30T00:00:00.000Z".to_string(),
+        updated: "2026-11-30T00:00:00.000Z".to_string(),
+    }
+}
+
+#[test]
+fn time_context_block_renders_vietnamese_weekday_and_7_day_anchor() {
+    let ctx = ResolvedTimeContext::from_parts(
+        "2026-12-01",
+        "09:15",
+        420,
+        Some("Asia/Ho_Chi_Minh".to_string()),
+    )
+    .expect("valid time context");
+    let block = build_time_context_block(&ctx);
+    assert!(block.contains("[THỜI GIAN HIỆN TẠI]"));
+    assert!(block.contains("2026-12-01"));
+    assert!(block.contains("09:15"));
+    assert!(block.contains("Thứ 3"));
+    assert!(block.contains("UTC+07:00"));
+    assert!(block.contains("Asia/Ho_Chi_Minh"));
+    assert!(block.contains("Hôm nay: Thứ 3 (2026-12-01)"));
+    assert!(block.contains("Ngày mai: Thứ 4 (2026-12-02)"));
+    assert!(block.contains("2026-12-07"));
+    assert!(!block.contains("2026-12-08"));
+}
+
+#[test]
+fn time_context_rejects_out_of_range_offset_and_falls_back() {
+    assert!(ResolvedTimeContext::from_parts("2026-12-01", "09:15", 999, None).is_none());
+    assert!(ResolvedTimeContext::from_parts("2026-12-01", "09:15", -800, None).is_none());
+    assert!(ResolvedTimeContext::from_parts("2026-13-40", "09:15", 420, None).is_none());
+    assert!(ResolvedTimeContext::from_parts("2026-12-01", "25:00", 420, None).is_none());
+}
+
+#[test]
+fn task_summary_block_counts_and_lists_current_page_tasks() {
+    let tasks = vec![
+        make_sample_task("t_over", "Nộp thuế", TaskStatus::Todo, Some("2026-11-28"), None, None),
+        make_sample_task(
+            "t_today",
+            "Gửi báo cáo Q4",
+            TaskStatus::Todo,
+            Some("2026-12-01"),
+            Some("09:00"),
+            Some("p1"),
+        ),
+        make_sample_task("t_up", "Họp cuối tuần", TaskStatus::Todo, Some("2026-12-05"), None, Some("p1")),
+        make_sample_task("t_none", "Đọc tài liệu", TaskStatus::Todo, None, None, None),
+        make_sample_task("t_done", "Việc xong", TaskStatus::Done, Some("2026-12-01"), None, None),
+    ];
+    let block = build_task_summary_block(&tasks, "2026-12-01", Some("p1"));
+    assert!(block.contains("[TỔNG QUAN LỊCH & CÔNG VIỆC]"));
+    assert!(block.contains("quá hạn: 1"));
+    assert!(block.contains("hôm nay: 1"));
+    assert!(block.contains("sắp tới: 1"));
+    assert!(block.contains("chưa xếp ngày: 1"));
+    assert!(block.contains("đã xong: 1"));
+    assert!(block.contains("[t_over]"));
+    assert!(block.contains("[t_today]"));
+    assert!(block.contains("[t_up]"));
+}
+
+#[test]
+fn active_reminders_block_formats_local_time_and_target_id() {
+    let ctx = ResolvedTimeContext::from_parts("2026-12-01", "09:00", 420, None).unwrap();
+    let reminders = vec![ActiveReminderContext {
+        id: "rem_1".to_string(),
+        title: "Nộp báo cáo Q4".to_string(),
+        fire_at: "2026-12-01T02:00:00.000Z".to_string(),
+        target_kind: Some("task".to_string()),
+        target_id: Some("t_today".to_string()),
+    }];
+    let block = build_active_reminders_block(&reminders, &ctx);
+    assert!(block.contains("[NHẮC HẸN ĐANG ĐƯỢC NHẮC]"));
+    assert!(block.contains("09:00"));
+    assert!(block.contains("Nộp báo cáo Q4"));
+    assert!(block.contains("t_today"));
+}
+
+#[test]
+fn step_budget_merges_edit_tasks_group_and_ledger_tracks_task_mutations() {
+    assert_eq!(tool_action_group("listTasks"), "read_tasks");
+    assert_eq!(tool_action_group("createTask"), "edit_tasks");
+    assert_eq!(tool_action_group("updateTask"), "edit_tasks");
+    assert_eq!(tool_action_group("completeTask"), "edit_tasks");
+    assert_eq!(tool_action_group("rescheduleTasks"), "edit_tasks");
+    assert_eq!(tool_action_group("deleteTask"), "edit_tasks");
+
+    let mut budget = StepBudget::default();
+    assert_eq!(budget.record_tool_round(&["createTask"]), 1);
+    assert_eq!(budget.record_tool_round(&["createTask"]), 1);
+    assert_eq!(budget.record_tool_round(&["updateTask"]), 1);
+
+    let mut ledger = ProgressLedger::default();
+    let res_create = json!({
+        "action": "create",
+        "task": { "id": "t1", "title": "Chốt OKR", "dueDate": "2026-12-03" }
+    });
+    let res_resched = json!({
+        "action": "reschedule",
+        "targetDate": "2026-12-02",
+        "count": 3
+    });
+    ledger.record_round(
+        "Đang xếp lại lịch.",
+        &[
+            ("createTask", &json!({}), &res_create),
+            ("rescheduleTasks", &json!({ "confirm": true }), &res_resched),
+        ],
+    );
+    let summary = ledger.render_summary(1, MAX_AUTO_COMPACTS);
+    assert!(summary.contains("createTask"));
+    assert!(summary.contains("Chốt OKR"));
+    assert!(summary.contains("rescheduleTasks"));
+}
+
+#[tokio::test]
+async fn list_tasks_filters_overdue_keyword_and_attaches_page_title() {
+    let ws = FakeWorkspace::new();
+    let page = ws.create_page("Kế hoạch Q4", "root").await.unwrap();
+    let ctx = ResolvedTimeContext::from_parts("2026-12-01", "09:00", 420, None).unwrap();
+
+    ws.create_task(CreateTaskInput {
+        title: "Nộp báo cáo thuế".to_string(),
+        due_date: Some("2026-11-29".to_string()),
+        due_time: Some("10:00".to_string()),
+        reminder_at: None,
+        page_id: Some(page.id.clone()),
+        notes: None,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    ws.create_task(CreateTaskInput {
+        title: "Họp báo cáo tuần".to_string(),
+        due_date: Some("2026-12-01".to_string()),
+        due_time: None,
+        reminder_at: None,
+        page_id: None,
+        notes: None,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let done_task = ws
+        .create_task(CreateTaskInput {
+            title: "Báo cáo cũ đã xong".to_string(),
+            due_date: Some("2026-11-25".to_string()),
+            due_time: None,
+            reminder_at: None,
+            page_id: None,
+            notes: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    ws.toggle_task(&done_task.id, true).await.unwrap();
+
+    let out = execute_tool_with_context(
+        &ws,
+        "listTasks",
+        json!({ "overdueOnly": true, "q": "bao cao" }),
+        &ctx,
+    )
+    .await
+    .result;
+
+    assert_eq!(out["today"], "2026-12-01");
+    assert_eq!(out["total"], 1);
+    let tasks = out["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["title"], "Nộp báo cáo thuế");
+    assert_eq!(tasks[0]["pageTitle"], "Kế hoạch Q4");
+}
+
+#[tokio::test]
+async fn create_task_resolves_naive_reminder_and_minutes_before_with_utc_offset() {
+    let ws = FakeWorkspace::new();
+    let ctx = ResolvedTimeContext::from_parts("2026-12-01", "09:00", 420, None).unwrap();
+
+    let out1 = execute_tool_with_context(
+        &ws,
+        "createTask",
+        json!({
+            "title": "Nộp báo cáo Q4",
+            "dueDate": "2026-12-03",
+            "dueTime": "09:00",
+            "reminderMinutesBefore": 15
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert_eq!(out1["action"], "create");
+    assert_eq!(out1["task"]["reminderAt"], "2026-12-03T01:45:00.000Z");
+
+    let out2 = execute_tool_with_context(
+        &ws,
+        "createTask",
+        json!({
+            "title": "Gọi đối tác",
+            "dueDate": "2026-12-04",
+            "reminderAt": "2026-12-04T14:30"
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert_eq!(out2["action"], "create");
+    assert_eq!(out2["task"]["reminderAt"], "2026-12-04T07:30:00.000Z");
+}
+
+#[tokio::test]
+async fn create_task_rejects_unknown_page_id() {
+    let ws = FakeWorkspace::new();
+    let ctx = ResolvedTimeContext::from_parts("2026-12-01", "09:00", 420, None).unwrap();
+
+    let out = execute_tool_with_context(
+        &ws,
+        "createTask",
+        json!({
+            "title": "Việc mồ côi",
+            "pageId": "khong-ton-tai"
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert!(out["error"].as_str().is_some());
+    assert!(ws.list_tasks(TaskFilter::default()).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn update_task_preserves_omitted_fields_and_clears_explicit_null() {
+    let ws = FakeWorkspace::new();
+    let page = ws.create_page("Dự án A", "root").await.unwrap();
+    let ctx = ResolvedTimeContext::from_parts("2026-12-01", "09:00", 420, None).unwrap();
+
+    let created = ws
+        .create_task(CreateTaskInput {
+            title: "Tên cũ".to_string(),
+            due_date: Some("2026-12-05".to_string()),
+            due_time: Some("10:30".to_string()),
+            reminder_at: Some("2026-12-05T03:00:00.000Z".to_string()),
+            page_id: Some(page.id.clone()),
+            notes: Some("Ghi chú".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let renamed = execute_tool_with_context(
+        &ws,
+        "updateTask",
+        json!({ "id": created.id, "title": "Tên mới" }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert_eq!(renamed["action"], "update");
+    assert_eq!(renamed["prevTask"]["title"], "Tên cũ");
+    assert_eq!(renamed["task"]["dueDate"], "2026-12-05");
+    assert_eq!(renamed["task"]["dueTime"], "10:30");
+    assert_eq!(renamed["task"]["reminderAt"], "2026-12-05T03:00:00.000Z");
+    assert_eq!(renamed["task"]["pageId"], page.id);
+
+    let cleared = execute_tool_with_context(
+        &ws,
+        "updateTask",
+        json!({ "id": created.id, "dueTime": null, "reminderAt": null }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert!(cleared["task"]["dueTime"].is_null());
+    assert!(cleared["task"]["reminderAt"].is_null());
+    assert_eq!(cleared["task"]["dueDate"], "2026-12-05");
+    assert_eq!(cleared["task"]["pageId"], page.id);
+}
+
+#[tokio::test]
+async fn complete_task_toggles_and_returns_prev_task() {
+    let ws = FakeWorkspace::new();
+    let ctx = ResolvedTimeContext::from_parts("2026-12-01", "09:00", 420, None).unwrap();
+    let t = ws
+        .create_task(CreateTaskInput {
+            title: "Review PR".to_string(),
+            due_date: None,
+            due_time: None,
+            reminder_at: None,
+            page_id: None,
+            notes: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let done = execute_tool_with_context(&ws, "completeTask", json!({ "id": t.id }), &ctx)
+        .await
+        .result;
+    assert_eq!(done["action"], "complete");
+    assert_eq!(done["done"], true);
+    assert_eq!(done["task"]["status"], "done");
+    assert_eq!(done["prevTask"]["status"], "todo");
+
+    let reopened = execute_tool_with_context(
+        &ws,
+        "completeTask",
+        json!({ "id": t.id, "done": false }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert_eq!(reopened["done"], false);
+    assert_eq!(reopened["task"]["status"], "todo");
+    assert_eq!(reopened["prevTask"]["status"], "done");
+}
+
+#[tokio::test]
+async fn reschedule_tasks_requires_confirm_then_moves_and_clears_past_reminders() {
+    let ws = FakeWorkspace::new();
+    let ctx = ResolvedTimeContext::from_parts("2026-12-01", "09:00", 420, None).unwrap();
+
+    let t1 = ws
+        .create_task(CreateTaskInput {
+            title: "Việc trễ 1".to_string(),
+            due_date: Some("2026-11-29".to_string()),
+            due_time: Some("08:00".to_string()),
+            reminder_at: Some("2026-11-29T01:00:00.000Z".to_string()),
+            page_id: None,
+            notes: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let t2 = ws
+        .create_task(CreateTaskInput {
+            title: "Việc trễ 2".to_string(),
+            due_date: Some("2026-11-30".to_string()),
+            due_time: None,
+            reminder_at: None,
+            page_id: None,
+            notes: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let preview = execute_tool_with_context(
+        &ws,
+        "rescheduleTasks",
+        json!({ "mode": "overdue", "targetDate": "2026-12-02", "targetTime": "09:00" }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert_eq!(preview["needsConfirm"], true);
+    assert_eq!(preview["preview"]["count"], 2);
+    assert_eq!(
+        ws.get_task(&t1.id).await.unwrap().unwrap().due_date.as_deref(),
+        Some("2026-11-29")
+    );
+
+    let confirmed = execute_tool_with_context(
+        &ws,
+        "rescheduleTasks",
+        json!({ "mode": "overdue", "targetDate": "2026-12-02", "targetTime": "09:00", "confirm": true }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert_eq!(confirmed["action"], "reschedule");
+    assert_eq!(confirmed["count"], 2);
+    assert_eq!(confirmed["prevTasks"].as_array().unwrap().len(), 2);
+    let after1 = ws.get_task(&t1.id).await.unwrap().unwrap();
+    let after2 = ws.get_task(&t2.id).await.unwrap().unwrap();
+    assert_eq!(after1.due_date.as_deref(), Some("2026-12-02"));
+    assert_eq!(after1.due_time.as_deref(), Some("09:00"));
+    assert!(after1.reminder_at.is_none());
+    assert_eq!(after2.due_date.as_deref(), Some("2026-12-02"));
+}
+
+#[tokio::test]
+async fn delete_task_requires_confirm_and_returns_prev_task_snapshot() {
+    let ws = FakeWorkspace::new();
+    let ctx = ResolvedTimeContext::from_parts("2026-12-01", "09:00", 420, None).unwrap();
+    let t = ws
+        .create_task(CreateTaskInput {
+            title: "Mua cáp USB-C".to_string(),
+            due_date: Some("2026-12-01".to_string()),
+            due_time: None,
+            reminder_at: None,
+            page_id: None,
+            notes: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let preview = execute_tool_with_context(&ws, "deleteTask", json!({ "id": t.id }), &ctx)
+        .await
+        .result;
+    assert_eq!(preview["needsConfirm"], true);
+    assert_eq!(preview["preview"]["title"], "Mua cáp USB-C");
+    assert!(ws.get_task(&t.id).await.unwrap().is_some());
+
+    let deleted = execute_tool_with_context(
+        &ws,
+        "deleteTask",
+        json!({ "id": t.id, "confirm": true }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert_eq!(deleted["action"], "delete");
+    assert_eq!(deleted["deleted"], true);
+    assert_eq!(deleted["prevTask"]["title"], "Mua cáp USB-C");
+    assert!(ws.get_task(&t.id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn reminder_input_null_does_not_suppress_minutes_before_and_validates_types() {
+    let ws = FakeWorkspace::new();
+    let ctx = ResolvedTimeContext::from_parts("2026-12-01", "09:00", 420, None).unwrap();
+
+    // Rejects out-of-range utcOffsetMinutes directly in resolve_reminder_input
+    assert!(mize_ai::resolve_reminder_input(
+        Some(&json!("2026-12-03T08:45")),
+        None,
+        Some("2026-12-03"),
+        Some("09:00"),
+        1200,
+    )
+    .is_err());
+
+    // Rejects non-integer reminderMinutesBefore in createTask
+    let bad_create = execute_tool_with_context(
+        &ws,
+        "createTask",
+        json!({
+            "title": "Việc lỗi minutes",
+            "dueDate": "2026-12-03",
+            "dueTime": "09:00",
+            "reminderMinutesBefore": "15"
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert!(bad_create["error"].as_str().is_some());
+
+    // createTask with explicit reminderAt: null + reminderMinutesBefore: 15 computes 08:45 local -> 01:45Z
+    let created = execute_tool_with_context(
+        &ws,
+        "createTask",
+        json!({
+            "title": "Họp với schema nullable",
+            "dueDate": "2026-12-03",
+            "dueTime": "09:00",
+            "reminderAt": null,
+            "reminderMinutesBefore": 15
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    let task_id = created["task"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        created["task"]["reminderAt"].as_str(),
+        Some("2026-12-03T01:45:00.000Z")
+    );
+
+    // updateTask with reminderAt: null + reminderMinutesBefore: 30 + dueTime: "10:00" computes 02:30Z
+    let updated_null = execute_tool_with_context(
+        &ws,
+        "updateTask",
+        json!({
+            "id": task_id,
+            "dueTime": "10:00",
+            "reminderAt": null,
+            "reminderMinutesBefore": 30
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert_eq!(
+        updated_null["task"]["reminderAt"].as_str(),
+        Some("2026-12-03T02:30:00.000Z")
+    );
+
+    // updateTask with reminderAt: "" + reminderMinutesBefore: 10 computes 02:50Z
+    let updated_empty = execute_tool_with_context(
+        &ws,
+        "updateTask",
+        json!({
+            "id": task_id,
+            "dueTime": "10:00",
+            "reminderAt": "",
+            "reminderMinutesBefore": 10
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert_eq!(
+        updated_empty["task"]["reminderAt"].as_str(),
+        Some("2026-12-03T02:50:00.000Z")
+    );
+
+    // updateTask with reminderAt: null and NO reminderMinutesBefore clears reminderAt
+    let cleared = execute_tool_with_context(
+        &ws,
+        "updateTask",
+        json!({
+            "id": task_id,
+            "reminderAt": null
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert!(cleared["task"]["reminderAt"].is_null());
+}
+
+#[test]
+fn static_system_prompt_enforces_concise_no_filler_style_and_reference_only_context() {
+    let sys = build_static_system_prompt();
+    assert!(sys.contains("PHONG CÁCH TRẢ LỜI"));
+    assert!(sys.contains("KHÔNG chào hỏi"));
+    assert!(sys.contains("KHÔNG tự giới thiệu"));
+    assert!(sys.contains("KHÔNG thêm câu kết gợi mở"));
+    assert!(sys.contains("TUYỆT ĐỐI không tự ý nhắc"));
+
+    let tasks = vec![make_sample_task(
+        "t_over",
+        "Nộp thuế",
+        TaskStatus::Todo,
+        Some("2026-11-28"),
+        None,
+        None,
+    )];
+    let summary = build_task_summary_block(&tasks, "2026-12-01", None);
+    assert!(summary.contains("KHÔNG tự nhắc nếu user không hỏi"));
+    assert!(summary.contains("Quá hạn & hôm nay"));
+    assert!(!summary.contains("Cần chú ý"));
+
+    let snap = build_tree_snapshot(&[], TREE_SNAPSHOT_LIMIT);
+    let ctx = build_context_block_full(&snap, None, &[], &[], 0, None, &[], &[]);
+    assert!(ctx.contains("NGỮ CẢNH (dữ liệu tham khảo nền"));
+}
+
+#[tokio::test]
+async fn list_tasks_single_day_attaches_busy_times_and_free_slots() {
+    let ws = FakeWorkspace::new();
+    let ctx = ResolvedTimeContext::from_parts("2026-12-01", "10:00", 420, None).unwrap();
+
+    ws.create_task(CreateTaskInput {
+        title: "Họp chiều".to_string(),
+        due_date: Some("2026-12-01".to_string()),
+        due_time: Some("14:00".to_string()),
+        reminder_at: None,
+        page_id: None,
+        notes: None,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    ws.create_task(CreateTaskInput {
+        title: "Họp sáng".to_string(),
+        due_date: Some("2026-12-01".to_string()),
+        due_time: Some("09:00".to_string()),
+        reminder_at: None,
+        page_id: None,
+        notes: None,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    let res = execute_tool_with_context(
+        &ws,
+        "listTasks",
+        json!({ "fromDate": "2026-12-01", "toDate": "2026-12-01" }),
+        &ctx,
+    )
+    .await
+    .result;
+
+    let busy = res["busyTimes"].as_array().expect("busyTimes array");
+    assert_eq!(busy.len(), 2);
+    assert_eq!(busy[0]["dueTime"], "09:00");
+    assert_eq!(busy[1]["dueTime"], "14:00");
+
+    let free = res["suggestedFreeSlots"]
+        .as_array()
+        .expect("suggestedFreeSlots array");
+    assert!(!free.is_empty());
+    assert!(free.len() <= 4);
+    for slot_val in free {
+        let slot = slot_val.as_str().unwrap();
+        assert!(slot > "10:00");
+        assert!(slot != "13:30" && slot != "14:00" && slot != "14:30");
+    }
+}
+
+#[tokio::test]
+async fn propose_task_plan_validates_detects_conflicts_and_stays_read_only() {
+    let ws = FakeWorkspace::new();
+    let page = ws.create_page("Sprint 12", "root").await.unwrap();
+    let ctx = ResolvedTimeContext::from_parts("2026-12-01", "09:00", 420, None).unwrap();
+
+    let existing_14 = ws
+        .create_task(CreateTaskInput {
+            title: "Chốt thiết kế".to_string(),
+            due_date: Some("2026-12-01".to_string()),
+            due_time: Some("14:00".to_string()),
+            reminder_at: None,
+            page_id: Some(page.id.clone()),
+            notes: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let existing_move = ws
+        .create_task(CreateTaskInput {
+            title: "Dọn backlog".to_string(),
+            due_date: Some("2026-11-30".to_string()),
+            due_time: None,
+            reminder_at: None,
+            page_id: None,
+            notes: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let existing_done = ws
+        .create_task(CreateTaskInput {
+            title: "Gửi email xác nhận".to_string(),
+            due_date: Some("2026-12-01".to_string()),
+            due_time: None,
+            reminder_at: None,
+            page_id: None,
+            notes: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // Unknown taskId fails cleanly
+    let bad_task = execute_tool_with_context(
+        &ws,
+        "proposeTaskPlan",
+        json!({
+            "summary": "Lỗi id",
+            "items": [{ "op": "update", "taskId": "missing_task", "dueDate": "2026-12-01" }]
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert!(bad_task["error"].as_str().is_some());
+
+    // Unknown pageId fails cleanly
+    let bad_page = execute_tool_with_context(
+        &ws,
+        "proposeTaskPlan",
+        json!({
+            "summary": "Lỗi page",
+            "items": [{ "op": "create", "title": "Việc mới", "pageId": "missing_page" }]
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert!(bad_page["error"].as_str().is_some());
+
+    assert_eq!(tool_action_group("proposeTaskPlan"), "edit_tasks");
+
+    // Valid mixed plan detects time conflict near 14:00, resolves reminderAt & pageTitle, and does NOT write
+    let plan = execute_tool_with_context(
+        &ws,
+        "proposeTaskPlan",
+        json!({
+            "summary": "Sắp xếp việc hôm nay",
+            "items": [
+                {
+                    "op": "create",
+                    "title": "Họp khách hàng",
+                    "dueDate": "2026-12-01",
+                    "dueTime": "14:15",
+                    "reminderMinutesBefore": 15,
+                    "pageId": page.id,
+                    "reason": "Khách hẹn đầu giờ chiều"
+                },
+                {
+                    "op": "update",
+                    "taskId": existing_move.id,
+                    "dueDate": "2026-12-01",
+                    "dueTime": "16:30",
+                    "reminderAt": null,
+                    "reason": "Chuyển việc quá hạn sang chiều nay"
+                },
+                {
+                    "op": "complete",
+                    "taskId": existing_done.id,
+                    "done": true,
+                    "reason": "Đã xong"
+                }
+            ]
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+
+    assert_eq!(plan["proposal"], true);
+    assert_eq!(plan["kind"], "taskPlan");
+    assert_eq!(plan["summary"], "Sắp xếp việc hôm nay");
+
+    let conflicts = plan["conflicts"].as_array().expect("conflicts array");
+    assert!(!conflicts.is_empty());
+    assert!(conflicts
+        .iter()
+        .any(|c| c.as_str().unwrap_or("").contains("14:15")));
+    assert!(!plan["suggestedFreeSlots"].as_array().unwrap().is_empty());
+
+    // Multi-day plan reports per-day free slots under suggestedFreeSlotsByDate
+    let multi_day = execute_tool_with_context(
+        &ws,
+        "proposeTaskPlan",
+        json!({
+            "summary": "Lịch 2 ngày",
+            "items": [
+                {
+                    "op": "create",
+                    "title": "Việc ngày mai",
+                    "dueDate": "2026-12-02",
+                    "dueTime": "10:00"
+                },
+                {
+                    "op": "create",
+                    "title": "Việc ngày kia",
+                    "dueDate": "2026-12-03",
+                    "dueTime": "11:00"
+                }
+            ]
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    let by_date = multi_day["suggestedFreeSlotsByDate"]
+        .as_array()
+        .expect("suggestedFreeSlotsByDate array");
+    assert_eq!(by_date.len(), 2);
+    assert_eq!(by_date[0]["date"], "2026-12-02");
+    assert_eq!(by_date[1]["date"], "2026-12-03");
+    assert!(!by_date[0]["slots"].as_array().unwrap().is_empty());
+    assert!(!by_date[1]["slots"].as_array().unwrap().is_empty());
+
+    let items = plan["items"].as_array().expect("items array");
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["itemId"], "p_0");
+    assert_eq!(items[0]["op"], "create");
+    assert_eq!(items[0]["pageTitle"], "Sprint 12");
+    assert_eq!(items[0]["reminderAt"], "2026-12-01T07:00:00.000Z");
+
+    assert_eq!(items[1]["op"], "update");
+    assert_eq!(items[1]["prevTask"]["dueDate"], "2026-11-30");
+    assert_eq!(items[1]["patch"]["dueDate"], "2026-12-01");
+    assert_eq!(items[1]["patch"]["dueTime"], "16:30");
+    assert!(items[1]["patch"]["reminderAt"].is_null());
+
+    assert_eq!(items[2]["op"], "complete");
+    assert_eq!(items[2]["done"], true);
+
+    // Must remain strictly read-only until accepted in UI
+    let all_after = ws.list_tasks(TaskFilter::default()).await.unwrap();
+    assert_eq!(all_after.len(), 3);
+    assert_eq!(
+        ws.get_task(&existing_14.id).await.unwrap().unwrap().due_time.as_deref(),
+        Some("14:00")
+    );
+    assert_eq!(
+        ws.get_task(&existing_move.id).await.unwrap().unwrap().due_date.as_deref(),
+        Some("2026-11-30")
+    );
+    assert_eq!(
+        ws.get_task(&existing_done.id).await.unwrap().unwrap().status,
+        TaskStatus::Todo
+    );
+}
+
+#[tokio::test]
+async fn update_content_review_mode_returns_content_diff_proposal_without_writing() {
+    let ws = FakeWorkspace::new();
+    let child = ws.create_page("Trang con", "root").await.unwrap();
+    let page = ws.create_page("Ghi chú họp", "root").await.unwrap();
+    let initial_body = format!("Nội dung gốc\n[[page:{}|{}]]", child.id, child.title);
+    let updated_meta = ws.update_body(&page.id, &initial_body).await.unwrap();
+    let ctx = ResolvedTimeContext::from_parts("2026-12-01", "10:00", 420, None).unwrap();
+
+    // Guards (stale baseUpdated & would drop page cards) still trigger before proposing
+    let stale_res = execute_tool_with_options(
+        &ws,
+        "updateContent",
+        json!({
+            "pageId": page.id,
+            "newBody": initial_body,
+            "baseUpdated": "stale-ts"
+        }),
+        &ctx,
+        true,
+    )
+    .await
+    .result;
+    assert_eq!(stale_res["error"], "stale");
+
+    let drop_res = execute_tool_with_options(
+        &ws,
+        "updateContent",
+        json!({
+            "pageId": page.id,
+            "newBody": "Mất thẻ trang con",
+            "baseUpdated": updated_meta.updated
+        }),
+        &ctx,
+        true,
+    )
+    .await
+    .result;
+    assert_eq!(drop_res["error"], "would drop page cards");
+
+    // Review mode ON returns contentDiff proposal and leaves body untouched on disk
+    let next_body = format!("Nội dung mới\n[[page:{}|{}]]", child.id, child.title);
+    let proposal = execute_tool_with_options(
+        &ws,
+        "updateContent",
+        json!({
+            "pageId": page.id,
+            "newBody": next_body,
+            "baseUpdated": updated_meta.updated
+        }),
+        &ctx,
+        true,
+    )
+    .await
+    .result;
+    assert_eq!(proposal["proposal"], true);
+    assert_eq!(proposal["kind"], "contentDiff");
+    assert_eq!(proposal["pageId"], page.id);
+    assert_eq!(proposal["title"], "Ghi chú họp");
+    assert_eq!(proposal["baseUpdated"], updated_meta.updated);
+    assert_eq!(proposal["prevBody"], initial_body);
+    assert_eq!(proposal["newBody"], next_body);
+
+    let after_proposal = ws.get_page(&page.id).await.unwrap().unwrap();
+    assert_eq!(after_proposal.body, initial_body);
+
+    // Review mode OFF writes immediately as before
+    let immediate = execute_tool_with_options(
+        &ws,
+        "updateContent",
+        json!({
+            "pageId": page.id,
+            "newBody": next_body,
+            "baseUpdated": updated_meta.updated
+        }),
+        &ctx,
+        false,
+    )
+    .await
+    .result;
+    assert!(immediate["proposal"].is_null());
+    assert_eq!(immediate["body"], next_body);
+    assert_eq!(ws.get_page(&page.id).await.unwrap().unwrap().body, next_body);
+}
+
+#[tokio::test]
+async fn save_document_image_review_mode_returns_content_diff_without_writing() {
+    let ws = FakeWorkspace::new();
+    let page = ws.create_page("Ghi chú chèn ảnh", "root").await.unwrap();
+    let base_meta = ws.update_body(&page.id, "Đoạn mở đầu").await.unwrap();
+    ws.add_cached_doc(
+        CachedChatFileMeta {
+            file_id: "cf_review_img01".to_string(),
+            file_name: "slides.pdf".to_string(),
+            kind: "pdf".to_string(),
+            mime: "application/pdf".to_string(),
+            size_bytes: 1024,
+            total_pages: 5,
+            is_scanned: false,
+            created_at: "2026-12-01T09:00:00Z".to_string(),
+            last_accessed_at: "2026-12-01T09:00:00Z".to_string(),
+        },
+        vec![CachedDocumentPage {
+            page: 2,
+            label: "Trang 2".to_string(),
+            text: "Biểu đồ".to_string(),
+        }],
+        b"%PDF-1.4".to_vec(),
+    );
+
+    let ctx = ResolvedTimeContext::from_parts("2026-12-01", "10:00", 420, None).unwrap();
+    let proposal = execute_tool_with_options(
+        &ws,
+        "saveDocumentImageToPage",
+        json!({
+            "fileId": "cf_review_img01",
+            "page": 2,
+            "targetPageId": page.id,
+            "alt": "Biểu đồ kiến trúc",
+            "appendToPage": true
+        }),
+        &ctx,
+        true,
+    )
+    .await
+    .result;
+
+    assert_eq!(proposal["proposal"], true);
+    assert_eq!(proposal["kind"], "contentDiff");
+    assert_eq!(proposal["pageId"], page.id);
+    assert_eq!(proposal["baseUpdated"], base_meta.updated);
+    assert_eq!(proposal["prevBody"], "Đoạn mở đầu");
+    assert_eq!(proposal["appended"], false);
+    assert!(proposal["newBody"]
+        .as_str()
+        .unwrap()
+        .contains("![Biểu đồ kiến trúc](./assets/"));
+
+    // Asset is saved on disk, while main.md stays untouched awaiting user accept
+    let imgs = ws.list_page_assets(&page.id).await.unwrap();
+    assert_eq!(imgs.len(), 1);
+    assert_eq!(ws.get_page(&page.id).await.unwrap().unwrap().body, "Đoạn mở đầu");
+}
+
+#[tokio::test]
+async fn create_task_and_update_task_support_repeat_with_explicit_null_clear() {
+    let ws = FakeWorkspace::new();
+    let ctx = ResolvedTimeContext::from_parts("2026-12-01", "09:00", 420, None).unwrap();
+
+    let created = execute_tool_with_context(
+        &ws,
+        "createTask",
+        json!({
+            "title": "Standup sáng",
+            "dueDate": "2026-12-01",
+            "dueTime": "09:00",
+            "repeat": "weekdays"
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    let task_id = created["task"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created["task"]["repeat"], "weekdays");
+
+    let renamed_only = execute_tool_with_context(
+        &ws,
+        "updateTask",
+        json!({
+            "id": task_id,
+            "title": "Standup nhóm"
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert_eq!(renamed_only["task"]["repeat"], "weekdays");
+
+    let cleared = execute_tool_with_context(
+        &ws,
+        "updateTask",
+        json!({
+            "id": task_id,
+            "repeat": null
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert!(cleared["task"]["repeat"].is_null());
+
+    // Completing recurring tasks via updateTask(status: "done") or completeTask spawns next occurrence & returns spawnedTask
+    let rec_a = execute_tool_with_context(
+        &ws,
+        "createTask",
+        json!({
+            "title": "Báo cáo ngày",
+            "dueDate": "2026-12-01",
+            "repeat": "daily"
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    let rec_a_id = rec_a["task"]["id"].as_str().unwrap().to_string();
+    let upd_done = execute_tool_with_context(
+        &ws,
+        "updateTask",
+        json!({
+            "id": rec_a_id,
+            "title": "Báo cáo hằng ngày",
+            "status": "done"
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert_eq!(upd_done["task"]["status"], "done");
+    assert_eq!(upd_done["task"]["title"], "Báo cáo hằng ngày");
+    assert_eq!(upd_done["spawnedTask"]["title"], "Báo cáo hằng ngày");
+    assert_eq!(upd_done["spawnedTask"]["status"], "todo");
+    assert_eq!(upd_done["spawnedTask"]["repeat"], "daily");
+
+    let cmp_next = execute_tool_with_context(
+        &ws,
+        "completeTask",
+        json!({
+            "id": upd_done["spawnedTask"]["id"],
+            "done": true
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert_eq!(cmp_next["task"]["status"], "done");
+    assert_eq!(cmp_next["spawnedTask"]["status"], "todo");
 }

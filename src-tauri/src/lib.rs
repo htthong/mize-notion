@@ -1,11 +1,14 @@
 mod commands;
 mod events;
 mod keychain;
+mod os_notify;
 mod pdf_render;
 mod protocol;
+mod tray;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use tauri::Manager;
@@ -167,15 +170,27 @@ pub fn run() {
             let mize_app = Arc::new(tauri::async_runtime::block_on(
                 MizeApp::open_with_renderer(resolved.dir, secrets, sink, pdf_renderer.clone()),
             )?);
+            tauri::async_runtime::block_on(
+                mize_app.register_notification_channel(Arc::new(os_notify::OsNotificationChannel::new(
+                    mize_app.clone(),
+                ))),
+            );
+            let initial_tray = tauri::async_runtime::block_on(mize_app.get_settings())
+                .map(|s| s.notifications.minimize_to_tray)
+                .unwrap_or(false);
             let root = tauri::async_runtime::block_on(mize_app.current_root());
             tauri::async_runtime::spawn(mize_app::run_auto_sync_loop(mize_app.clone()));
             tauri::async_runtime::spawn(mize_app::run_reminder_loop(mize_app.clone()));
-            let state = DesktopState::new(mize_app, pdf_renderer);
+            let state = DesktopState::new(mize_app, pdf_renderer, initial_tray);
             state.restart_watcher(&root);
             app.manage(state);
+            if let Err(e) = tray::setup_tray(app) {
+                eprintln!("tray setup failed: {e}");
+            }
             if let Some(win) = app.get_webview_window("main") {
                 let is_dark = matches!(win.theme(), Ok(tauri::Theme::Dark));
                 commands::settings::apply_window_theme(&win, is_dark);
+                tray::attach_main_window_close_flush(&win);
             }
             Ok(())
         })
@@ -234,6 +249,7 @@ pub fn run() {
             commands::notifications::notifications_ack_popup,
             commands::notifications::notifications_delete,
             commands::notifications::notifications_schedule_test,
+            commands::notifications::tray_consume_open_notifications,
             commands::tasks::tasks_list,
             commands::tasks::tasks_get,
             commands::tasks::tasks_create,
@@ -242,8 +258,26 @@ pub fn run() {
             commands::tasks::tasks_reschedule_overdue,
             commands::tasks::tasks_delete,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Mize-Notion Desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building Mize-Notion Desktop")
+        .run(|app_handle, event| match event {
+            tauri::RunEvent::ExitRequested { api, code, .. } if code.is_none() => {
+                let st = app_handle.state::<DesktopState>();
+                if !st.quitting.load(Ordering::SeqCst)
+                    && st.minimize_to_tray.load(Ordering::Relaxed)
+                {
+                    api.prevent_exit();
+                }
+            }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } => {
+                tray::show_or_recreate_main_window(app_handle, false);
+            }
+            _ => {}
+        });
 }
 
 #[cfg(test)]

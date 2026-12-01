@@ -219,6 +219,26 @@ impl NotificationStore for SqliteIndexCache {
         .map_err(|e| DomainError::Io(e.to_string()))?
     }
 
+    async fn list_recent_dismissed(&self, limit: usize) -> Result<Vec<ReminderItem>, DomainError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.clone();
+        let cap = limit.min(i64::MAX as usize) as i64;
+        tokio::task::spawn_blocking(move || {
+            let guard = conn.lock().unwrap();
+            let sql = format!(
+                "SELECT {REMINDER_COLUMNS} FROM reminders
+                 WHERE status = 'dismissed'
+                 ORDER BY updated_at DESC, fire_at DESC, id ASC
+                 LIMIT ?1"
+            );
+            query_reminders(&guard, &sql, params![cap])
+        })
+        .await
+        .map_err(|e| DomainError::Io(e.to_string()))?
+    }
+
     async fn list_due_scheduled(&self, now_iso: &str) -> Result<Vec<ReminderItem>, DomainError> {
         let conn = self.conn.clone();
         let cutoff = canonicalize_utc_iso(now_iso)?;

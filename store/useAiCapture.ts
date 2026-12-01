@@ -9,6 +9,7 @@ export interface PendingSelection {
   text: string;
   pageId?: string | null;
   pageTitle?: string;
+  intent?: "ask" | "extract_tasks";
 }
 
 interface AiCaptureState {

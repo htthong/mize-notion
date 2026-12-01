@@ -503,6 +503,7 @@ impl SyncEngine {
                         due_date: fm.due_date,
                         due_time: fm.due_time,
                         reminder_at: fm.reminder_at,
+                        repeat: fm.repeat,
                         page_id: fm.page_id,
                         completed_at: fm.completed_at,
                         created: now.clone(),

@@ -6,9 +6,10 @@ use mize_ai::{
     AiStreamEvent, AttachmentKind, ExtractOptions, ExtractedDocument, MAX_UPLOAD_BYTES,
 };
 use mize_domain::{
-    AiWorkspacePort, CachedChatFileMeta, CachedDocumentPage, ChatFileCachePort,
+    AiWorkspacePort, CachedChatFileMeta, CachedDocumentPage, ChatFileCachePort, CreateTaskInput,
     DocumentRenderRequest, DomainError, FullTextHit, IndexView, MediaInput, PageAssetData,
-    PageAssetInfo, PageDetail, PageMeta, RenderedDocumentImage, TrashEntry,
+    PageAssetInfo, PageDetail, PageMeta, RenderedDocumentImage, TaskFilter, TaskItem, TrashEntry,
+    UpdateTaskInput,
 };
 
 use crate::app::MizeApp;
@@ -134,6 +135,39 @@ impl AiWorkspacePort for MizeApp {
         req: DocumentRenderRequest,
     ) -> Result<RenderedDocumentImage, DomainError> {
         self.doc_renderer.render_pdf_page(req).await
+    }
+
+    async fn list_tasks(&self, filter: TaskFilter) -> Result<Vec<TaskItem>, DomainError> {
+        MizeApp::list_tasks(self, filter).await
+    }
+
+    async fn get_task(&self, id: &str) -> Result<Option<TaskItem>, DomainError> {
+        MizeApp::get_task(self, id).await
+    }
+
+    async fn create_task(&self, input: CreateTaskInput) -> Result<TaskItem, DomainError> {
+        MizeApp::create_task(self, input).await
+    }
+
+    async fn update_task(&self, id: &str, patch: UpdateTaskInput) -> Result<TaskItem, DomainError> {
+        MizeApp::update_task(self, id, patch).await
+    }
+
+    async fn toggle_task(&self, id: &str, done: bool) -> Result<TaskItem, DomainError> {
+        MizeApp::toggle_task(self, id, done).await
+    }
+
+    async fn toggle_task_with_next(
+        &self,
+        id: &str,
+        done: bool,
+        utc_offset_minutes: Option<i32>,
+    ) -> Result<(TaskItem, Option<TaskItem>), DomainError> {
+        MizeApp::toggle_task_with_next_offset(self, id, done, utc_offset_minutes).await
+    }
+
+    async fn delete_task(&self, id: &str) -> Result<bool, DomainError> {
+        MizeApp::delete_task(self, id).await
     }
 }
 

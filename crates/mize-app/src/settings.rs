@@ -148,6 +148,12 @@ impl SettingsManager {
             if let Some(sound_enabled) = notifications.sound_enabled {
                 next.notifications.sound_enabled = sound_enabled;
             }
+            if let Some(os_enabled) = notifications.os_enabled {
+                next.notifications.os_enabled = os_enabled;
+            }
+            if let Some(minimize_to_tray) = notifications.minimize_to_tray {
+                next.notifications.minimize_to_tray = minimize_to_tray;
+            }
         }
 
         self.write_settings_file(&next)?;
@@ -233,6 +239,14 @@ fn normalize_raw(val: &Value) -> AppSettings {
             .and_then(|n| n.get("soundEnabled"))
             .and_then(|v| v.as_bool())
             .unwrap_or(true),
+        os_enabled: notif_obj
+            .and_then(|n| n.get("osEnabled"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
+        minimize_to_tray: notif_obj
+            .and_then(|n| n.get("minimizeToTray"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
     };
 
     AppSettings {

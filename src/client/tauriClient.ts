@@ -1,5 +1,5 @@
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
 import type {
@@ -334,6 +334,10 @@ export function createTauriClient(): MizeClient {
         title: title ?? null,
       }),
 
+    consumeTrayOpenNotifications: () => invoke<boolean>("tray_consume_open_notifications"),
+
+    signalCloseReady: () => emit("mize:close-ready"),
+
     listTasks: (filter?: TaskFilter) =>
       invoke<TaskItem[]>("tasks_list", { filter: filter ?? null }),
 
@@ -379,6 +383,16 @@ export function createTauriClient(): MizeClient {
           : undefined
       );
       bind<ReminderItem>("notifications:triggered", handlers.onReminderTriggered);
+      bind<unknown>(
+        "tray:open-ai-notifications",
+        handlers.onOpenAiNotifications
+          ? () => handlers.onOpenAiNotifications?.()
+          : undefined
+      );
+      bind<unknown>(
+        "mize:prepare-close",
+        handlers.onPrepareClose ? () => handlers.onPrepareClose?.() : undefined
+      );
       bind<unknown>(
         "tasks:changed",
         handlers.onTasksChanged

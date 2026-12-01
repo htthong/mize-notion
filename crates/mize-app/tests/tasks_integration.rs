@@ -8,7 +8,7 @@ use mize_app::{InMemorySecretStore, MizeApp, NoopEventSink};
 use mize_domain::task_frontmatter::parse_task;
 use mize_domain::{
     AppEvent, CreateTaskInput, EventSink, ReminderStatus, ReminderTargetKind, SettingsPatch,
-    TaskFilter, TaskStatus, UpdateTaskInput,
+    TaskFilter, TaskRepeat, TaskStatus, UpdateTaskInput,
 };
 
 #[derive(Default)]
@@ -51,6 +51,7 @@ async fn task_crud_persists_markdown_files_and_filters_by_date_and_page() {
             reminder_at: None,
             page_id: Some(page.id.clone()),
             notes: Some("Kiểm tra số liệu quý 4".to_string()),
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -63,6 +64,7 @@ async fn task_crud_persists_markdown_files_and_filters_by_date_and_page() {
             reminder_at: None,
             page_id: None,
             notes: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -75,6 +77,7 @@ async fn task_crud_persists_markdown_files_and_filters_by_date_and_page() {
             reminder_at: None,
             page_id: Some(page.id.clone()),
             notes: Some("Ghi chú không ngày".to_string()),
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -210,6 +213,7 @@ async fn task_reminder_bridge_creates_removes_on_done_and_rearms_on_reopen() {
             reminder_at: Some(fire_at.clone()),
             page_id: Some(page.id.clone()),
             notes: Some("Dòng ghi chú đầu\nDòng hai".to_string()),
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -874,4 +878,50 @@ async fn malformed_external_reminder_at_skipped_without_breaking_reconcile_or_op
     assert_eq!(snap_reopened.scheduled.len(), 1);
     assert_eq!(snap_reopened.scheduled[0].target_id.as_deref(), Some("sib1"));
     assert_eq!(snap_reopened.scheduled[0].fire_at, sibling_fire);
+}
+
+#[tokio::test]
+async fn completing_recurring_task_spawns_next_occurrence_and_schedules_reminder() {
+    let tmp = TempDir::new().unwrap();
+    let sink = Arc::new(SpySink::default());
+    let app = MizeApp::open(tmp.path(), Arc::new(InMemorySecretStore::new()), sink.clone())
+        .await
+        .unwrap();
+
+    let today_local = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
+    let fire_at = iso_offset(Duration::hours(2));
+    let first = app
+        .create_task(CreateTaskInput {
+            title: "Kiểm tra email".to_string(),
+            due_date: Some(today_local),
+            due_time: Some("09:00".to_string()),
+            reminder_at: Some(fire_at),
+            repeat: Some(TaskRepeat::Daily),
+            page_id: None,
+            notes: Some("Ghi chú lặp".to_string()),
+        })
+        .await
+        .unwrap();
+
+    let _ = sink.take_events();
+    let done = app.toggle_task(&first.id, true).await.unwrap();
+    assert_eq!(done.status, TaskStatus::Done);
+
+    let all = app.list_tasks(TaskFilter::default()).await.unwrap();
+    assert_eq!(all.len(), 2);
+    let next_todo = all
+        .iter()
+        .find(|t| t.status == TaskStatus::Todo)
+        .expect("spawned recurring todo task");
+    assert_eq!(next_todo.title, "Kiểm tra email");
+    assert_eq!(next_todo.repeat, Some(TaskRepeat::Daily));
+    assert!(next_todo.reminder_at.is_some());
+
+    let snap = app.notifications_snapshot().await.unwrap();
+    assert_eq!(snap.scheduled.len(), 1);
+    assert_eq!(snap.scheduled[0].target_id.as_deref(), Some(next_todo.id.as_str()));
+    assert!(sink
+        .take_events()
+        .iter()
+        .any(|e| matches!(e, AppEvent::NotificationsChanged)));
 }

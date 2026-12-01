@@ -10,13 +10,14 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use mize_domain::text::extract_image_refs;
-use mize_domain::{AiWorkspacePort, DomainError};
+use mize_domain::{AiWorkspacePort, DomainError, TaskFilter};
 
 use crate::prompt::{
-    build_context_block_with_assets, build_opencode_headers, build_static_system_prompt,
-    build_tree_snapshot, truncate_body, BODY_CONTEXT_LIMIT, TREE_SNAPSHOT_LIMIT,
+    build_context_block_full, build_opencode_headers, build_static_system_prompt,
+    build_tree_snapshot, truncate_body, ActiveReminderContext, ClientTimeContext,
+    ResolvedTimeContext, BODY_CONTEXT_LIMIT, TREE_SNAPSHOT_LIMIT,
 };
-use crate::tools::{execute_tool_with_media, tool_definitions, ToolInjectedImage};
+use crate::tools::{execute_tool_with_options, tool_definitions, ToolInjectedImage};
 use crate::vision::{optimize_image_data_url, prepare_vision_image, VISION_MAX_DIM};
 
 pub const MAX_STEPS: usize = 24;
@@ -38,6 +39,9 @@ pub fn tool_action_group(tool_name: &str) -> &'static str {
         "getPage" | "searchPages" | "searchContent" => "read_notes",
         "updateContent" | "createSubPage" | "renamePage" | "movePage" | "moveToTrash"
         | "restorePage" => "edit_notes",
+        "listTasks" => "read_tasks",
+        "createTask" | "updateTask" | "completeTask" | "rescheduleTasks" | "deleteTask"
+        | "proposeTaskPlan" => "edit_tasks",
         _ => "other",
     }
 }
@@ -142,21 +146,34 @@ impl ProgressLedger {
                             .and_then(Value::as_str)
                             .or_else(|| o.get("fileName").and_then(Value::as_str))
                             .unwrap_or("");
+                        if o_is_proposal(Some(o)) {
+                            let page_id = o.get("pageId").and_then(Value::as_str).unwrap_or("");
+                            self.mutations
+                                .push(format!("propose(contentDiff): trang {page_id}"));
+                        }
                         if !rel.is_empty() {
                             let appended = o.get("appended").and_then(Value::as_bool) == Some(true);
-                            self.saved_images.push(format!(
-                                "trang {page} -> {rel} ({})",
-                                if appended {
-                                    "đã chèn vào note"
-                                } else {
-                                    "chưa chèn vào main.md"
-                                }
-                            ));
+                            let state = if o_is_proposal(Some(o)) {
+                                "chờ user duyệt chèn"
+                            } else if appended {
+                                "đã chèn vào note"
+                            } else {
+                                "chưa chèn vào main.md"
+                            };
+                            self.saved_images
+                                .push(format!("trang {page} -> {rel} ({state})"));
                         }
                     }
                 }
                 "updateContent" => {
-                    if let Some(id) = obj
+                    if o_is_proposal(obj) {
+                        let page_id = obj
+                            .and_then(|o| o.get("pageId"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        self.mutations
+                            .push(format!("propose(contentDiff): trang {page_id}"));
+                    } else if let Some(id) = obj
                         .and_then(|o| o.get("meta"))
                         .and_then(|m| m.get("id"))
                         .and_then(Value::as_str)
@@ -170,6 +187,43 @@ impl ProgressLedger {
                         .and_then(Value::as_str)
                         .unwrap_or("");
                     self.mutations.push(format!("{name}: {title_or_id}"));
+                }
+                "createTask" | "updateTask" | "completeTask" => {
+                    let task_obj = obj.and_then(|o| o.get("task")).and_then(Value::as_object);
+                    let title = task_obj
+                        .and_then(|t| t.get("title"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let id = task_obj
+                        .and_then(|t| t.get("id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    self.mutations.push(format!("{name}: {title} ({id})"));
+                }
+                "rescheduleTasks" => {
+                    let count = obj.and_then(|o| o.get("count")).and_then(Value::as_u64).unwrap_or(0);
+                    let target = obj
+                        .and_then(|o| o.get("targetDate"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    self.mutations
+                        .push(format!("rescheduleTasks: {count} việc -> {target}"));
+                }
+                "deleteTask" => {
+                    let id = obj.and_then(|o| o.get("id")).and_then(Value::as_str).unwrap_or("");
+                    self.mutations.push(format!("deleteTask: {id}"));
+                }
+                "proposeTaskPlan" => {
+                    let summary = obj
+                        .and_then(|o| o.get("summary"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let count = obj
+                        .and_then(|o| o.get("items"))
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    self.mutations
+                        .push(format!("proposeTaskPlan ({count} mục): {summary}"));
                 }
                 _ => {}
             }
@@ -386,7 +440,19 @@ pub struct AiChatRequest {
     #[serde(default = "default_true")]
     pub include_page_images: bool,
     pub session_id: Option<String>,
+    #[serde(default)]
+    pub client_time: Option<ClientTimeContext>,
+    #[serde(default)]
+    pub active_reminders: Vec<ActiveReminderContext>,
+    #[serde(default)]
+    pub review_edits_before_apply: bool,
     pub messages: Vec<IncomingChatMessage>,
+}
+
+fn o_is_proposal(obj: Option<&serde_json::Map<String, Value>>) -> bool {
+    obj.and_then(|o| o.get("proposal"))
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 fn default_true() -> bool {
@@ -623,10 +689,20 @@ pub fn build_compacted_continuation(
         }));
     }
 
+    let has_content_diff_proposal = ledger
+        .mutations
+        .iter()
+        .any(|m| m.starts_with("propose(contentDiff):"));
+    let follow_up_action = if has_content_diff_proposal {
+        "đã có đề xuất contentDiff chờ người dùng duyệt — KHÔNG gọi lại updateContent trừ khi còn thiếu nội dung/ảnh khác."
+    } else {
+        "nếu đã đủ ảnh thì gọi updateContent ngay với baseUpdated mới nhất rồi báo kết quả ngắn gọn, đúng trọng tâm."
+    };
+
     conv.push(json!({
         "role": "user",
         "content": format!(
-            "[Hệ thống — Tự động nén ngữ cảnh & tiếp tục ({attempt}/{max_attempts})]: Ngữ cảnh các bước trước đã được rút gọn và trạng thái trang hiện tại đã được làm mới. Hãy tiếp tục hoàn tất phần còn lại của yêu cầu ban đầu; KHÔNG lặp lại các trang đã xem hoặc cắt trùng các ảnh đã lưu ở trên; nếu đã đủ ảnh thì gọi updateContent ngay với baseUpdated mới nhất rồi tóm tắt kết quả cho người dùng."
+            "[Hệ thống — Tự động nén ngữ cảnh & tiếp tục ({attempt}/{max_attempts})]: Ngữ cảnh các bước trước đã được rút gọn và trạng thái trang hiện tại đã được làm mới. Hãy tiếp tục hoàn tất phần còn lại của yêu cầu ban đầu; KHÔNG lặp lại các trang đã xem hoặc cắt trùng các ảnh đã lưu ở trên; {follow_up_action}"
         ),
     }));
 
@@ -760,6 +836,7 @@ fn process_sse_data_line(
 struct LoadedChatContext {
     context_block: String,
     preloaded_images: Vec<(String, String)>,
+    time_ctx: ResolvedTimeContext,
 }
 
 async fn load_chat_context(
@@ -838,17 +915,24 @@ async fn load_chat_context(
         _ => None,
     };
 
-    let context_block = build_context_block_with_assets(
+    let time_ctx = ResolvedTimeContext::from_client_or_local(request.client_time.as_ref());
+    let tasks = app.list_tasks(TaskFilter::default()).await.unwrap_or_default();
+
+    let context_block = build_context_block_full(
         &tree,
         current_ctx,
         &page_image_refs,
         &unreferenced_assets,
         view.trash.len(),
+        Some(&time_ctx),
+        &tasks,
+        &request.active_reminders,
     );
 
     Ok(LoadedChatContext {
         context_block,
         preloaded_images,
+        time_ctx,
     })
 }
 
@@ -872,6 +956,7 @@ where
     }
 
     let initial_ctx = load_chat_context(app, &request, true, true).await?;
+    let mut active_time_ctx = initial_ctx.time_ctx;
     let system_prompt = build_static_system_prompt();
     let mut conversation = build_openai_messages(
         system_prompt,
@@ -1064,7 +1149,13 @@ where
                 _ = cancel_rx.changed() => {
                     return Ok(());
                 }
-                out = execute_tool_with_media(app, &tc.name, parsed_args.clone()) => out,
+                out = execute_tool_with_options(
+                    app,
+                    &tc.name,
+                    parsed_args.clone(),
+                    &active_time_ctx,
+                    request.review_edits_before_apply,
+                ) => out,
             };
             let mut result = tool_out.result;
             if !tool_out.injected_images.is_empty() {
@@ -1142,7 +1233,7 @@ where
             if auto_compacts < MAX_AUTO_COMPACTS {
                 Some("[Hệ thống: Nhịp bước hiện tại sắp được tự động nén ngữ cảnh để tiếp tục; nếu bạn đã xong việc khảo sát hoặc lưu ảnh thì hãy thực hiện bước tiếp theo, không cần lặp lại thao tác cũ.]")
             } else {
-                Some("[Hệ thống: Bạn sắp chạm giới hạn bước tối đa cuối cùng của lượt này. Hãy hoàn tất thao tác ghi nội dung (như updateContent) ngay ở bước kế tiếp và tóm tắt kết quả cho người dùng.]")
+                Some("[Hệ thống: Bạn sắp chạm giới hạn bước tối đa cuối cùng của lượt này. Hãy hoàn tất thao tác ghi nội dung (như updateContent) ngay ở bước kế tiếp và báo kết quả ngắn gọn, đúng trọng tâm.]")
             }
         } else {
             None
@@ -1209,6 +1300,7 @@ where
                     }
                     res = load_chat_context(app, &request, false, false) => res?,
                 };
+                active_time_ctx = refreshed.time_ctx;
                 conversation = build_compacted_continuation(
                     system_prompt,
                     &refreshed.context_block,

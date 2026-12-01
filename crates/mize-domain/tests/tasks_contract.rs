@@ -8,8 +8,8 @@ use mize_domain::task_frontmatter::{parse_task, stringify_task};
 use mize_domain::text::task_file_name;
 use mize_domain::{
     AppEvent, Clock, CreateTaskInput, DomainError, IdGenerator, NotificationStore, ReminderItem,
-    ReminderStatus, TaskFilter, TaskFrontmatter, TaskIndexCache, TaskItem, TaskService, TaskStatus,
-    TaskStore, UpdateTaskInput, UpsertReminderInput,
+    ReminderStatus, TaskFilter, TaskFrontmatter, TaskIndexCache, TaskItem, TaskRepeat,
+    TaskService, TaskStatus, TaskStore, UpdateTaskInput, UpsertReminderInput,
 };
 
 struct FakeClock {
@@ -210,6 +210,7 @@ impl TaskIndexCache for InMemoryTaskIndexCache {
                         due_date: fm.due_date,
                         due_time: fm.due_time,
                         reminder_at: fm.reminder_at,
+                        repeat: fm.repeat,
                         page_id: fm.page_id,
                         notes,
                         completed_at: fm.completed_at,
@@ -270,6 +271,25 @@ impl NotificationStore for InMemoryNotificationStore {
             .filter(|item| item.status != ReminderStatus::Dismissed)
             .cloned()
             .collect())
+    }
+
+    async fn list_recent_dismissed(&self, limit: usize) -> Result<Vec<ReminderItem>, DomainError> {
+        let mut items: Vec<ReminderItem> = self
+            .items
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|item| item.status == ReminderStatus::Dismissed)
+            .cloned()
+            .collect();
+        items.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.fire_at.cmp(&a.fire_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        items.truncate(limit);
+        Ok(items)
     }
 
     async fn list_due_scheduled(&self, now_iso: &str) -> Result<Vec<ReminderItem>, DomainError> {
@@ -372,6 +392,7 @@ fn task_frontmatter_roundtrip_handles_bom_crlf_and_ignores_unknown_fields() {
         meta.reminder_at.as_deref(),
         Some("2026-12-01T02:00:00.000Z")
     );
+    assert_eq!(meta.repeat, Some(TaskRepeat::Weekly));
     assert_eq!(meta.page_id.as_deref(), Some("p99"));
     assert_eq!(
         meta.completed_at.as_deref(),
@@ -386,6 +407,7 @@ fn task_frontmatter_roundtrip_handles_bom_crlf_and_ignores_unknown_fields() {
         due_date: Some("   ".to_string()),
         due_time: None,
         reminder_at: Some("".to_string()),
+        repeat: None,
         page_id: Some("undefined".to_string()),
         completed_at: None,
         created: "2026-11-30T08:00:00.000Z".to_string(),
@@ -542,6 +564,7 @@ async fn create_and_update_validate_due_date_due_time_and_normalize_reminder_at(
             reminder_at: Some("2026-12-01T15:30:00+07:00".to_string()),
             page_id: Some("   ".to_string()),
             notes: Some("Line 1\r\nLine 2".to_string()),
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -619,6 +642,7 @@ async fn update_preserves_file_name_and_double_option_clears_or_keeps_fields() {
             reminder_at: Some("2026-12-05T03:00:00Z".to_string()),
             page_id: Some("p1".to_string()),
             notes: Some("Ghi chú cũ".to_string()),
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -960,4 +984,104 @@ async fn list_tasks_and_update_error_paths() {
         .unwrap();
     assert_eq!(done_only.len(), 1);
     assert_eq!(done_only[0].id, t1.id);
+}
+
+#[tokio::test]
+async fn recurring_task_next_due_date_and_toggle_spawn_contract() {
+    use chrono::NaiveDate;
+
+    let thu = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+    let fri = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+    let sat = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+    let sun = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
+
+    assert_eq!(TaskRepeat::Daily.next_due_date(fri), sat);
+    assert_eq!(
+        TaskRepeat::Weekdays.next_due_date(thu),
+        fri
+    );
+    assert_eq!(
+        TaskRepeat::Weekdays.next_due_date(fri),
+        NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()
+    );
+    assert_eq!(
+        TaskRepeat::Weekdays.next_due_date(sat),
+        NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()
+    );
+    assert_eq!(
+        TaskRepeat::Weekdays.next_due_date(sun),
+        NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()
+    );
+    assert_eq!(
+        TaskRepeat::Weekly.next_due_date(fri),
+        NaiveDate::from_ymd_opt(2026, 12, 11).unwrap()
+    );
+
+    // Overdue weekdays task completed on Friday spawns Monday with shifted reminder
+    let (svc, store, _, clock) = make_task_service("2026-12-04T09:00:00Z");
+    let task = svc
+        .create_task(CreateTaskInput {
+            title: "Standup sáng".to_string(),
+            due_date: Some("2026-12-02".to_string()),
+            due_time: Some("09:00".to_string()),
+            reminder_at: Some("2026-12-02T01:45:00Z".to_string()),
+            repeat: Some(TaskRepeat::Weekdays),
+            page_id: Some("p_team".to_string()),
+            notes: Some("Kiểm tra tiến độ".to_string()),
+        })
+        .await
+        .unwrap();
+
+    clock.set("2026-12-04T09:30:00Z");
+    let (completed, next_opt) = svc.toggle_task_with_next(&task.id, true).await.unwrap();
+    assert_eq!(completed.status, TaskStatus::Done);
+    let spawned = next_opt.expect("next recurring occurrence should spawn on Todo -> Done");
+    assert_eq!(spawned.status, TaskStatus::Todo);
+    assert_eq!(spawned.title, "Standup sáng");
+    assert_eq!(spawned.due_date.as_deref(), Some("2026-12-07"));
+    assert_eq!(spawned.due_time.as_deref(), Some("09:00"));
+    assert_eq!(
+        spawned.reminder_at.as_deref(),
+        Some("2026-12-07T01:45:00.000Z")
+    );
+    assert_eq!(spawned.repeat, Some(TaskRepeat::Weekdays));
+    assert_eq!(spawned.page_id.as_deref(), Some("p_team"));
+    assert_eq!(spawned.notes, "Kiểm tra tiến độ");
+
+    // Re-toggling Done -> Done or Done -> Todo MUST NOT spawn duplicate occurrences
+    let (_, dup_done) = svc.toggle_task_with_next(&task.id, true).await.unwrap();
+    assert!(dup_done.is_none());
+    let (_, reopened) = svc.toggle_task_with_next(&task.id, false).await.unwrap();
+    assert!(reopened.is_none());
+
+    let raw = store.read_task(&spawned.file_name).await.unwrap().unwrap();
+    let (fm, _) = parse_task(&raw).unwrap();
+    assert_eq!(fm.repeat, Some(TaskRepeat::Weekdays));
+
+    // UTC+7 midnight boundary: 22:00 UTC on 2026-12-01 is 05:00 local on 2026-12-02
+    let (svc_tz, _, _, clock_tz) = make_task_service("2026-12-01T21:00:00Z");
+    let undated_overdue = svc_tz
+        .create_task(CreateTaskInput {
+            title: "Uống thuốc sáng".to_string(),
+            due_date: None,
+            due_time: Some("08:00".to_string()),
+            reminder_at: Some("2026-11-30T01:00:00Z".to_string()), // 08:00 UTC+7
+            repeat: Some(TaskRepeat::Daily),
+            page_id: None,
+            notes: None,
+        })
+        .await
+        .unwrap();
+    clock_tz.set("2026-12-01T22:00:00Z"); // 2026-12-02 05:00 UTC+7
+    let (_, next_tz) = svc_tz
+        .toggle_task_with_next_at(&undated_overdue.id, true, None, Some(420))
+        .await
+        .unwrap();
+    let spawned_tz = next_tz.expect("spawned daily task using local calendar date");
+    assert_eq!(spawned_tz.due_date.as_deref(), Some("2026-12-03"));
+    // Undated overdue 08:00 UTC+7 reminder must jump onto future due_date (2026-12-03 08:00 UTC+7 = 01:00Z)
+    assert_eq!(
+        spawned_tz.reminder_at.as_deref(),
+        Some("2026-12-03T01:00:00.000Z")
+    );
 }

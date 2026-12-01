@@ -202,16 +202,34 @@ impl MizeApp {
     }
 
     pub async fn toggle_task(&self, id: &str, done: bool) -> Result<TaskItem, DomainError> {
-        let (item, reminder_changed) = {
+        let local_offset_minutes = chrono::Local::now().offset().local_minus_utc() / 60;
+        self.toggle_task_with_next_offset(id, done, Some(local_offset_minutes))
+            .await
+            .map(|(item, _)| item)
+    }
+
+    pub async fn toggle_task_with_next_offset(
+        &self,
+        id: &str,
+        done: bool,
+        utc_offset_minutes: Option<i32>,
+    ) -> Result<(TaskItem, Option<TaskItem>), DomainError> {
+        let (item, spawned, reminder_changed) = {
             let _guard = self.write_lock.lock().await;
             let rt = self.runtime.read().await;
-            let item = rt.tasks.toggle_task(id, done).await?;
-            let reminder_changed = sync_task_reminder_in_runtime(&rt, &item).await?;
-            (item, reminder_changed)
+            let (item, spawned) = rt
+                .tasks
+                .toggle_task_with_next_at(id, done, None, utc_offset_minutes)
+                .await?;
+            let mut reminder_changed = sync_task_reminder_in_runtime(&rt, &item).await?;
+            if let Some(ref next_occurrence) = spawned {
+                reminder_changed |= sync_task_reminder_in_runtime(&rt, next_occurrence).await?;
+            }
+            (item, spawned, reminder_changed)
         };
         self.emit_tasks_changed(reminder_changed);
         self.notify_workspace_mutated().await;
-        Ok(item)
+        Ok((item, spawned))
     }
 
     pub async fn reschedule_overdue_tasks(

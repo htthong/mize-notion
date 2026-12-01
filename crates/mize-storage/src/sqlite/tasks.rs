@@ -8,14 +8,14 @@ use rusqlite::{params, params_from_iter, types::Value, OptionalExtension, Row};
 
 use mize_domain::task_frontmatter::parse_task;
 use mize_domain::text::{fold_vi, task_file_name};
-use mize_domain::{DomainError, TaskFilter, TaskIndexCache, TaskItem, TaskStatus};
+use mize_domain::{DomainError, TaskFilter, TaskIndexCache, TaskItem, TaskRepeat, TaskStatus};
 
 use crate::fs_tasks::list_task_files_sync;
 
 use super::{db_err, SqliteIndexCache};
 
 const TASK_COLUMNS: &str =
-    "id, file_name, title, status, due_date, due_time, reminder_at, page_id, notes, completed_at, created_at, updated_at";
+    "id, file_name, title, status, due_date, due_time, reminder_at, repeat, page_id, notes, completed_at, created_at, updated_at";
 
 const TASK_ORDER_BY: &str = "ORDER BY CASE WHEN status = 'todo' THEN 0 ELSE 1 END ASC, \
      CASE WHEN due_date IS NULL THEN 1 ELSE 0 END ASC, due_date ASC, \
@@ -30,6 +30,7 @@ struct RawTaskRow {
     due_date: Option<String>,
     due_time: Option<String>,
     reminder_at: Option<String>,
+    repeat: Option<String>,
     page_id: Option<String>,
     notes: String,
     completed_at: Option<String>,
@@ -42,6 +43,7 @@ impl RawTaskRow {
         let status = TaskStatus::parse(&self.status).ok_or_else(|| {
             DomainError::Io(format!("invalid task status in sqlite: {}", self.status))
         })?;
+        let repeat = self.repeat.as_deref().and_then(TaskRepeat::parse);
         Ok(TaskItem {
             id: self.id,
             file_name: self.file_name,
@@ -50,6 +52,7 @@ impl RawTaskRow {
             due_date: self.due_date,
             due_time: self.due_time,
             reminder_at: self.reminder_at,
+            repeat,
             page_id: self.page_id,
             notes: self.notes,
             completed_at: self.completed_at,
@@ -68,11 +71,12 @@ fn read_raw_task_row(row: &Row<'_>) -> rusqlite::Result<RawTaskRow> {
         due_date: row.get(4)?,
         due_time: row.get(5)?,
         reminder_at: row.get(6)?,
-        page_id: row.get(7)?,
-        notes: row.get(8)?,
-        completed_at: row.get(9)?,
-        created_at: row.get(10)?,
-        updated_at: row.get(11)?,
+        repeat: row.get(7)?,
+        page_id: row.get(8)?,
+        notes: row.get(9)?,
+        completed_at: row.get(10)?,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
     })
 }
 
@@ -113,6 +117,7 @@ pub(crate) fn scan_tasks_on_disk(root: &Path) -> Vec<TaskItem> {
                 due_date: fm.due_date,
                 due_time: fm.due_time,
                 reminder_at: fm.reminder_at,
+                repeat: fm.repeat,
                 page_id: fm.page_id,
                 notes,
                 completed_at: fm.completed_at,
@@ -146,8 +151,8 @@ pub(crate) fn replace_tasks_in_tx(
         .prepare(
             "INSERT OR REPLACE INTO tasks (
                 id, file_name, title, title_folded, status, due_date, due_time,
-                reminder_at, page_id, notes, completed_at, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                reminder_at, repeat, page_id, notes, completed_at, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         )
         .map_err(db_err)?;
     for item in tasks {
@@ -161,6 +166,7 @@ pub(crate) fn replace_tasks_in_tx(
             item.due_date,
             item.due_time,
             item.reminder_at,
+            item.repeat.map(|r| r.as_str()),
             item.page_id,
             item.notes,
             item.completed_at,
@@ -269,8 +275,8 @@ impl TaskIndexCache for SqliteIndexCache {
             tx.execute(
                 "INSERT INTO tasks (
                     id, file_name, title, title_folded, status, due_date, due_time,
-                    reminder_at, page_id, notes, completed_at, created_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                    reminder_at, repeat, page_id, notes, completed_at, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                  ON CONFLICT(id) DO UPDATE SET
                     file_name = excluded.file_name,
                     title = excluded.title,
@@ -279,6 +285,7 @@ impl TaskIndexCache for SqliteIndexCache {
                     due_date = excluded.due_date,
                     due_time = excluded.due_time,
                     reminder_at = excluded.reminder_at,
+                    repeat = excluded.repeat,
                     page_id = excluded.page_id,
                     notes = excluded.notes,
                     completed_at = excluded.completed_at,
@@ -293,6 +300,7 @@ impl TaskIndexCache for SqliteIndexCache {
                     item.due_date,
                     item.due_time,
                     item.reminder_at,
+                    item.repeat.map(|r| r.as_str()),
                     item.page_id,
                     item.notes,
                     item.completed_at,

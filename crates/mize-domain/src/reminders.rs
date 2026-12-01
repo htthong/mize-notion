@@ -11,6 +11,7 @@ use crate::ports::{Clock, IdGenerator, NotificationStore};
 
 const MAX_ID_ATTEMPTS: usize = 10;
 const DISMISSED_RETENTION_DAYS: i64 = 30;
+const RECENT_HISTORY_LIMIT: usize = 20;
 
 fn format_utc(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Millis, true)
@@ -173,10 +174,23 @@ impl ReminderService {
         missed_popup.sort_by(desc_order);
         scheduled.sort_by(|a, b| a.fire_at.cmp(&b.fire_at).then_with(|| a.id.cmp(&b.id)));
 
+        let mut history = self
+            .store
+            .list_recent_dismissed(RECENT_HISTORY_LIMIT)
+            .await?;
+        history.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.fire_at.cmp(&a.fire_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        history.truncate(RECENT_HISTORY_LIMIT);
+
         Ok(NotificationSnapshot {
             unread,
             missed_popup,
             scheduled,
+            history,
         })
     }
 

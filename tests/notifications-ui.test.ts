@@ -31,31 +31,41 @@ vi.mock("zustand", async () => {
     create: wrappedCreate,
   };
 });
+
 import {
-  NotificationBell,
-  computeBellPopoverPosition,
-  formatReminderLocalTime,
-  formatUnreadBadgeCount,
-  handleBellEscapeKey,
-  resolveReminderTargetLabel,
-  shouldCloseBellOnMouseDown,
-} from "../components/NotificationBell";
-import {
-  NotificationOverlays,
-  handleMissedPopupEscapeKey,
-} from "../components/NotificationOverlays";
+  AI_NOTIFICATION_CONTEXT_KEY,
+  AI_NOTIFICATION_SESSION_ID,
+  AiNotificationThread,
+  completeReminderTask,
+  filterRegularChatSessions,
+  toActiveReminderContexts,
+} from "../components/AiNotificationThread";
+import { Chat } from "../components/Chat";
 import {
   buildSettingsSavePatch,
   persistNotificationSoundSetting,
   shouldCloseSettingsOnEscape,
 } from "../components/SettingsDialog";
-import { Shell, buildShellEventHandlers, initShellNotifications } from "../components/Shell";
+import {
+  Shell,
+  buildShellEventHandlers,
+  initShellNotifications,
+  resetAiNotificationThreadOnClose,
+  syncAiNotificationThreadOnOpen,
+} from "../components/Shell";
 import {
   GeneralSettingsTab,
   triggerTestReminderAction,
 } from "../components/settings/GeneralSettingsTab";
+import {
+  formatReminderLocalTime,
+  formatReminderPreviewLine,
+  formatUnreadBadgeCount,
+  resolveReminderTargetLabel,
+} from "../lib/notifications/format";
 import { resetMizeClient, setMizeClient, tauriClient } from "../src/client";
 import type {
+  ChatSessionSummary,
   MizeEventHandlers,
   NotificationSnapshot,
   PublicSettings,
@@ -63,6 +73,7 @@ import type {
   SettingsPatch,
   TaskItem,
 } from "../src/client/MizeClient";
+import { useChatRuntime } from "../store/useChatRuntime";
 import { useNotifications } from "../store/useNotifications";
 import { usePages } from "../store/usePages";
 import { useTasks } from "../store/useTasks";
@@ -84,14 +95,29 @@ function makeReminder(
   };
 }
 
+function makeTask(id: string, overrides: Partial<TaskItem> = {}): TaskItem {
+  return {
+    id,
+    fileName: `${id}.md`,
+    title: `Công việc ${id}`,
+    status: "todo",
+    notes: "",
+    created: "2026-11-30T08:00:00.000Z",
+    updated: "2026-11-30T08:00:00.000Z",
+    ...overrides,
+  };
+}
+
 function resetStores() {
   resetMizeClient();
+  useChatRuntime.getState().resetRuntimeForTests();
   useNotifications.setState({
     unread: [],
     missedPopup: [],
     scheduled: [],
-    liveToasts: [],
-    bellOpen: false,
+    history: [],
+    aiThreadOpen: false,
+    aiPreviewDismissed: false,
     soundEnabled: true,
     loading: false,
     error: null,
@@ -118,7 +144,7 @@ afterEach(() => {
   resetStores();
 });
 
-describe("NotificationBell component and helpers", () => {
+describe("lib/notifications/format helpers", () => {
   it("formats unread badge count only when > 0 and caps above 9 at 9+", () => {
     expect(formatUnreadBadgeCount(0)).toBeNull();
     expect(formatUnreadBadgeCount(-2)).toBeNull();
@@ -128,10 +154,21 @@ describe("NotificationBell component and helpers", () => {
     expect(formatUnreadBadgeCount(42)).toBe("9+");
   });
 
-  it("formats reminder local HH:mm time safely and resolves target labels", () => {
+  it("formats reminder local HH:mm time, preview line, and resolves target labels", () => {
     expect(formatReminderLocalTime("not-a-date")).toBe("");
     const formatted = formatReminderLocalTime("2026-11-30T07:05:00.000Z");
     expect(formatted).toMatch(/^\d{2}:\d{2}$/);
+
+    expect(
+      formatReminderPreviewLine(
+        makeReminder("p1", { title: "Họp nhóm", fireAt: "2026-11-30T07:05:00.000Z" })
+      )
+    ).toBe(`${formatted} · Họp nhóm`);
+    expect(
+      formatReminderPreviewLine(
+        makeReminder("p2", { title: "Không rõ giờ", fireAt: "invalid-date" })
+      )
+    ).toBe("Không rõ giờ");
 
     const pages = {
       pg1: {
@@ -143,113 +180,206 @@ describe("NotificationBell component and helpers", () => {
         linksOut: [],
       },
     };
+    const tasks = [makeTask("t1", { title: "Nộp báo cáo quý" })];
+
     expect(
       resolveReminderTargetLabel(
         makeReminder("r1", { targetKind: "page", targetId: "pg1" }),
-        pages
+        pages,
+        tasks
       )
     ).toBe("Kế hoạch tuần");
     expect(
       resolveReminderTargetLabel(
         makeReminder("r2", { targetKind: "page", targetId: "missing" }),
-        pages
+        pages,
+        tasks
       )
     ).toBe("Mở trang");
     expect(
       resolveReminderTargetLabel(
         makeReminder("r3", { targetKind: "task", targetId: "t1" }),
-        pages
+        pages,
+        tasks
+      )
+    ).toBe("Nộp báo cáo quý");
+    expect(
+      resolveReminderTargetLabel(
+        makeReminder("r4", { targetKind: "task", targetId: "missing" }),
+        pages,
+        tasks
       )
     ).toBe("Mở công việc");
-    expect(resolveReminderTargetLabel(makeReminder("r4"), pages)).toBeNull();
+    expect(resolveReminderTargetLabel(makeReminder("r5"), pages, tasks)).toBeNull();
   });
+});
 
-  it("hides badge and popover when unread is empty and bell is closed", () => {
-    const html = renderToStaticMarkup(createElement(NotificationBell));
-    expect(html).toContain('title="Thông báo nhắc hẹn"');
-    expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain("h-7 w-7");
-    expect(html).not.toContain("notification-unread-badge");
-    expect(html).not.toContain("Không có nhắc hẹn chưa đọc");
-
-    const mdHtml = renderToStaticMarkup(
-      createElement(NotificationBell, { size: "md" })
+describe("AiNotificationThread component and helpers", () => {
+  it("caps active reminder contexts at 10 items and filters notification thread from regular history", () => {
+    const many = Array.from({ length: 14 }, (_, i) =>
+      makeReminder(`r${i}`, {
+        targetKind: i % 2 === 0 ? "task" : "page",
+        targetId: `target_${i}`,
+      })
     );
-    expect(mdHtml).toContain("h-8 w-8");
+    const contexts = toActiveReminderContexts(many);
+    expect(contexts).toHaveLength(10);
+    expect(contexts[0]).toEqual({
+      id: "r0",
+      title: "Nhắc hẹn r0",
+      fireAt: "2026-11-30T12:00:00.000Z",
+      targetKind: "task",
+      targetId: "target_0",
+    });
+
+    const list: ChatSessionSummary[] = [
+      {
+        id: AI_NOTIFICATION_SESSION_ID,
+        contextKey: AI_NOTIFICATION_CONTEXT_KEY,
+        title: "Thông báo",
+        createdAt: "2026-11-30T11:00:00.000Z",
+        updatedAt: "2026-11-30T12:00:00.000Z",
+        messageCount: 3,
+      },
+      {
+        id: "s_other",
+        contextKey: AI_NOTIFICATION_CONTEXT_KEY,
+        title: "Thông báo khác",
+        createdAt: "2026-11-30T11:00:00.000Z",
+        updatedAt: "2026-11-30T12:01:00.000Z",
+        messageCount: 1,
+      },
+      {
+        id: "s_normal",
+        contextKey: "pg1",
+        title: "Hỏi đáp trang",
+        createdAt: "2026-11-30T11:00:00.000Z",
+        updatedAt: "2026-11-30T12:02:00.000Z",
+        messageCount: 4,
+      },
+    ];
+    expect(filterRegularChatSessions(list).map((s) => s.id)).toEqual(["s_normal"]);
   });
 
-  it("renders unread badge count and caps > 9 as 9+", () => {
+  it("renders empty state with upcoming scheduled caption when unread is empty", () => {
     useNotifications.setState({
-      unread: [makeReminder("1"), makeReminder("2"), makeReminder("3")],
-    });
-    const threeHtml = renderToStaticMarkup(createElement(NotificationBell));
-    expect(threeHtml).toContain("notification-unread-badge");
-    expect(threeHtml).toContain(">3<");
-
-    useNotifications.setState({
-      unread: Array.from({ length: 12 }, (_, i) => makeReminder(`r${i}`)),
-    });
-    const twelveHtml = renderToStaticMarkup(createElement(NotificationBell));
-    expect(twelveHtml).toContain(">9+<");
-    expect(twelveHtml).not.toContain(">12<");
-  });
-
-  it("renders empty popover with upcoming count caption when bellOpen is true", () => {
-    useNotifications.setState({
-      bellOpen: true,
       unread: [],
-      scheduled: [makeReminder("s1", { status: "scheduled" }), makeReminder("s2", { status: "scheduled" })],
+      scheduled: [
+        makeReminder("s1", { title: "Nhắc chiều", status: "scheduled" }),
+        makeReminder("s2", { title: "Nhắc tối", status: "scheduled" }),
+      ],
     });
-    const html = renderToStaticMarkup(createElement(NotificationBell));
-    expect(html).toContain('aria-expanded="true"');
-    expect(html).toContain('role="dialog"');
-    expect(html).toContain("fixed inset-0 z-30");
-    expect(html).toContain("fixed z-40");
-    expect(html).toContain("Nhắc hẹn");
+    const html = renderToStaticMarkup(
+      createElement(AiNotificationThread, {
+        onBackToChat: () => {},
+        initialHasKey: true,
+      })
+    );
+    expect(html).toContain("Thông báo nhắc hẹn");
+    expect(html).toContain('aria-label="Quay lại chat thường"');
+    expect(html).toContain(">Chat<");
+    expect(html).not.toContain("← Chat");
     expect(html).toContain("Không có nhắc hẹn chưa đọc");
     expect(html).toContain("Có 2 nhắc hẹn sắp tới");
-    expect(html).not.toContain("Đã xem hết");
+    expect(html).not.toContain("Đã đọc hết");
+    expect(html).not.toContain("Đã xem gần đây");
   });
 
-  it("computes clamped viewport coordinates for portaled popover and handles outside mousedown across trigger and popover", () => {
-    expect(
-      computeBellPopoverPosition(
-        { bottom: 36, right: 1264 },
-        { width: 1280, height: 800 }
-      )
-    ).toEqual({ top: 44, right: 16 });
+  it("renders recent dismissed history expanded when unread is empty and collapsed when unread has items", async () => {
+    const todoTask = makeTask("t_hist", { title: "Testing", status: "todo" });
+    const doneTask = makeTask("t_done_hist", { title: "Đã xong rồi", status: "done" });
+    useTasks.setState({ tasks: [todoTask, doneTask] });
 
-    expect(
-      computeBellPopoverPosition(
-        { bottom: 2, right: 1278 },
-        { width: 1280, height: 800 }
-      )
-    ).toEqual({ top: 12, right: 12 });
+    const dismissedTodoRem = makeReminder("h1", {
+      title: "Testing",
+      body: "Trang: Unit 6",
+      status: "dismissed",
+      popupAcked: true,
+      targetKind: "task",
+      targetId: "t_hist",
+    });
+    const dismissedDoneRem = makeReminder("h2", {
+      title: "Đã xong rồi",
+      status: "dismissed",
+      popupAcked: true,
+      targetKind: "task",
+      targetId: "t_done_hist",
+    });
+    const dismissedDeletedRem = makeReminder("h3", {
+      title: "Nhắc hẹn task đã xóa",
+      status: "dismissed",
+      popupAcked: true,
+      targetKind: "task",
+      targetId: "t_missing",
+    });
 
-    expect(
-      computeBellPopoverPosition(
-        { bottom: 780, right: -40 },
-        { width: 360, height: 640 }
-      )
-    ).toEqual({ top: 508, right: 348 });
+    // Empty unread -> "Đã xem gần đây" auto-expands with actionable controls
+    useNotifications.setState({
+      unread: [],
+      history: [dismissedTodoRem, dismissedDoneRem, dismissedDeletedRem],
+    });
+    const expandedHtml = renderToStaticMarkup(
+      createElement(AiNotificationThread, {
+        onBackToChat: () => {},
+        initialHasKey: false,
+      })
+    );
+    expect(expandedHtml).toContain("Đã xem gần đây (3)");
+    expect(expandedHtml).toContain('aria-expanded="true"');
+    expect(expandedHtml).toContain("Testing");
+    expect(expandedHtml).toContain("Nhắc hẹn task đã xóa");
+    expect(expandedHtml).toContain("Nhắc lại +15p");
+    expect(expandedHtml).toContain('aria-label="Xóa khỏi lịch sử"');
+    // Only active todo task exposes Hoàn thành button (deleted/done tasks do not)
+    const completeButtons = Array.from(expandedHtml.matchAll(/<button[^>]*>[\s\S]*?<\/button>/g))
+      .map((m) => m[0])
+      .filter((b) => b.includes("Hoàn thành"));
+    expect(completeButtons).toHaveLength(1);
 
-    const triggerNode = { id: "trigger" } as unknown as Node;
-    const popoverNode = { id: "popover" } as unknown as Node;
-    const outsideNode = { id: "outside" } as unknown as Node;
-    const containerEl = {
-      contains: (node: Node | null) => node === triggerNode,
-    };
-    const popoverEl = {
-      contains: (node: Node | null) => node === popoverNode,
-    };
+    // Non-empty unread -> "Đã xem gần đây" starts collapsed so unread alerts stay in focus
+    useNotifications.setState({
+      unread: [makeReminder("u_active", { title: "Việc mới tới hạn" })],
+      history: [dismissedTodoRem],
+    });
+    const collapsedHtml = renderToStaticMarkup(
+      createElement(AiNotificationThread, {
+        onBackToChat: () => {},
+        initialHasKey: true,
+      })
+    );
+    expect(collapsedHtml).toContain("Việc mới tới hạn");
+    expect(collapsedHtml).toContain("Đã xem gần đây (1)");
+    expect(collapsedHtml).toContain('aria-expanded="false"');
+    expect(collapsedHtml).not.toContain("Nhắc lại +15p");
 
-    expect(shouldCloseBellOnMouseDown(triggerNode, containerEl, popoverEl)).toBe(false);
-    expect(shouldCloseBellOnMouseDown(popoverNode, containerEl, popoverEl)).toBe(false);
-    expect(shouldCloseBellOnMouseDown(outsideNode, containerEl, popoverEl)).toBe(true);
-    expect(shouldCloseBellOnMouseDown(null, containerEl, popoverEl)).toBe(false);
+    // completeReminderTask on an already-dismissed history item refreshes without calling dismissReminder again
+    const toggleTask = vi.fn(async () => ({ ...todoTask, status: "done" as const }));
+    const dismissReminder = vi.fn();
+    const getNotificationSnapshot = vi.fn(
+      async (): Promise<NotificationSnapshot> => ({
+        unread: [],
+        missedPopup: [],
+        scheduled: [],
+        history: [dismissedDoneRem],
+      })
+    );
+    setMizeClient({
+      ...tauriClient,
+      toggleTask,
+      dismissReminder,
+      getNotificationSnapshot,
+      listTasks: vi.fn(async () => [{ ...todoTask, status: "done" as const }, doneTask]),
+    });
+    expect(await completeReminderTask(dismissedTodoRem)).toBe(true);
+    expect(toggleTask).toHaveBeenCalledWith("t_hist", true);
+    expect(dismissReminder).not.toHaveBeenCalled();
+    expect(getNotificationSnapshot).toHaveBeenCalled();
+    expect(useNotifications.getState().history.map((r) => r.id)).toEqual(["h2"]);
   });
 
-  it("renders unread items with body, target chip, quick actions, and dismiss all", () => {
+  it("renders unread reminder cards and keeps quick actions usable when hasKey is false", async () => {
+    const task = makeTask("task_1", { title: "Nộp báo cáo quý" });
+    useTasks.setState({ tasks: [task] });
     usePages.setState({
       pages: {
         pg1: {
@@ -262,155 +392,99 @@ describe("NotificationBell component and helpers", () => {
         },
       },
     });
-    useNotifications.setState({
-      bellOpen: true,
-      unread: [
-        makeReminder("r1", {
-          title: "Gọi khách hàng",
-          body: "Xác nhận lịch giao hàng",
-          targetKind: "page",
-          targetId: "pg1",
-        }),
-      ],
-    });
-    const html = renderToStaticMarkup(createElement(NotificationBell));
-    expect(html).toContain("Đã xem hết");
-    expect(html).toContain("Gọi khách hàng");
-    expect(html).toContain("Xác nhận lịch giao hàng");
-    expect(html).toContain("Ghi chú họp");
-    expect(html).toContain("+15p");
-    expect(html).toContain("+1h");
-    expect(html).toContain('aria-label="Đã xem"');
-  });
-
-  it("renders task title from useTasks inside NotificationBell and NotificationOverlays", () => {
-    const task: TaskItem = {
-      id: "task_1",
-      fileName: "task_1.md",
-      title: "Nộp báo cáo quý",
-      status: "todo",
-      notes: "",
-      created: "2026-11-30T08:00:00.000Z",
-      updated: "2026-11-30T08:00:00.000Z",
-    };
-    const rem = makeReminder("rt_1", {
+    const taskRem = makeReminder("r_task", {
+      title: "Gọi khách hàng",
+      body: "Xác nhận lịch giao hàng",
+      status: "missed",
       targetKind: "task",
       targetId: "task_1",
     });
-    const missingRem = makeReminder("rt_missing", {
-      targetKind: "task",
-      targetId: "task_missing",
-    });
-
-    useTasks.setState({ tasks: [task] });
-    useNotifications.setState({
-      bellOpen: true,
-      unread: [rem],
-      liveToasts: [rem],
-      missedPopup: [missingRem],
-    });
-
-    const bellHtml = renderToStaticMarkup(createElement(NotificationBell));
-    expect(bellHtml).toContain("Nộp báo cáo quý");
-
-    const overlaysHtml = renderToStaticMarkup(createElement(NotificationOverlays));
-    expect(overlaysHtml).toContain("Nộp báo cáo quý");
-    expect(overlaysHtml).toContain("Mở công việc");
-  });
-
-  it("closes bell on Escape key", () => {
-    const closeBell = vi.fn();
-    expect(handleBellEscapeKey("Enter", closeBell)).toBe(false);
-    expect(closeBell).not.toHaveBeenCalled();
-
-    expect(handleBellEscapeKey("Escape", closeBell)).toBe(true);
-    expect(closeBell).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("NotificationOverlays component", () => {
-  it("renders nothing when liveToasts and missedPopup are empty", () => {
-    const html = renderToStaticMarkup(createElement(NotificationOverlays));
-    expect(html).toBe("");
-  });
-
-  it("renders live toast stack at top-14 right-4 with snooze and dismiss controls", () => {
-    usePages.setState({
-      pages: {
-        pg1: {
-          id: "pg1",
-          title: "Trang dự án",
-          parentId: "root",
-          folder: "trang-du-an_pg1",
-          updated: "2026-11-30T00:00:00.000Z",
-          linksOut: [],
-        },
-      },
+    const pageRem = makeReminder("r_page", {
+      title: "Xem lại ghi chú",
+      targetKind: "page",
+      targetId: "pg1",
     });
     useNotifications.setState({
-      liveToasts: [
-        makeReminder("t1", {
-          title: "Gửi báo cáo tuần",
-          body: "Đính kèm file số liệu",
-          targetKind: "page",
-          targetId: "pg1",
-        }),
-      ],
+      unread: [taskRem, pageRem],
     });
 
-    const html = renderToStaticMarkup(createElement(NotificationOverlays));
-    expect(html).toContain("fixed top-14 right-4 z-30");
-    expect(html).toContain("Đến giờ nhắc");
-    expect(html).toContain("Gửi báo cáo tuần");
-    expect(html).toContain("Đính kèm file số liệu");
-    expect(html).toContain("Trang dự án");
+    const html = renderToStaticMarkup(
+      createElement(AiNotificationThread, {
+        onBackToChat: () => {},
+        onClose: () => {},
+        initialHasKey: false,
+      })
+    );
+
+    expect(html).toContain("Đã đọc hết");
+    expect(html).toContain("Gọi khách hàng");
+    expect(html).toContain("Xác nhận lịch giao hàng");
+    expect(html).toContain("Nộp báo cáo quý");
+    expect(html).toContain("Ghi chú họp");
+    expect(html).toContain("Quá giờ");
+    expect(html).toContain("Hoàn thành");
     expect(html).toContain("+15p");
     expect(html).toContain("+1 giờ");
     expect(html).toContain("Ngày mai");
-    expect(html).toContain("Đã xem");
-    expect(html).toContain('aria-label="Đóng thông báo"');
-  });
+    expect(html).toContain('aria-label="Đã xem"');
+    expect(html).toContain("Cần API key để chat với AI");
 
-  it("renders missed reminders modal and acks popup on Escape while preserving unread", async () => {
-    const m1 = makeReminder("m1", {
-      title: "Họp nhóm sáng",
-      status: "missed",
-      fireAt: "2026-11-30T08:00:00.000Z",
-    });
-    const m2 = makeReminder("m2", {
-      title: "Nộp hóa đơn",
-      status: "missed",
-      fireAt: "2026-11-30T09:30:00.000Z",
-    });
-    const ackMissedPopup = vi.fn(async (ids: string[]) => ids.length);
+    // Local quick action buttons remain enabled when hasKey === false
+    const buttons = Array.from(html.matchAll(/<button[^>]*>[\s\S]*?<\/button>/g)).map((m) => m[0]);
+    for (const label of ["Hoàn thành", "+15p", "+1 giờ", "Ngày mai", "Đã đọc hết"]) {
+      const btn = buttons.find((b) => b.includes(label));
+      expect(btn, `Missing button for ${label}`).toBeTruthy();
+      expect(btn!).not.toContain('disabled=""');
+    }
+
+    // completeReminderTask marks task done and dismisses reminder without AI key
+    const toggleTask = vi.fn(async () => ({ ...task, status: "done" as const }));
+    const dismissReminder = vi.fn(async () => ({
+      ...taskRem,
+      status: "dismissed" as const,
+    }));
+    const getNotificationSnapshot = vi.fn(
+      async (): Promise<NotificationSnapshot> => ({
+        unread: [pageRem],
+        missedPopup: [],
+        scheduled: [],
+      })
+    );
     setMizeClient({
       ...tauriClient,
-      ackMissedPopup,
+      toggleTask,
+      dismissReminder,
+      getNotificationSnapshot,
     });
+
+    const ok = await completeReminderTask(taskRem);
+    expect(ok).toBe(true);
+    expect(toggleTask).toHaveBeenCalledWith("task_1", true);
+    expect(dismissReminder).toHaveBeenCalledWith("r_task");
+    expect(useNotifications.getState().unread.map((r) => r.id)).toEqual(["r_page"]);
+  });
+});
+
+describe("Chat unified notification integration", () => {
+  it("highlights notification button in red when unread > 0 and switches to AiNotificationThread when aiThreadOpen is true", () => {
     useNotifications.setState({
-      missedPopup: [m1, m2],
-      unread: [m1, m2],
+      unread: [makeReminder("c1"), makeReminder("c2")],
+      aiThreadOpen: false,
     });
 
-    const html = renderToStaticMarkup(createElement(NotificationOverlays));
-    expect(html).toContain('role="dialog"');
-    expect(html).toContain('aria-modal="true"');
-    expect(html).toContain('aria-label="Nhắc hẹn đã qua giờ"');
-    expect(html).toContain("Bạn có 2 nhắc hẹn đã qua giờ");
-    expect(html).toContain("Họp nhóm sáng");
-    expect(html).toContain("Nộp hóa đơn");
-    expect(html).toContain("Đóng (✕) vẫn giữ chưa đọc trong hộp chuông");
-    expect(html).toContain("Đã xem tất cả");
-    expect(html).toContain("+15p");
+    const chatHtml = renderToStaticMarkup(createElement(Chat));
+    expect(chatHtml).toContain('aria-label="Thông báo nhắc hẹn (2 chưa đọc)"');
+    expect(chatHtml).toContain("bg-red-50");
+    expect(chatHtml).toContain("bg-red-500");
+    expect(chatHtml).toContain(">2<");
 
-    const closeMissed = () => useNotifications.getState().closeMissedPopup();
-    expect(handleMissedPopupEscapeKey("Enter", closeMissed)).toBe(false);
-    expect(handleMissedPopupEscapeKey("Escape", closeMissed)).toBe(true);
-    await Promise.resolve();
-
-    expect(ackMissedPopup).toHaveBeenCalledWith(["m1", "m2"]);
-    expect(useNotifications.getState().missedPopup).toEqual([]);
-    expect(useNotifications.getState().unread).toEqual([m1, m2]);
+    useNotifications.setState({ aiThreadOpen: true });
+    const threadHtml = renderToStaticMarkup(createElement(Chat, { onClose: () => {} }));
+    expect(threadHtml).toContain("Thông báo nhắc hẹn");
+    expect(threadHtml).toContain('aria-label="Quay lại chat thường"');
+    expect(threadHtml).toContain(">Chat<");
+    expect(threadHtml).not.toContain("← Chat");
+    expect(threadHtml).toContain("Nhắc hẹn c1");
   });
 });
 
@@ -436,8 +510,10 @@ describe("Settings notifications controls", () => {
     expect(htmlOn).toContain('role="switch"');
     expect(htmlOn).toContain('aria-checked="true"');
     expect(htmlOn).toContain("Âm thanh nhắc nhẹ trong app");
+    expect(htmlOn).toContain("Thông báo hệ điều hành (OS Push)");
+    expect(htmlOn).toContain("Đóng cửa sổ ẩn xuống khay hệ thống (nhẹ RAM)");
     expect(htmlOn).toContain("Thử nhắc sau 5 giây");
-    expect(htmlOn).toContain("Xem thử popup quá giờ");
+    expect(htmlOn).toContain("Thử nhắc quá giờ");
 
     const htmlOff = renderToStaticMarkup(
       createElement(GeneralSettingsTab, {
@@ -452,10 +528,13 @@ describe("Settings notifications controls", () => {
         setPageWidthPref: () => {},
         soundEnabled: false,
         onToggleSoundEnabled: () => {},
+        osEnabled: false,
+        minimizeToTray: true,
         inputCls: "",
       })
     );
     expect(htmlOff).toContain('aria-checked="false"');
+    expect(htmlOff).toContain('aria-label="Đóng cửa sổ ẩn xuống khay hệ thống (nhẹ RAM)"');
   });
 
   it("persists sound toggle immediately and includes notifications in save payload", async () => {
@@ -488,6 +567,8 @@ describe("Settings notifications controls", () => {
       clearAiKey: false,
       dataDir: "/notes",
       soundEnabled: false,
+      osEnabled: false,
+      minimizeToTray: true,
       syncSupported: false,
       syncEnabled: false,
       syncRepo: "",
@@ -495,10 +576,14 @@ describe("Settings notifications controls", () => {
       syncAutoSec: "45",
       oauthClientId: "",
     });
-    expect(patch.notifications).toEqual({ soundEnabled: false });
+    expect(patch.notifications).toEqual({
+      soundEnabled: false,
+      osEnabled: false,
+      minimizeToTray: true,
+    });
   });
 
-  it("schedules 5s and overdue test reminders with status messages", async () => {
+  it("schedules 5s and overdue test reminders pointing users to Mize AI", async () => {
     const scheduleTestReminder = vi.fn(
       async (delaySecs?: number, title?: string) =>
         makeReminder("test_1", {
@@ -532,89 +617,78 @@ describe("Settings notifications controls", () => {
       "Nhắc hẹn quá giờ thử nghiệm"
     );
     expect(msgOverdue).toContain("quá giờ");
+    expect(msgOverdue).toContain("Mize AI");
+    expect(msgOverdue).not.toContain("hộp chuông");
+    expect(msgOverdue).not.toContain("popup");
   });
 
-  it("defers SettingsDialog Escape close while missedPopup modal is open", () => {
+  it("closes SettingsDialog cleanly on Escape", () => {
     expect(shouldCloseSettingsOnEscape("Enter")).toBe(false);
     expect(shouldCloseSettingsOnEscape("Escape")).toBe(true);
 
     useNotifications.setState({ missedPopup: [makeReminder("m1", { status: "missed" })] });
-    expect(shouldCloseSettingsOnEscape("Escape")).toBe(false);
+    expect(shouldCloseSettingsOnEscape("Escape")).toBe(true);
   });
 });
 
-describe("Shell single-bell viewport invariants & event wiring", () => {
-  function countBells(html: string): number {
-    return (html.match(/title="Thông báo nhắc hẹn"/g) ?? []).length;
-  }
+describe("Shell unified AI launcher & notification event wiring", () => {
+  it("renders zero legacy NotificationBell buttons and zero top-right toast overlays across viewports", () => {
+    const renders = [
+      renderToStaticMarkup(createElement(Shell, { initialViewport: "desktop", initialLeftOpen: true })),
+      renderToStaticMarkup(createElement(Shell, { initialViewport: "desktop", initialLeftOpen: false })),
+      renderToStaticMarkup(createElement(Shell, { initialViewport: "tablet" })),
+      renderToStaticMarkup(createElement(Shell, { initialViewport: "mobile", initialMobileTab: "page" })),
+      renderToStaticMarkup(createElement(Shell, { initialViewport: "mobile", initialMobileTab: "tree" })),
+      renderToStaticMarkup(createElement(Shell, { initialViewport: "mobile", initialMobileTab: "ai" })),
+    ];
 
-  it("renders strictly one NotificationBell across desktop, tablet, and mobile viewports", () => {
-    const desktopWelcomeOpenLeft = renderToStaticMarkup(
-      createElement(Shell, { initialViewport: "desktop", initialLeftOpen: true })
-    );
-    expect(countBells(desktopWelcomeOpenLeft)).toBe(1);
-
-    const desktopWelcomeCollapsedLeft = renderToStaticMarkup(
-      createElement(Shell, { initialViewport: "desktop", initialLeftOpen: false })
-    );
-    expect(countBells(desktopWelcomeCollapsedLeft)).toBe(1);
-
-    const tabletWelcome = renderToStaticMarkup(
-      createElement(Shell, { initialViewport: "tablet" })
-    );
-    expect(countBells(tabletWelcome)).toBe(1);
-
-    const mobilePage = renderToStaticMarkup(
-      createElement(Shell, { initialViewport: "mobile", initialMobileTab: "page" })
-    );
-    expect(countBells(mobilePage)).toBe(1);
-
-    const mobileTree = renderToStaticMarkup(
-      createElement(Shell, { initialViewport: "mobile", initialMobileTab: "tree" })
-    );
-    expect(countBells(mobileTree)).toBe(1);
-
-    const mobileAi = renderToStaticMarkup(
-      createElement(Shell, { initialViewport: "mobile", initialMobileTab: "ai" })
-    );
-    expect(countBells(mobileAi)).toBe(1);
-
-    usePages.setState({
-      pages: {
-        p1: {
-          id: "p1",
-          title: "Trang A",
-          parentId: "root",
-          folder: "trang-a_p1",
-          updated: "2026-11-30T00:00:00.000Z",
-          linksOut: [],
-        },
-      },
-      currentId: "p1",
-    });
-    const tabletWithPage = renderToStaticMarkup(
-      createElement(Shell, { initialViewport: "tablet" })
-    );
-    expect(countBells(tabletWithPage)).toBe(1);
-
-    const mobileWithPage = renderToStaticMarkup(
-      createElement(Shell, { initialViewport: "mobile", initialMobileTab: "page" })
-    );
-    expect(countBells(mobileWithPage)).toBe(1);
+    for (const html of renders) {
+      expect(html).not.toContain('title="Thông báo nhắc hẹn"');
+      expect(html).not.toContain("fixed top-14 right-4");
+    }
   });
 
-  it("mounts NotificationOverlays inside Shell", () => {
-    useNotifications.setState({
-      liveToasts: [makeReminder("toast_shell", { title: "Nhắc từ Shell" })],
+  it("renders short preview bubble + red unread badge beside floating AI launcher and hides bubble when dismissed", () => {
+    const r1 = makeReminder("r1", {
+      title: "Gửi báo cáo tuần",
+      fireAt: "2026-11-30T08:00:00.000Z",
     });
-    const html = renderToStaticMarkup(
+    const r2 = makeReminder("r2", {
+      title: "Chốt thiết kế",
+      fireAt: "2026-11-30T09:15:00.000Z",
+    });
+    useNotifications.setState({
+      unread: [r1, r2],
+      aiPreviewDismissed: false,
+    });
+
+    const expectedPreview = formatReminderPreviewLine(r2);
+    const desktopHtml = renderToStaticMarkup(
       createElement(Shell, { initialViewport: "desktop" })
     );
-    expect(html).toContain("Nhắc từ Shell");
-    expect(html).toContain("fixed top-14 right-4 z-30");
+    expect(desktopHtml).toContain(expectedPreview);
+    expect(desktopHtml).toContain('aria-label="Ẩn xem trước thông báo"');
+    expect(desktopHtml).toContain('data-testid="ai-unread-badge"');
+    expect(desktopHtml).toContain("bg-red-500");
+    expect(desktopHtml).toContain(">2<");
+
+    useNotifications.setState({ aiPreviewDismissed: true });
+    const dismissedHtml = renderToStaticMarkup(
+      createElement(Shell, { initialViewport: "desktop" })
+    );
+    expect(dismissedHtml).not.toContain('aria-label="Ẩn xem trước thông báo"');
+    expect(dismissedHtml).not.toContain(expectedPreview);
+    expect(dismissedHtml).toContain('data-testid="ai-unread-badge"');
+    expect(dismissedHtml).toContain(">2<");
+
+    const mobileHtml = renderToStaticMarkup(
+      createElement(Shell, { initialViewport: "mobile", initialMobileTab: "page" })
+    );
+    expect(mobileHtml).toContain("bg-red-500");
+    expect(mobileHtml).toContain(">2<");
   });
 
-  it("hydrates snapshot, soundEnabled, and handles notification events cleanly", async () => {
+  it("hydrates snapshot, soundEnabled, and resets aiPreviewDismissed on triggered reminders", async () => {
     const rUnread = makeReminder("u1");
     const rTrig = makeReminder("t1", { title: "Vừa kích hoạt" });
     let capturedHandlers: MizeEventHandlers | undefined;
@@ -656,8 +730,12 @@ describe("Shell single-bell viewport invariants & event wiring", () => {
     expect(useNotifications.getState().unread).toEqual([rUnread]);
     expect(useNotifications.getState().soundEnabled).toBe(false);
 
+    useNotifications.getState().dismissAiPreview();
+    expect(useNotifications.getState().aiPreviewDismissed).toBe(true);
+
     capturedHandlers?.onReminderTriggered?.(rTrig);
-    expect(useNotifications.getState().liveToasts.map((r) => r.id)).toEqual(["t1"]);
+    expect(useNotifications.getState().unread.map((r) => r.id)).toEqual(["t1", "u1"]);
+    expect(useNotifications.getState().aiPreviewDismissed).toBe(false);
 
     getNotificationSnapshot.mockResolvedValueOnce({
       unread: [rUnread, rTrig],
@@ -668,5 +746,80 @@ describe("Shell single-bell viewport invariants & event wiring", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(useNotifications.getState().unread.map((r) => r.id)).toEqual(["u1", "t1"]);
     unsub();
+  });
+
+  it("resets stale aiThreadOpen on close and when opening AI with zero unread reminders", () => {
+    const rem = makeReminder("r_stale");
+    useNotifications.setState({ unread: [rem], aiThreadOpen: true });
+
+    resetAiNotificationThreadOnClose();
+    expect(useNotifications.getState().aiThreadOpen).toBe(false);
+
+    useNotifications.setState({ unread: [], aiThreadOpen: true });
+    syncAiNotificationThreadOnOpen(false);
+    expect(useNotifications.getState().aiThreadOpen).toBe(false);
+
+    useNotifications.setState({ unread: [rem], aiThreadOpen: false });
+    syncAiNotificationThreadOnOpen(true);
+    expect(useNotifications.getState().aiThreadOpen).toBe(true);
+  });
+
+  it("opens AI notifications thread on tray wakeup flag or tray:open-ai-notifications event", async () => {
+    const onOpenAiNotifications = vi.fn(() => {
+      useNotifications.getState().openAiNotifications();
+    });
+    const fakeClient = {
+      ...tauriClient,
+      consumeTrayOpenNotifications: vi.fn(async () => true),
+      getNotificationSnapshot: vi.fn(async () => ({
+        unread: [],
+        missedPopup: [],
+        scheduled: [],
+      })),
+      getSettings: vi.fn(async () => ({
+        version: 2 as const,
+        ai: { baseUrl: "", model: "" },
+        aiKeyConfigured: false,
+        dataDir: "",
+        notifications: { soundEnabled: true, osEnabled: true, minimizeToTray: true },
+      })),
+    };
+
+    initShellNotifications(fakeClient, onOpenAiNotifications);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fakeClient.consumeTrayOpenNotifications).toHaveBeenCalledTimes(1);
+    expect(onOpenAiNotifications).toHaveBeenCalledTimes(1);
+    expect(useNotifications.getState().aiThreadOpen).toBe(true);
+
+    const handlers = buildShellEventHandlers({ onOpenAiNotifications });
+    handlers.onOpenAiNotifications?.();
+    expect(onOpenAiNotifications).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders Markdown formatting inside AiNotificationThread assistant messages", () => {
+    useChatRuntime.getState().ensureSession(AI_NOTIFICATION_SESSION_ID, AI_NOTIFICATION_CONTEXT_KEY, {
+      hydrated: true,
+      input: "",
+      messages: [
+        { id: "nu1", role: "user", content: "có task nào đang treo không?" },
+        {
+          id: "na1",
+          role: "assistant",
+          content:
+            "Có 1 việc còn treo:\n\n- **Testing** — gắn trang *Unit 6* (`zc3e`).",
+        },
+      ],
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(AiNotificationThread, {
+        onBackToChat: () => {},
+        initialHasKey: true,
+      })
+    );
+    expect(html).toContain("<ul");
+    expect(html).toContain("Testing</strong>");
+    expect(html).toContain("Unit 6</em>");
+    expect(html).toContain("zc3e</code>");
   });
 });
