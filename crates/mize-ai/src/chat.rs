@@ -36,8 +36,14 @@ pub fn tool_action_group(tool_name: &str) -> &'static str {
         "searchDocument" | "readDocumentPages" => "read_document",
         "saveDocumentImageToPage" => "save_document_image",
         "listPageImages" | "readPageImage" => "inspect_page_image",
-        "getPage" | "searchPages" | "searchContent" => "read_notes",
-        "updateContent" | "createSubPage" | "renamePage" | "movePage" | "moveToTrash"
+        "getPage" | "searchPages" | "searchContent" | "listTemplates" => "read_notes",
+        "updateContent"
+        | "createSubPage"
+        | "createPageFromTemplate"
+        | "savePageAsTemplate"
+        | "renamePage"
+        | "movePage"
+        | "moveToTrash"
         | "restorePage" => "edit_notes",
         "listTasks" => "read_tasks",
         "createTask" | "updateTask" | "completeTask" | "rescheduleTasks" | "deleteTask"
@@ -181,7 +187,13 @@ impl ProgressLedger {
                         self.mutations.push(format!("updateContent: trang {id}"));
                     }
                 }
-                "createSubPage" | "renamePage" | "movePage" | "moveToTrash" | "restorePage" => {
+                "createSubPage"
+                | "createPageFromTemplate"
+                | "savePageAsTemplate"
+                | "renamePage"
+                | "movePage"
+                | "moveToTrash"
+                | "restorePage" => {
                     let title_or_id = obj
                         .and_then(|o| o.get("title").or_else(|| o.get("id")))
                         .and_then(Value::as_str)

@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Cloud,
   CloudOff,
+  LayoutTemplate,
   Monitor,
   Moon,
   PanelLeft,
@@ -38,11 +39,15 @@ import { CommandPalette } from "./CommandPalette";
 import { SettingsDialog, type SettingsTab } from "./SettingsDialog";
 import { SyncConflictModal } from "./SyncConflictModal";
 import { SyncSecretWarningModal } from "./SyncSecretWarningModal";
+import type { TemplatePickerRequest } from "./TemplatePickerModal";
 import { Tree } from "./Tree";
 import { WindowControls } from "./WindowControls";
 
 // BlockNote touches `window` at module init — client-only lazy load.
 const LazyEditor = lazy(() => import("./Editor").then((m) => ({ default: m.Editor })));
+const LazyTemplatePickerModal = lazy(() =>
+  import("./TemplatePickerModal").then((m) => ({ default: m.TemplatePickerModal }))
+);
 const LazyTodayView = lazy(() =>
   import("./tasks/TodayView").then((m) => ({ default: m.TodayView }))
 );
@@ -259,6 +264,11 @@ export function Shell({
   const [mobileTab, setMobileTab] = useState<MobileTab>(initialMobileTab);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [templatePicker, setTemplatePicker] = useState<TemplatePickerRequest | null>(null);
+
+  const openTemplatePicker = useCallback((req: TemplatePickerRequest = {}) => {
+    setTemplatePicker(req);
+  }, []);
 
   const [leftW, setLeftW] = useState(LEFT_DEFAULT);
   const [leftOpen, setLeftOpen] = useState(initialLeftOpen);
@@ -454,6 +464,7 @@ export function Shell({
         rightOpen &&
         !settingsOpen &&
         !paletteOpen &&
+        !templatePicker &&
         !captureActive
       ) {
         closeAi();
@@ -494,6 +505,7 @@ export function Shell({
     rightOpen,
     settingsOpen,
     paletteOpen,
+    templatePicker,
     captureActive,
     currentId,
     workspaceView,
@@ -646,7 +658,11 @@ export function Shell({
           </div>
         </div>
         <div className="min-h-0 flex-1">
-          <Tree onSelect={onPickPage} onNavigateView={onPickPage} />
+          <Tree
+            onSelect={onPickPage}
+            onNavigateView={onPickPage}
+            onOpenTemplatePicker={openTemplatePicker}
+          />
         </div>
         {renderSyncStatusBar()}
         <div className="flex items-center gap-1 border-t border-zinc-200/70 px-2 py-1.5 dark:border-white/[0.07]">
@@ -754,6 +770,7 @@ export function Shell({
             leftCollapsed={leftCollapsed}
             onOpenLeft={toggleLeft}
             windowControls={desktopWindowControlsWithDivider}
+            onOpenTemplatePicker={openTemplatePicker}
           />
         </Suspense>
       );
@@ -800,6 +817,14 @@ export function Shell({
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={2} />
               Tạo trang mới
+            </button>
+            <button
+              type="button"
+              onClick={() => openTemplatePicker({ targetParentId: "root" })}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 text-[13px] font-medium text-zinc-700 shadow-soft transition hover:bg-zinc-50 active:scale-[0.98] dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+            >
+              <LayoutTemplate className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+              Tạo từ mẫu…
             </button>
             <button
               type="button"
@@ -959,6 +984,7 @@ export function Shell({
               if (viewport === "tablet") setDrawerOpen(false);
             }}
             onCreatePage={(t) => void createQuickPage(t)}
+            onOpenTemplates={() => openTemplatePicker({ targetParentId: "root" })}
             onOpenToday={() => {
               useWorkspaceView.getState().openToday();
               if (viewport === "mobile") setMobileTab("page");
@@ -986,6 +1012,27 @@ export function Shell({
             }
             onCycleTheme={() => setThemePref(nextThemePref(themePref))}
           />
+        )}
+        {templatePicker && (
+          <Suspense fallback={null}>
+            <LazyTemplatePickerModal
+              request={templatePicker}
+              onClose={() => setTemplatePicker(null)}
+              onCreated={async (meta) => {
+                await refresh();
+                useWorkspaceView.getState().openPage();
+                select(meta.id);
+                if (viewport === "mobile") setMobileTab("page");
+                if (viewport === "tablet") setDrawerOpen(false);
+              }}
+              onApplied={async (detail) => {
+                window.dispatchEvent(
+                  new CustomEvent("mize:page-template-applied", { detail })
+                );
+                await refresh();
+              }}
+            />
+          </Suspense>
         )}
       </>
     );
@@ -1045,6 +1092,7 @@ export function Shell({
               <Tree
                 onSelect={() => setMobileTab("page")}
                 onNavigateView={() => setMobileTab("page")}
+                onOpenTemplatePicker={openTemplatePicker}
               />
             </div>
           )}

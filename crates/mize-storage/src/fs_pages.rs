@@ -289,6 +289,37 @@ impl PageStore for FsPageStore {
             .await
             .map_err(|e| DomainError::Io(e.to_string()))?
     }
+
+    async fn copy_assets(&self, from_folder: &str, to_folder: &str) -> Result<(), DomainError> {
+        if from_folder == to_folder {
+            return Ok(());
+        }
+        let src_dir = self.pages_dir().join(from_folder).join("assets");
+        let dst_dir = self.pages_dir().join(to_folder).join("assets");
+        tokio::task::spawn_blocking(move || {
+            let entries = match fs::read_dir(&src_dir) {
+                Ok(e) => e,
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(io_err(e)),
+            };
+            let mut created_dst = false;
+            for entry in entries {
+                let entry = entry.map_err(io_err)?;
+                let ft = entry.file_type().map_err(io_err)?;
+                if !ft.is_file() {
+                    continue;
+                }
+                if !created_dst {
+                    fs::create_dir_all(&dst_dir).map_err(io_err)?;
+                    created_dst = true;
+                }
+                fs::copy(entry.path(), dst_dir.join(entry.file_name())).map_err(io_err)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| DomainError::Io(e.to_string()))?
+    }
 }
 
 #[async_trait]

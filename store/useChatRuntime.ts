@@ -391,9 +391,10 @@ async function applyAssistantToolEffects(
       hasUnappliedPageResults = true;
 
       if (
-        inv.toolName === "createSubPage" &&
+        (inv.toolName === "createSubPage" || inv.toolName === "createPageFromTemplate") &&
         typeof r.id === "string" &&
         typeof r.parentId === "string" &&
+        r.parentId !== "root" &&
         typeof r.title === "string"
       ) {
         subPageCreations.push({ parentId: r.parentId, id: r.id, title: r.title });

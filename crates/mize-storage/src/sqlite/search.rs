@@ -99,7 +99,7 @@ pub(crate) async fn search_full_text_impl(
             let mut out = Vec::with_capacity(candidate_ids.len());
             let mut stmt = guard
                 .prepare(
-                    "SELECT id, title, folder, parent_id, updated_at, icon, no_sync
+                    "SELECT id, title, folder, parent_id, updated_at, icon, no_sync, is_template
                      FROM pages WHERE id = ?1",
                 )
                 .map_err(db_err)?;
@@ -115,6 +115,7 @@ pub(crate) async fn search_full_text_impl(
                             links_out: Vec::new(),
                             icon: row.get(5)?,
                             no_sync: row.get::<_, i64>(6)? != 0,
+                            is_template: row.get::<_, i64>(7)? != 0,
                         })
                     })
                     .optional()

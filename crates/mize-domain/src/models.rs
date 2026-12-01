@@ -17,6 +17,8 @@ pub struct PageMeta {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_sync: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_template: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +33,8 @@ pub struct MainFrontmatter {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_sync: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_template: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -906,4 +910,50 @@ pub struct TaskFilter {
     pub from_date: Option<String>,
     pub to_date: Option<String>,
     pub include_undated: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltinTemplate {
+    pub id: String,
+    pub name: String,
+    pub tagline: String,
+    pub icon: String,
+    pub default_title: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TemplateSourceKind {
+    Builtin,
+    Custom,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateFromTemplateInput {
+    pub kind: TemplateSourceKind,
+    pub template_id: String,
+    pub parent_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub local_date: Option<String>,
+    #[serde(default)]
+    pub week_label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyTemplateInput {
+    pub page_id: String,
+    pub kind: TemplateSourceKind,
+    pub template_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub local_date: Option<String>,
+    #[serde(default)]
+    pub week_label: Option<String>,
 }

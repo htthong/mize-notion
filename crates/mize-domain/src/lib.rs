@@ -7,6 +7,7 @@ pub mod reminders;
 pub mod service;
 pub mod task_frontmatter;
 pub mod tasks;
+pub mod templates;
 pub mod text;
 
 pub use error::DomainError;

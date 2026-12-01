@@ -2,14 +2,16 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowRight,
+  Bookmark,
   CalendarDays,
   ChevronRight,
   Cloud,
   CloudOff,
   Copy,
-  FileText,
   FolderInput,
   FolderPen,
+  LayoutTemplate,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -24,7 +26,13 @@ import { useSync } from "@/store/useSync";
 import { useTasks } from "@/store/useTasks";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
 import { getMizeClient } from "@/src/client";
-import { canReparent, treeChildren, validParentCandidates } from "@/lib/pages/selectors";
+import {
+  canReparent,
+  orphanRegularPages,
+  regularTreeChildren,
+  templatePages,
+  validParentCandidates,
+} from "@/lib/pages/selectors";
 import { countTodayBadge, todayYmd } from "@/lib/tasks/selectors";
 import {
   MIZE_PAGE_DND_MIME,
@@ -33,16 +41,20 @@ import {
   extractDraggedPageId,
 } from "@/lib/drag-drop";
 import type { IndexShape, PageMeta, TrashEntry } from "@/lib/pages/types";
+import { PageIcon } from "./PageIcon";
+import type { TemplatePickerRequest } from "./TemplatePickerModal";
 
-interface TreeProps {
+export interface TreeProps {
   onSelect?: (id: string) => void;
   onNavigateView?: () => void;
+  onOpenTemplatePicker?: (req?: TemplatePickerRequest) => void;
 }
 
-export function Tree({ onSelect, onNavigateView }: TreeProps = {}) {
+export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreeProps = {}) {
   const { pages, trash, currentId, loading, error, refresh, select } = usePages();
   const tasks = useTasks((s) => s.tasks);
   const workspaceView = useWorkspaceView((s) => s.view);
+  const [templatesOpen, setTemplatesOpen] = useState(true);
   const [tasksSectionOpen, setTasksSectionOpen] = useState(true);
   const [q, setQ] = useState("");
   const [debouncedQ, setDebouncedQ] = useState("");
@@ -120,14 +132,9 @@ export function Tree({ onSelect, onNavigateView }: TreeProps = {}) {
     }
   }, [draggingId, pages, clearDragState]);
 
-  const roots = useMemo(() => treeChildren(idx, "root"), [idx]);
-  const orphans = useMemo(
-    () =>
-      Object.values(pages)
-        .filter((p) => p.parentId !== "root" && !pages[p.parentId])
-        .sort((a, b) => a.title.localeCompare(b.title, "vi")),
-    [pages]
-  );
+  const roots = useMemo(() => regularTreeChildren(idx, "root"), [idx]);
+  const orphans = useMemo(() => orphanRegularPages(pages), [pages]);
+  const customTemplates = useMemo(() => templatePages(pages), [pages]);
   const flatResults = useMemo(
     () =>
       [...Object.values(pages)].sort((a, b) => a.title.localeCompare(b.title, "vi")),
@@ -225,6 +232,25 @@ export function Tree({ onSelect, onNavigateView }: TreeProps = {}) {
     }
   };
 
+  const saveAsTemplate = async (page: PageMeta) => {
+    setMenuOpen(null);
+    setOpError(null);
+    const saveFn = getMizeClient().savePageAsTemplate;
+    if (!saveFn) {
+      setOpError("Client hiện tại chưa hỗ trợ lưu trang thành mẫu.");
+      return;
+    }
+    try {
+      const created = await saveFn(page.id);
+      setTemplatesOpen(true);
+      await refresh(debouncedQ);
+      pick(created.id);
+      setNotice(`Đã lưu bản sao “${page.title}” vào Mẫu của tôi — trang gốc giữ nguyên`);
+    } catch (e) {
+      setOpError((e as Error).message);
+    }
+  };
+
   const movePageTo = async (id: string, targetParentId: string) => {
     if (!canReparent(pages, id, targetParentId)) return;
     if (pages[id]?.parentId === targetParentId) return;
@@ -299,7 +325,7 @@ export function Tree({ onSelect, onNavigateView }: TreeProps = {}) {
       focusRow(el, -1);
     } else if (e.key === "ArrowRight" && hasKids && collapsed.has(page.id)) toggle(page.id);
     else if (e.key === "ArrowLeft" && hasKids && !collapsed.has(page.id)) toggle(page.id);
-    else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "a") {
+    else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "a" && !page.isTemplate) {
       e.preventDefault();
       void createChild(page.id);
     } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "r") {
@@ -315,7 +341,7 @@ export function Tree({ onSelect, onNavigateView }: TreeProps = {}) {
 
   const renderRow = (page: PageMeta, depth: number) => {
     // R-T9-t5minors: search-mode rows are leaves — no re-expand of kids.
-    const kids = searching ? [] : treeChildren(idx, page.id);
+    const kids = searching || page.isTemplate ? [] : regularTreeChildren(idx, page.id);
     const isCollapsed = collapsed.has(page.id);
     const selected = workspaceView === "page" && currentId === page.id;
     return (
@@ -326,7 +352,7 @@ export function Tree({ onSelect, onNavigateView }: TreeProps = {}) {
           role="treeitem"
           aria-selected={selected}
           aria-expanded={kids.length > 0 ? !isCollapsed : undefined}
-          draggable={!searching && q.trim().length === 0 && renaming !== page.id}
+          draggable={!searching && !page.isTemplate && q.trim().length === 0 && renaming !== page.id}
           onDragStart={(e) => {
             e.stopPropagation();
             draggingIdRef.current = page.id;
@@ -387,14 +413,10 @@ export function Tree({ onSelect, onNavigateView }: TreeProps = {}) {
             <ChevronRight className="h-3 w-3" strokeWidth={2} />
           </button>
           <span aria-hidden className="flex w-4 shrink-0 items-center justify-center">
-            {page.icon ? (
-              <span className="text-[13px] leading-none">{page.icon}</span>
-            ) : (
-              <FileText
-                className={`h-3.5 w-3.5 ${selected ? "text-zinc-700 dark:text-zinc-200" : "text-zinc-400 dark:text-zinc-500"}`}
-                strokeWidth={1.75}
-              />
-            )}
+            <PageIcon
+              icon={page.icon}
+              className={`h-3.5 w-3.5 ${selected ? "text-zinc-700 dark:text-zinc-200" : "text-zinc-400 dark:text-zinc-500"}`}
+            />
           </span>
           {renaming === page.id ? (
             <input
@@ -418,6 +440,11 @@ export function Tree({ onSelect, onNavigateView }: TreeProps = {}) {
               {page.title}
             </span>
           )}
+          {searching && page.isTemplate && (
+            <span className="shrink-0 rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 dark:bg-white/[0.07] dark:text-zinc-400">
+              Mẫu
+            </span>
+          )}
           {page.noSync && (
             <span
               title="Trang này không sync lên GitHub (chỉ lưu máy)"
@@ -434,18 +461,20 @@ export function Tree({ onSelect, onNavigateView }: TreeProps = {}) {
                 : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
             }`}
           >
-            <button
-              type="button"
-              aria-label={`Tạo trang con của ${page.title}`}
-              title="Tạo trang con"
-              onClick={(e) => {
-                e.stopPropagation();
-                void createChild(page.id);
-              }}
-              className="flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.06] hover:text-zinc-800 dark:hover:bg-white/[0.1] dark:hover:text-zinc-100"
-            >
-              <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
-            </button>
+            {!page.isTemplate && (
+              <button
+                type="button"
+                aria-label={`Tạo trang con của ${page.title}`}
+                title="Tạo trang con"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void createChild(page.id);
+                }}
+                className="flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.06] hover:text-zinc-800 dark:hover:bg-white/[0.1] dark:hover:text-zinc-100"
+              >
+                <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </button>
+            )}
             <button
               type="button"
               aria-label={`Tùy chọn cho ${page.title}`}
@@ -467,17 +496,53 @@ export function Tree({ onSelect, onNavigateView }: TreeProps = {}) {
             <div className="fixed inset-0 z-10" onClick={() => setMenuOpen(null)} />
             <div
               role="menu"
-              className="absolute right-2 z-20 mt-1 w-48 animate-pop-in overflow-hidden rounded-xl border border-zinc-200/90 bg-white p-1 shadow-popover dark:border-white/[0.1] dark:bg-[#1b1b1f]"
+              className="absolute right-2 z-20 mt-1 w-52 animate-pop-in overflow-hidden rounded-xl border border-zinc-200/90 bg-white p-1 shadow-popover dark:border-white/[0.1] dark:bg-[#1b1b1f]"
             >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => void createChild(page.id)}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
-              >
-                <Plus className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
-                Tạo trang con
-              </button>
+              {page.isTemplate ? (
+                onOpenTemplatePicker && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(null);
+                      onOpenTemplatePicker({
+                        initialSelectedKey: `custom:${page.id}`,
+                        targetParentId: "root",
+                      });
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+                  >
+                    <ArrowRight className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+                    Dùng mẫu này
+                  </button>
+                )
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void createChild(page.id)}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+                  >
+                    <Plus className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+                    Tạo trang con
+                  </button>
+                  {onOpenTemplatePicker && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(null);
+                        onOpenTemplatePicker({ targetParentId: page.id });
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+                    >
+                      <LayoutTemplate className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+                      Tạo trang con từ mẫu…
+                    </button>
+                  )}
+                </>
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -506,18 +571,31 @@ export function Tree({ onSelect, onNavigateView }: TreeProps = {}) {
                 <FolderPen className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
                 Đổi tên kèm folder
               </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(null);
-                  setMoveTarget(page);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
-              >
-                <FolderInput className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
-                Di chuyển tới…
-              </button>
+              {!page.isTemplate && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(null);
+                    setMoveTarget(page);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+                >
+                  <FolderInput className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+                  Di chuyển tới…
+                </button>
+              )}
+              {!page.isTemplate && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void saveAsTemplate(page)}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+                >
+                  <Bookmark className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+                  <span>Lưu thành mẫu</span>
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -681,28 +759,64 @@ export function Tree({ onSelect, onNavigateView }: TreeProps = {}) {
               {flatResults.map((p) => renderRow(p, 0))}
             </div>
           )
-        ) : roots.length === 0 && orphans.length === 0 ? (
-          <p className="px-2.5 pt-2 text-xs leading-relaxed text-zinc-500">
-            Chưa có trang nào. Nhấn <span className="font-semibold">+</span> để tạo trang đầu tiên.
-          </p>
         ) : (
           <div className="space-y-0.5">
-            <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-              Trang
+            <div className="flex items-center justify-between px-2 pb-1">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                Trang
+              </span>
+              {onOpenTemplatePicker && (
+                <button
+                  type="button"
+                  onClick={() => onOpenTemplatePicker({ targetParentId: "root" })}
+                  className="text-[11px] font-medium text-indigo-600 transition hover:underline dark:text-indigo-400"
+                >
+                  + Từ mẫu
+                </button>
+              )}
             </div>
-            {roots.map((p) => renderRow(p, 0))}
-            {orphans.length > 0 && (
-              <div className="mt-3 pt-2">
-                <div className="flex items-center gap-1.5 px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
-                  Orphan
-                  <span
-                    className="rounded-full bg-amber-100 px-1.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-300"
-                    aria-label={`${orphans.length} trang mồ côi`}
-                  >
-                    {orphans.length}
-                  </span>
-                </div>
-                {orphans.map((p) => renderRow(p, 1))}
+            {roots.length === 0 && orphans.length === 0 ? (
+              <p className="px-2.5 pt-1 text-xs leading-relaxed text-zinc-500">
+                Chưa có trang nào. Nhấn <span className="font-semibold">+</span> để tạo trang đầu tiên.
+              </p>
+            ) : (
+              <>
+                {roots.map((p) => renderRow(p, 0))}
+                {orphans.length > 0 && (
+                  <div className="mt-3 pt-2">
+                    <div className="flex items-center gap-1.5 px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                      Orphan
+                      <span
+                        className="rounded-full bg-amber-100 px-1.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+                        aria-label={`${orphans.length} trang mồ côi`}
+                      >
+                        {orphans.length}
+                      </span>
+                    </div>
+                    {orphans.map((p) => renderRow(p, 1))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+        {!searching && customTemplates.length > 0 && (
+          <div className="mt-3 border-t border-zinc-200/70 pt-2 dark:border-white/[0.06]">
+            <button
+              type="button"
+              onClick={() => setTemplatesOpen((v) => !v)}
+              aria-expanded={templatesOpen}
+              className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[10px] font-semibold uppercase tracking-wider text-zinc-400 transition hover:text-zinc-700 dark:hover:text-zinc-200"
+            >
+              <ChevronRight
+                className={`h-3 w-3 shrink-0 transition-transform duration-150 ${templatesOpen ? "rotate-90" : ""}`}
+                strokeWidth={2}
+              />
+              <span>Mẫu của tôi ({customTemplates.length})</span>
+            </button>
+            {templatesOpen && (
+              <div className="mt-0.5 space-y-0.5">
+                {customTemplates.map((t) => renderRow(t, 0))}
               </div>
             )}
           </div>
@@ -920,11 +1034,11 @@ function MovePageModal({
               onClick={() => onSelect(c.id)}
               className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left transition hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-white/[0.06]"
             >
-              {c.icon ? (
-                <span>{c.icon}</span>
-              ) : (
-                <FileText className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
-              )}
+              <PageIcon
+                icon={c.icon}
+                className="h-3.5 w-3.5 text-zinc-400"
+                emojiClassName="text-sm leading-none"
+              />
               <span className="min-w-0 flex-1 truncate">{c.title}</span>
               {page.parentId === c.id && <span className="text-[11px] text-zinc-400">Hiện tại</span>}
             </button>

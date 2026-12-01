@@ -5,13 +5,16 @@ import type { PageMeta, TrashEntry } from "@/lib/pages/types";
 import type {
   AiChatRequest,
   AiStreamEvent,
+  ApplyTemplateInput,
   BrowseResponse,
+  BuiltinTemplate,
   CachedDocumentPage,
   CachedDocumentPutResult,
   ChatCacheStats,
   ChatMessageRecord,
   ChatSessionSummary,
   ConflictDiffView,
+  CreateFromTemplateInput,
   CreateTaskInput,
   DeviceFlowPollResult,
   DeviceFlowStart,
@@ -113,6 +116,20 @@ export function createTauriClient(): MizeClient {
       const hits = await invoke<FullTextHit[]>("pages_search", { q });
       return { hits };
     },
+
+    listTemplates: () => invoke<BuiltinTemplate[]>("pages_list_templates"),
+
+    createPageFromTemplate: (input: CreateFromTemplateInput) =>
+      invoke<PageMeta>("pages_create_from_template", { input }),
+
+    applyTemplateToPage: (input: ApplyTemplateInput) =>
+      invoke<PageDetail>("pages_apply_template", { input }),
+
+    cloneBuiltinTemplate: (templateId: string) =>
+      invoke<PageMeta>("pages_clone_builtin_template", { templateId }),
+
+    savePageAsTemplate: (pageId: string) =>
+      invoke<PageMeta>("pages_save_as_template", { pageId }),
 
     saveMedia: (input) =>
       invoke<{ path: string }>("media_save", { input }),

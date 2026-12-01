@@ -1,7 +1,10 @@
 use serde::Deserialize;
 use tauri::State;
 
-use mize_domain::{FullTextHit, IndexView, PageDetail, PageMeta, RebuildStats};
+use mize_domain::{
+    ApplyTemplateInput, BuiltinTemplate, CreateFromTemplateInput, FullTextHit, IndexView,
+    PageDetail, PageMeta, RebuildStats,
+};
 
 use super::{err_str, DesktopState};
 
@@ -13,6 +16,7 @@ pub struct PagePatchArg {
     pub parent_id: Option<String>,
     pub icon: Option<Option<String>>,
     pub no_sync: Option<bool>,
+    pub is_template: Option<bool>,
     pub rename_folder: Option<bool>,
     pub unlink_child_id: Option<String>,
 }
@@ -63,9 +67,10 @@ pub async fn pages_update(
         && patch.unlink_child_id.is_none()
         && patch.icon.is_none()
         && patch.no_sync.is_none()
+        && patch.is_template.is_none()
     {
         return Err(
-            "nothing to update: provide title, body, parentId, icon, noSync, and/or unlinkChildId"
+            "nothing to update: provide title, body, parentId, icon, noSync, isTemplate, and/or unlinkChildId"
                 .to_string(),
         );
     }
@@ -88,6 +93,15 @@ pub async fn pages_update(
             state
                 .app
                 .set_no_sync(&id, no_sync)
+                .await
+                .map_err(err_str)?,
+        );
+    }
+    if let Some(is_template) = patch.is_template {
+        meta = Some(
+            state
+                .app
+                .set_is_template(&id, is_template)
                 .await
                 .map_err(err_str)?,
         );
@@ -151,4 +165,57 @@ pub async fn pages_search(
     q: String,
 ) -> Result<Vec<FullTextHit>, String> {
     state.app.search_content(&q, 30).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub fn pages_list_templates(state: State<'_, DesktopState>) -> Vec<BuiltinTemplate> {
+    state.app.list_builtin_templates()
+}
+
+#[tauri::command]
+pub async fn pages_create_from_template(
+    state: State<'_, DesktopState>,
+    input: CreateFromTemplateInput,
+) -> Result<PageMeta, String> {
+    state
+        .app
+        .create_page_from_template(input)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn pages_apply_template(
+    state: State<'_, DesktopState>,
+    input: ApplyTemplateInput,
+) -> Result<PageDetail, String> {
+    state
+        .app
+        .apply_template_to_page(input)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn pages_clone_builtin_template(
+    state: State<'_, DesktopState>,
+    template_id: String,
+) -> Result<PageMeta, String> {
+    state
+        .app
+        .clone_builtin_template(&template_id)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn pages_save_as_template(
+    state: State<'_, DesktopState>,
+    page_id: String,
+) -> Result<PageMeta, String> {
+    state
+        .app
+        .save_page_as_template(&page_id)
+        .await
+        .map_err(err_str)
 }
