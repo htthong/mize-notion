@@ -5,12 +5,16 @@ import {
   AlertTriangle,
   ArrowUp,
   ArrowUpRight,
+  Bell,
+  Calendar,
   Check,
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  Clock,
   Copy,
   Crop,
+  Eye,
   FileCode,
   FileSpreadsheet,
   FileText,
@@ -33,19 +37,45 @@ import {
   Wand2,
   X,
 } from "lucide-react";
+import { useNotifications } from "@/store/useNotifications";
 import { usePages } from "@/store/usePages";
 import { useAiCapture } from "@/store/useAiCapture";
+import { useTasks } from "@/store/useTasks";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
 import { isSessionBusy, useChatRuntime } from "@/store/useChatRuntime";
 import { editorRemote } from "@/lib/editor/editorRemote";
 import {
   getMizeClient,
   type ChatSessionSummary,
+  type ChatToolInvocation,
   type ChatUiMessage,
 } from "@/src/client";
 import { computeLineDiff, diffStats } from "@/lib/pages/diff";
-import { analyzeAssistantMessage } from "@/lib/ai/chat-activity";
+import { formatUnreadBadgeCount } from "@/lib/notifications/format";
+import {
+  analyzeAssistantMessage,
+  decideQueuedSelectionAction,
+  formatConfirmCard,
+} from "@/lib/ai/chat-activity";
 import { computeRevertPlan, type RevertPlan } from "@/lib/ai/chat-revert";
+import {
+  AI_NOTIFICATION_CONTEXT_KEY,
+  AI_NOTIFICATION_SESSION_ID,
+  AiNotificationThread,
+  filterRegularChatSessions,
+} from "./AiNotificationThread";
+import { ChatTaskCard, undoTaskToolResult } from "./tasks/ChatTaskCard";
+import { ChatMarkdown } from "./ChatMarkdown";
+import {
+  ContentDiffProposalCard,
+  executeContentDiffAccept,
+  executeContentDiffUndo,
+} from "./ContentDiffProposalCard";
+import {
+  TaskPlanProposalCard,
+  executeTaskPlanAccept,
+  executeTaskPlanUndo,
+} from "./tasks/TaskPlanProposalCard";
 import {
   ACCEPTED_FILE_INPUT,
   formatFileSize,
@@ -97,6 +127,25 @@ const QUICK_PROMPTS = [
   },
 ];
 
+const TASK_QUICK_PROMPTS = [
+  {
+    label: "Lên lịch hôm nay",
+    hint: "Chia khung giờ trống hợp lý",
+    prompt:
+      "Xem toàn bộ công việc quá hạn, hôm nay và chưa xếp ngày, rồi dùng proposeTaskPlan sắp xếp khung giờ hợp lý cho hôm nay.",
+    Icon: Calendar,
+    tint: "bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400",
+  },
+  {
+    label: "Dọn việc cuối ngày",
+    hint: "Dời các việc chưa xong",
+    prompt:
+      "Kiểm tra các công việc còn tồn hôm nay và quá hạn, dùng proposeTaskPlan đề xuất dời sang ngày mai hoặc tuần này cho gọn.",
+    Icon: Clock,
+    tint: "bg-emerald-500/10 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400",
+  },
+];
+
 function AttachmentIcon({ kind, className }: { kind: AttachmentKind; className?: string }) {
   if (kind === "image") return <ImageIcon className={className} strokeWidth={1.75} />;
   if (kind === "xlsx") return <FileSpreadsheet className={className} strokeWidth={1.75} />;
@@ -130,13 +179,16 @@ function applySummaryChangesAfter(
   const pending = Object.entries(summaryChanges)
     .filter(([, entry]) => entry.seq > minSeqExclusive)
     .sort(([, a], [, b]) => a.seq - b.seq);
-  let next = baseList;
+  let next = filterRegularChatSessions(baseList);
   for (const [sid, entry] of pending) {
     if (!entry.summary) {
       next = next.filter((s) => s.id !== sid);
       continue;
     }
     const s = entry.summary;
+    if (s.contextKey === AI_NOTIFICATION_CONTEXT_KEY || s.id === AI_NOTIFICATION_SESSION_ID) {
+      continue;
+    }
     if (scope === "page" && s.contextKey !== activeContextKey) {
       continue;
     }
@@ -229,21 +281,31 @@ export interface ChatProps {
 export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
   const { pages, currentId, refresh, select } = usePages();
   const workspaceView = useWorkspaceView((s) => s.view);
+  const unreadReminders = useNotifications((s) => s.unread);
+  const aiThreadOpen = useNotifications((s) => s.aiThreadOpen);
   const [cropModalTarget, setCropModalTarget] = useState<PreparedAttachment | null>(null);
   const [hasKey, setHasKey] = useState<boolean | null>(null);
+  const hasKeyRef = useRef<boolean | null>(hasKey);
+  hasKeyRef.current = hasKey;
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   function refreshHasKey() {
     getMizeClient()
       .hasAiKey()
       .then((ok) => setHasKey(ok))
-      .catch(() => setHasKey(null));
+      .catch(() => setHasKey(false));
   }
   const [opError, setOpError] = useState<string | null>(null);
   const [expandedDiffs, setExpandedDiffs] = useState<Set<string>>(new Set());
   const [expandedActivities, setExpandedActivities] = useState<Set<string>>(new Set());
   const [pendingFiles, setPendingFiles] = useState<PreparedAttachment[]>([]);
   const [pendingQuote, setPendingQuote] = useState<string | null>(null);
+  const [reviewEdits, setReviewEdits] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return window.localStorage.getItem("mize:reviewEdits") === "1";
+  });
+  const reviewEditsRef = useRef(reviewEdits);
+  reviewEditsRef.current = reviewEdits;
   const [processingFiles, setProcessingFiles] = useState(0);
   const [draggingOver, setDraggingOver] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -292,6 +354,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
 
   const runtimeSession = useChatRuntime((s) => s.sessions[activeSessionId]);
   const undoneToolCallIds = useChatRuntime((s) => s.undoneToolCallIds);
+  const proposalDecisions = useChatRuntime((s) => s.proposalDecisions);
   const undone = useMemo(() => new Set(Object.keys(undoneToolCallIds)), [undoneToolCallIds]);
   const revertBackup = useChatRuntime((s) => s.revertBackups[activeSessionId] ?? null);
   const summaryRevision = useChatRuntime((s) => s.summaryRevision);
@@ -319,6 +382,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
     includeTree: true,
     includePageImages: true,
     sessionId: activeSessionIdRef.current,
+    reviewEditsBeforeApply: reviewEditsRef.current,
   });
 
   const messagesRef = useRef(messages);
@@ -341,7 +405,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
     setLoadingSessions(true);
     try {
       const ctx = scope === "page" ? (curKeyRef.current ?? "__none__") : null;
-      const list = await listSessions(ctx);
+      const list = filterRegularChatSessions(await listSessions(ctx));
       if (refreshSeqRef.current !== seq) return;
       const merged = applySummaryChangesAfter(list, revBefore, scope, curKeyRef.current);
       seenSummaryRevRef.current = merged.latestSeq;
@@ -451,8 +515,9 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
     setActiveSession(createSessionId(threadKey), threadKey, false);
 
     void listSessions(threadKey)
-      .then(async (list) => {
+      .then(async (rawList) => {
         if (loadSeqRef.current !== seq || curKeyRef.current !== threadKey) return;
+        const list = filterRegularChatSessions(rawList);
         if (historyScopeRef.current === "page") setSessions(list);
         const latest = list[0];
         if (!latest) {
@@ -517,18 +582,37 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
       return combined.slice(0, MAX_ATTACHMENTS_PER_MESSAGE);
     });
     setHistoryOpen(false);
+    useNotifications.getState().closeAiNotifications();
     window.setTimeout(() => textareaRef.current?.focus(), 20);
   }, [queuedCaptureItems]);
 
   const queuedSelection = useAiCapture((s) => s.pendingSelection);
   useEffect(() => {
-    if (!queuedSelection) return;
+    const action = decideQueuedSelectionAction({
+      hasSelection: Boolean(queuedSelection?.text),
+      selectionIntent: queuedSelection?.intent,
+      loadingSession: loadingSession || isLoadingSessionRef.current,
+      hasKey: hasKeyRef.current,
+      sessionBusy: isSessionBusy(useChatRuntime.getState().sessions[activeSessionIdRef.current]),
+    });
+    if (action === "noop" || action === "wait") return;
     const sel = useAiCapture.getState().consumePendingSelection();
     if (!sel?.text) return;
-    setPendingQuote(sel.text);
     setHistoryOpen(false);
+    useNotifications.getState().closeAiNotifications();
+    if (action === "send_extract_tasks") {
+      void appendUserMessage(
+        formatSelectionPrompt(
+          sel.text,
+          "Tách đoạn trên thành danh sách công việc gắn với trang hiện tại và đề xuất lịch bằng proposeTaskPlan."
+        )
+      );
+      return;
+    }
+    setPendingQuote(sel.text);
     window.setTimeout(() => textareaRef.current?.focus(), 20);
-  }, [queuedSelection]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queuedSelection, loadingSession, hasKey]);
 
   const startNewChat = () => {
     loadSeqRef.current += 1;
@@ -748,7 +832,12 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
       return;
     }
     const latestUndone = new Set(Object.keys(useChatRuntime.getState().undoneToolCallIds));
-    const freshPlan = computeRevertPlan(latestMsgs, targetIdx, latestUndone);
+    const freshPlan = computeRevertPlan(
+      latestMsgs,
+      targetIdx,
+      latestUndone,
+      useChatRuntime.getState().proposalDecisions
+    );
     if (!freshPlan) {
       setPendingRevert(null);
       return;
@@ -830,7 +919,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
   function handleRequestRevert(targetIndex: number) {
     const target = messages[targetIndex];
     if (!target) return;
-    const plan = computeRevertPlan(messages, targetIndex, undone);
+    const plan = computeRevertPlan(messages, targetIndex, undone, proposalDecisions);
     if (!plan) return;
     if (plan.pageRestores.length > 0) {
       setPendingRevert({ messageId: target.id, plan });
@@ -845,15 +934,26 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
     if (backup.pageRestores && backup.pageRestores.length > 0) {
       setRevertingPages(true);
       try {
+        const updatedByToolId = new Map<string, string>();
         for (const r of backup.pageRestores) {
-          await getMizeClient().updatePage(r.pageId, { body: r.afterBody });
+          const saved = await getMizeClient().updatePage(r.pageId, { body: r.afterBody });
+          if (typeof saved?.updated === "string" && saved.updated) {
+            for (const tcId of r.toolCallIds) {
+              updatedByToolId.set(tcId, saved.updated);
+            }
+          }
           if (r.pageId === currentIdRef.current) {
             editorRemote.setBody?.(r.afterBody, { force: true });
           }
         }
-        useChatRuntime
-          .getState()
-          .unmarkToolsUndone(backup.pageRestores.flatMap((r) => r.toolCallIds));
+        const rt = useChatRuntime.getState();
+        rt.unmarkToolsUndone(backup.pageRestores.flatMap((r) => r.toolCallIds));
+        updatedByToolId.forEach((appliedUpdated, tcId) => {
+          const prev = rt.proposalDecisions[tcId];
+          if (prev?.status === "accepted" && prev.appliedUpdated !== undefined) {
+            rt.setProposalDecision(tcId, { ...prev, appliedUpdated });
+          }
+        });
         await refresh();
       } catch (e) {
         setOpError(e instanceof Error ? e.message : "Không thể khôi phục trang.");
@@ -942,6 +1042,20 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
     }
   }
 
+  async function undoTaskAction(inv: ChatToolInvocation) {
+    if (inv.state !== "result") return;
+    const r = asResult(inv.result);
+    if (!r) return;
+    try {
+      const ok = await undoTaskToolResult(inv.toolName, r, useTasks.getState());
+      if (ok) {
+        useChatRuntime.getState().markToolsUndone([inv.toolCallId]);
+      }
+    } catch (e) {
+      setOpError(e instanceof Error ? e.message : "Không thể hoàn tác thao tác công việc.");
+    }
+  }
+
   const busy = status === "streaming" || status === "submitted";
   const sortedPages = Object.values(pages).sort((a, b) => a.title.localeCompare(b.title, "vi"));
   const current = currentId ? pages[currentId] : undefined;
@@ -966,6 +1080,17 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [historyOpen, historyScope, threadKey]);
+
+  if (aiThreadOpen) {
+    return (
+      <AiNotificationThread
+        onBackToChat={() => useNotifications.getState().closeAiNotifications()}
+        onClose={onClose}
+      />
+    );
+  }
+
+  const unreadBadge = formatUnreadBadgeCount(unreadReminders.length);
 
   return (
     <div
@@ -1018,6 +1143,28 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => useNotifications.getState().openAiNotifications()}
+            title={unreadBadge ? "Mở luồng thông báo AI" : "Luồng thông báo AI"}
+            aria-label={
+              unreadBadge
+                ? `Thông báo nhắc hẹn (${unreadReminders.length} chưa đọc)`
+                : "Thông báo nhắc hẹn"
+            }
+            className={`relative flex h-7 items-center justify-center gap-1 rounded-lg transition ${
+              unreadBadge
+                ? "bg-red-50 px-1.5 text-red-600 ring-1 ring-red-500/30 hover:bg-red-100 dark:bg-red-500/15 dark:text-red-300 dark:hover:bg-red-500/25"
+                : "w-7 text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+            }`}
+          >
+            <Bell className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
+            {unreadBadge && (
+              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white">
+                {unreadBadge}
+              </span>
+            )}
+          </button>
           <button
             type="button"
             onClick={() => setHistoryOpen((v) => !v)}
@@ -1270,13 +1417,15 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
               Mình có thể giúp gì?
             </h3>
             <p className="mt-1 max-w-[290px] text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-              {current
-                ? `Đang đọc ngữ cảnh “${current.title}”. Hỏi hoặc chọn nhanh gợi ý bên dưới.`
-                : "Chọn một trang ở cột bên trái hoặc hỏi về toàn bộ workspace."}
+              {workspaceView === "today" || workspaceView === "calendar"
+                ? "Nhắn AI để sắp xếp lịch, dời việc tồn hoặc thêm nhắc hẹn mới."
+                : current
+                  ? `Đang đọc ngữ cảnh “${current.title}”. Hỏi hoặc chọn nhanh gợi ý bên dưới.`
+                  : "Chọn một trang ở cột bên trái hoặc hỏi về toàn bộ workspace."}
             </p>
-            {current && (
+            {workspaceView === "today" || workspaceView === "calendar" ? (
               <div className="mt-4 grid w-full grid-cols-2 gap-2 text-left">
-                {QUICK_PROMPTS.map(({ label, hint, prompt, Icon, tint }) => (
+                {TASK_QUICK_PROMPTS.map(({ label, hint, prompt, Icon, tint }) => (
                   <button
                     key={label}
                     type="button"
@@ -1296,6 +1445,30 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
                   </button>
                 ))}
               </div>
+            ) : (
+              current && (
+                <div className="mt-4 grid w-full grid-cols-2 gap-2 text-left">
+                  {QUICK_PROMPTS.map(({ label, hint, prompt, Icon, tint }) => (
+                    <button
+                      key={label}
+                      type="button"
+                      disabled={busy || loadingSession}
+                      onClick={() => void appendUserMessage(prompt)}
+                      className="group flex flex-col gap-1.5 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-2.5 transition hover:border-indigo-300/80 hover:bg-white hover:shadow-sm active:scale-[0.99] disabled:opacity-50 dark:border-white/[0.08] dark:bg-white/[0.03] dark:hover:border-indigo-500/40 dark:hover:bg-white/[0.06]"
+                    >
+                      <div className={`flex h-6 w-6 items-center justify-center rounded-md ${tint}`}>
+                        <Icon className="h-3.5 w-3.5" strokeWidth={1.85} />
+                      </div>
+                      <div>
+                        <div className="text-[12px] font-medium text-zinc-800 group-hover:text-zinc-950 dark:text-zinc-200 dark:group-hover:text-white">
+                          {label}
+                        </div>
+                        <div className="text-[10.5px] text-zinc-500 dark:text-zinc-400">{hint}</div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )
             )}
           </div>
         ) : null}
@@ -1558,14 +1731,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
 
                       {activity.confirmParts.map((part, i) => {
                         const inv = part.toolInvocation;
-                        const r = asResult(inv.result);
-                        const preview = asResult(r?.preview) ?? {};
-                        const summary =
-                          inv.toolName === "moveToTrash"
-                            ? `xóa trang “${String(preview.title ?? preview.id)}”`
-                            : inv.toolName === "movePage"
-                              ? `di chuyển trang “${String(preview.title ?? preview.id)}” sang “${String(preview.toParentTitle ?? preview.toParentId)}”`
-                              : `đổi tên “${String(preview.id)}” kèm folder`;
+                        const confirmInfo = formatConfirmCard(inv);
                         return (
                           <div
                             key={`${inv.toolCallId}-confirm-${i}`}
@@ -1575,21 +1741,23 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
                           >
                             <div className="flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-200">
                               <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-                              <span>Cần xác nhận: {summary}</span>
+                              <span>Cần xác nhận: {confirmInfo.summary}</span>
                             </div>
-                            <ul className="mt-1.5 space-y-0.5 text-[11px] text-zinc-600 dark:text-zinc-400">
-                              {Object.entries(preview).map(([k, v]) => (
-                                <li key={k} className="break-all font-mono">
-                                  {k}: {String(v)}
-                                </li>
-                              ))}
-                            </ul>
+                            {confirmInfo.rows.length > 0 && (
+                              <ul className="mt-1.5 space-y-0.5 text-[11px] text-zinc-600 dark:text-zinc-400">
+                                {confirmInfo.rows.map((row, rowIdx) => (
+                                  <li key={rowIdx} className="break-all font-mono">
+                                    {row}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
                             <div className="mt-2.5 flex gap-1.5">
                               <button
                                 type="button"
                                 disabled={busy || loadingSession}
                                 onClick={() =>
-                                  void appendUserMessage(`Xác nhận thực hiện: ${summary}.`)
+                                  void appendUserMessage(`Xác nhận thực hiện: ${confirmInfo.summary}.`)
                                 }
                                 className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-medium text-white transition hover:bg-amber-600 disabled:opacity-50"
                               >
@@ -1714,6 +1882,96 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
                         );
                       })}
 
+                      {activity.proposalCards.map((part, i) => {
+                        const inv = part.toolInvocation;
+                        const r = asResult(inv.result);
+                        if (r?.kind === "contentDiff") {
+                          return (
+                            <ContentDiffProposalCard
+                              key={`${inv.toolCallId}-diff-${i}`}
+                              invocation={inv}
+                              pages={pages}
+                              decision={proposalDecisions[inv.toolCallId]}
+                              busy={busy || loadingSession}
+                              onAccept={(proposal) =>
+                                executeContentDiffAccept(inv.toolCallId, proposal)
+                              }
+                              onReject={() =>
+                                useChatRuntime.getState().setProposalDecision(inv.toolCallId, {
+                                  status: "rejected",
+                                })
+                              }
+                              onUndo={(proposal) =>
+                                executeContentDiffUndo(inv.toolCallId, proposal)
+                              }
+                              onOpenPage={(pageId) => {
+                                useWorkspaceView.getState().openPage();
+                                select(pageId);
+                                if (typeof window !== "undefined") {
+                                  window.dispatchEvent(new Event("mize:open-main-view"));
+                                }
+                              }}
+                            />
+                          );
+                        }
+                        if (r?.kind !== "taskPlan") return null;
+                        return (
+                          <TaskPlanProposalCard
+                            key={`${inv.toolCallId}-plan-${i}`}
+                            invocation={inv}
+                            pages={pages}
+                            decision={proposalDecisions[inv.toolCallId]}
+                            busy={busy || loadingSession}
+                            onAccept={(ids, planItems) =>
+                              executeTaskPlanAccept(inv.toolCallId, ids, planItems)
+                            }
+                            onReject={() =>
+                              useChatRuntime.getState().setProposalDecision(inv.toolCallId, {
+                                status: "rejected",
+                              })
+                            }
+                            onUndo={(records) => executeTaskPlanUndo(inv.toolCallId, records)}
+                            onOpenTask={(taskId) => {
+                              useWorkspaceView.getState().openToday(taskId);
+                              if (typeof window !== "undefined") {
+                                window.dispatchEvent(new Event("mize:open-main-view"));
+                              }
+                            }}
+                            onOpenPage={(pageId) => {
+                              useWorkspaceView.getState().openPage();
+                              select(pageId);
+                              if (typeof window !== "undefined") {
+                                window.dispatchEvent(new Event("mize:open-main-view"));
+                              }
+                            }}
+                          />
+                        );
+                      })}
+
+                      {activity.taskCards.map((part, i) => (
+                        <ChatTaskCard
+                          key={`${part.toolInvocation.toolCallId}-task-${i}`}
+                          invocation={part.toolInvocation}
+                          pages={pages}
+                          undone={undone.has(part.toolInvocation.toolCallId)}
+                          busy={busy || loadingSession}
+                          onOpenTask={(taskId) => {
+                            useWorkspaceView.getState().openToday(taskId);
+                            if (typeof window !== "undefined") {
+                              window.dispatchEvent(new Event("mize:open-main-view"));
+                            }
+                          }}
+                          onOpenPage={(pageId) => {
+                            useWorkspaceView.getState().openPage();
+                            select(pageId);
+                            if (typeof window !== "undefined") {
+                              window.dispatchEvent(new Event("mize:open-main-view"));
+                            }
+                          }}
+                          onUndo={(inv) => void undoTaskAction(inv)}
+                        />
+                      ))}
+
                       {activity.finalTextParts.map((tp) => {
                         const isCopied = copiedKey === tp.key;
                         return (
@@ -1721,7 +1979,16 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
                             key={tp.key}
                             className="group relative rounded-2xl rounded-tl-sm border border-zinc-200/75 bg-zinc-50/75 px-3.5 py-2.5 pr-8 text-[13px] leading-[1.6] text-zinc-800 dark:border-white/[0.07] dark:bg-white/[0.04] dark:text-zinc-100"
                           >
-                            <p className="whitespace-pre-wrap break-words">{tp.text}</p>
+                            <ChatMarkdown
+                              text={tp.text}
+                              onOpenPage={(pageId) => {
+                                useWorkspaceView.getState().openPage();
+                                select(pageId);
+                                if (typeof window !== "undefined") {
+                                  window.dispatchEvent(new Event("mize:open-main-view"));
+                                }
+                              }}
+                            />
                             <button
                               type="button"
                               onClick={() => copyPartText(tp.key, tp.text)}
@@ -1918,6 +2185,11 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
                 { label: "Giải thích", prompt: "Giải thích ngắn gọn và dễ hiểu đoạn nội dung này." },
                 { label: "Tóm tắt", prompt: "Tóm tắt các ý chính của đoạn nội dung này." },
                 { label: "Viết lại", prompt: "Viết lại đoạn này cho rõ ràng, mạch lạc hơn." },
+                {
+                  label: "Tách thành việc",
+                  prompt:
+                    "Tách đoạn trên thành danh sách công việc gắn với trang hiện tại và đề xuất lịch bằng proposeTaskPlan.",
+                },
               ].map((act) => (
                 <button
                   key={act.label}
@@ -2066,6 +2338,34 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
                     ))}
                   </select>
                 </div>
+              </Tooltip>
+
+              <Tooltip
+                label="Duyệt sửa trước khi lưu"
+                description="Khi bật, AI sẽ hiện diff để bạn bấm Chấp nhận hoặc Từ chối trước khi ghi nội dung mới vào trang."
+              >
+                <button
+                  type="button"
+                  aria-pressed={reviewEdits}
+                  title="Duyệt diff trước khi AI sửa nội dung trang"
+                  onClick={() => {
+                    setReviewEdits((prev) => {
+                      const next = !prev;
+                      if (typeof window !== "undefined") {
+                        window.localStorage.setItem("mize:reviewEdits", next ? "1" : "0");
+                      }
+                      return next;
+                    });
+                  }}
+                  className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-medium transition ${
+                    reviewEdits
+                      ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-300/70 dark:bg-indigo-500/20 dark:text-indigo-200 dark:ring-indigo-400/40"
+                      : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+                  }`}
+                >
+                  <Eye className="h-3 w-3 shrink-0" strokeWidth={1.85} />
+                  <span>Duyệt sửa</span>
+                </button>
               </Tooltip>
             </div>
 

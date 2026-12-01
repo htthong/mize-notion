@@ -3,6 +3,7 @@
 import { useCallback, useRef, useState } from "react";
 import {
   getMizeClient,
+  type ActiveReminderContext,
   type AiChatRequest,
   type AiStreamEvent,
   type ChatMessagePart,
@@ -10,12 +11,15 @@ import {
 } from "@/src/client";
 import type { ChatAttachment } from "@/lib/ai/attachments";
 import { serializeMessagesForAi } from "@/lib/ai/chat-activity";
+import { buildClientTimeContext } from "@/lib/tasks/selectors";
 
 export interface ChatBodyOptions {
   pageId?: string | null;
   includeTree?: boolean;
   includePageImages?: boolean;
   sessionId?: string;
+  activeReminders?: ActiveReminderContext[];
+  reviewEditsBeforeApply?: boolean;
 }
 
 type ToolInvocationPart = Extract<ChatMessagePart, { type: "tool-invocation" }>;
@@ -204,6 +208,9 @@ export function useMizeChat(options: { onFinish?: (message: ChatUiMessage) => vo
         includeTree: body?.includeTree !== false,
         includePageImages: body?.includePageImages !== false,
         sessionId: body?.sessionId,
+        clientTime: buildClientTimeContext(),
+        ...(body?.activeReminders ? { activeReminders: body.activeReminders } : {}),
+        ...(body?.reviewEditsBeforeApply ? { reviewEditsBeforeApply: true } : {}),
         messages: serializeMessagesForAi(history),
       };
 

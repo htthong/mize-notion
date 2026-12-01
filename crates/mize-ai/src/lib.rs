@@ -20,12 +20,17 @@ pub use extract::{
 };
 pub use models_api::list_models;
 pub use prompt::{
-    build_context_block, build_context_block_with_assets, build_context_block_with_images,
-    build_opencode_headers, build_static_system_prompt, build_tree_snapshot, is_opencode_base_url,
-    resolve_session_header, truncate_body, BODY_CONTEXT_LIMIT, CLIENT_USER_AGENT,
-    TREE_SNAPSHOT_LIMIT,
+    build_active_reminders_block, build_context_block, build_context_block_full,
+    build_context_block_with_assets, build_context_block_with_images, build_opencode_headers,
+    build_static_system_prompt, build_task_summary_block, build_time_context_block,
+    build_tree_snapshot, is_opencode_base_url, resolve_session_header, truncate_body,
+    ActiveReminderContext, ClientTimeContext, ResolvedTimeContext, BODY_CONTEXT_LIMIT,
+    CLIENT_USER_AGENT, TREE_SNAPSHOT_LIMIT,
 };
-pub use tools::{execute_tool, execute_tool_with_media, tool_definitions, ToolExecutionOutput, ToolInjectedImage};
+pub use tools::{
+    execute_tool, execute_tool_with_context, execute_tool_with_media, execute_tool_with_options,
+    resolve_reminder_input, tool_definitions, ToolExecutionOutput, ToolInjectedImage,
+};
 pub use vision::{
     encode_dynamic_image_for_vision, optimize_image_data_url, prepare_vision_image,
     PreparedVisionImage, VISION_DOC_MAX_DIM, VISION_MAX_DIM, VISION_MIN_EMBEDDED_DIM,

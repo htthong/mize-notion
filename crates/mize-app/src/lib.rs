@@ -8,8 +8,9 @@ pub mod tasks;
 
 pub use app::MizeApp;
 pub use mize_ai::{
-    build_document_manifest, AiChatRequest, AiStreamEvent, ExtractOptions, ExtractedDocument,
-    ExtractedImage, PreparedVisionImage, MAX_UPLOAD_BYTES,
+    build_document_manifest, ActiveReminderContext, AiChatRequest, AiStreamEvent,
+    ClientTimeContext, ExtractOptions, ExtractedDocument, ExtractedImage, PreparedVisionImage,
+    MAX_UPLOAD_BYTES,
 };
 pub use mize_domain::{
     CachedChatFileMeta, CachedDocumentPage, ChatCacheStats, CleanupResult, DocumentRenderPort,

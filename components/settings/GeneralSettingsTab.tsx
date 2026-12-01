@@ -6,6 +6,7 @@ import {
   Bell,
   Clock,
   Maximize2,
+  Minimize2,
   Monitor,
   Moon,
   MoveHorizontal,
@@ -30,7 +31,7 @@ export async function triggerTestReminderAction(
     return `⚠ ${useNotifications.getState().error ?? "Không thể tạo nhắc hẹn thử"}`;
   }
   if (delaySecs < 0) {
-    return "✓ Đã tạo nhắc quá giờ thử nghiệm — xem popup hoặc hộp chuông.";
+    return "✓ Đã tạo nhắc quá giờ thử nghiệm — xem trong Mize AI.";
   }
   return `✓ Đã đặt nhắc thử — sẽ hiện thông báo sau ${delaySecs} giây.`;
 }
@@ -47,7 +48,48 @@ interface GeneralSettingsTabProps {
   setPageWidthPref: (w: PageWidthPref) => void;
   soundEnabled: boolean;
   onToggleSoundEnabled: (next: boolean) => void;
+  osEnabled?: boolean;
+  onToggleOsEnabled?: (next: boolean) => void;
+  minimizeToTray?: boolean;
+  onToggleMinimizeToTray?: (next: boolean) => void;
   inputCls: string;
+}
+
+function SettingSwitchRow({
+  label,
+  checked,
+  onToggle,
+  icon,
+}: {
+  label: string;
+  checked: boolean;
+  onToggle?: (next: boolean) => void;
+  icon: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <div className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-200">
+        {icon}
+        <span>{label}</span>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        onClick={() => onToggle?.(!checked)}
+        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition ${
+          checked ? "bg-indigo-500" : "bg-zinc-300 dark:bg-white/[0.15]"
+        }`}
+      >
+        <span
+          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition ${
+            checked ? "translate-x-[18px]" : "translate-x-[3px]"
+          }`}
+        />
+      </button>
+    </div>
+  );
 }
 
 export function GeneralSettingsTab({
@@ -62,6 +104,10 @@ export function GeneralSettingsTab({
   setPageWidthPref,
   soundEnabled,
   onToggleSoundEnabled,
+  osEnabled = true,
+  onToggleOsEnabled,
+  minimizeToTray = false,
+  onToggleMinimizeToTray,
   inputCls,
 }: GeneralSettingsTabProps) {
   const [rebuilding, setRebuilding] = useState(false);
@@ -290,34 +336,40 @@ export function GeneralSettingsTab({
         <span className="block text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
           Thông báo nhắc hẹn
         </span>
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-200">
-            {soundEnabled ? (
+        <SettingSwitchRow
+          label="Âm thanh nhắc nhẹ trong app"
+          checked={soundEnabled}
+          onToggle={onToggleSoundEnabled}
+          icon={
+            soundEnabled ? (
               <Volume2 className="h-3.5 w-3.5 shrink-0 text-indigo-500" strokeWidth={1.75} />
             ) : (
               <VolumeX className="h-3.5 w-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
-            )}
-            <span>Âm thanh nhắc nhẹ trong app</span>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={soundEnabled}
-            aria-label="Âm thanh nhắc nhẹ trong app"
-            onClick={() => onToggleSoundEnabled(!soundEnabled)}
-            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition ${
-              soundEnabled
-                ? "bg-indigo-500"
-                : "bg-zinc-300 dark:bg-white/[0.15]"
-            }`}
-          >
-            <span
-              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition ${
-                soundEnabled ? "translate-x-[18px]" : "translate-x-[3px]"
-              }`}
+            )
+          }
+        />
+        <SettingSwitchRow
+          label="Thông báo hệ điều hành (OS Push)"
+          checked={osEnabled}
+          onToggle={onToggleOsEnabled}
+          icon={
+            <Bell
+              className={`h-3.5 w-3.5 shrink-0 ${osEnabled ? "text-indigo-500" : "text-zinc-400"}`}
+              strokeWidth={1.75}
             />
-          </button>
-        </div>
+          }
+        />
+        <SettingSwitchRow
+          label="Đóng cửa sổ ẩn xuống khay hệ thống (nhẹ RAM)"
+          checked={minimizeToTray}
+          onToggle={onToggleMinimizeToTray}
+          icon={
+            <Minimize2
+              className={`h-3.5 w-3.5 shrink-0 ${minimizeToTray ? "text-indigo-500" : "text-zinc-400"}`}
+              strokeWidth={1.75}
+            />
+          }
+        />
         <div className="flex flex-wrap gap-1.5">
           <button
             type="button"
@@ -335,7 +387,7 @@ export function GeneralSettingsTab({
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-600 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
           >
             <Clock className="h-3 w-3" strokeWidth={1.75} />
-            Xem thử popup quá giờ
+            Thử nhắc quá giờ
           </button>
         </div>
         {notifMsg && <p className="text-xs text-zinc-600 dark:text-zinc-300">{notifMsg}</p>}

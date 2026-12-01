@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Check,
+  CheckSquare,
   ChevronRight,
   Cloud,
   CloudOff,
@@ -88,10 +89,41 @@ function AskAiToolbarButton() {
   );
 }
 
+function ExtractTaskToolbarButton() {
+  const editor = useBlockNoteEditor();
+  const Components = useComponentsContext();
+  if (!Components) return null;
+
+  const handleExtract = () => {
+    const selText = (
+      editor.getSelectedText() ||
+      (typeof window !== "undefined" ? window.getSelection()?.toString() ?? "" : "")
+    ).trim();
+    if (!selText) return;
+    useAiCapture.getState().enqueueSelection({
+      text: selText,
+      pageId: usePages.getState().currentId,
+      intent: "extract_tasks",
+    });
+    window.dispatchEvent(new Event("mize:open-ai"));
+  };
+
+  return (
+    <Components.FormattingToolbar.Button
+      mainTooltip="Tách đoạn đã chọn thành công việc"
+      icon={<CheckSquare className="h-3.5 w-3.5 text-emerald-600" strokeWidth={2} />}
+      onClick={handleExtract}
+    >
+      Tạo việc
+    </Components.FormattingToolbar.Button>
+  );
+}
+
 function EditorFormattingToolbar() {
   return (
     <FormattingToolbar>
       <AskAiToolbarButton key="ask-ai-button" />
+      <ExtractTaskToolbarButton key="extract-task-button" />
       <span
         key="ask-ai-sep"
         aria-hidden="true"
@@ -289,12 +321,12 @@ export function Editor({
   pageId,
   leftCollapsed = false,
   onOpenLeft,
-  headerRightSlot,
+  windowControls,
 }: {
   pageId: string;
   leftCollapsed?: boolean;
   onOpenLeft?: () => void;
-  headerRightSlot?: ReactNode;
+  windowControls?: ReactNode;
 }) {
   const { pages, trash, refresh, select } = usePages();
   const { effective: effectiveTheme } = useTheme();
@@ -493,8 +525,19 @@ export function Editor({
 
   useEffect(() => {
     const onSaveNow = () => void saveRef.current();
+    const onUnloadFlush = () => {
+      if (dirtyRef.current && pageIdRef.current) {
+        void saveRef.current();
+      }
+    };
     window.addEventListener("mize:save-now", onSaveNow);
-    return () => window.removeEventListener("mize:save-now", onSaveNow);
+    window.addEventListener("pagehide", onUnloadFlush);
+    window.addEventListener("beforeunload", onUnloadFlush);
+    return () => {
+      window.removeEventListener("mize:save-now", onSaveNow);
+      window.removeEventListener("pagehide", onUnloadFlush);
+      window.removeEventListener("beforeunload", onUnloadFlush);
+    };
   }, []);
 
   const scheduleSave = useCallback(() => {
@@ -724,9 +767,14 @@ export function Editor({
       setTitle(t);
       lastSavedRef.current.title = t;
     };
+    editorRemote.isDirty = (id: string) => dirtyRef.current && pageIdRef.current === id;
+    editorRemote.flushSave = () =>
+      dirtyRef.current && pageIdRef.current ? saveRef.current() : Promise.resolve();
     return () => {
       editorRemote.setBody = null;
       editorRemote.setTitle = null;
+      editorRemote.isDirty = null;
+      editorRemote.flushSave = null;
     };
   }, [editor, pageId, applyRemoteBody]);
 
@@ -1082,7 +1130,10 @@ export function Editor({
   return (
     <PageCardActionsCtx.Provider value={{ openCard, deleteCard, restoreCard, removeBrokenCard }}>
       <div className="min-h-full">
-        <header className="sticky top-0 z-10 flex h-11 items-center gap-2 border-b border-zinc-200/60 bg-white/95 px-4 text-xs text-zinc-500 backdrop-blur-md dark:border-white/[0.06] dark:bg-[#141416]/95 dark:text-zinc-400">
+        <header
+          data-tauri-drag-region
+          className={`sticky top-0 z-10 flex h-11 select-none items-center gap-2 border-b border-zinc-200/60 bg-white/95 ${windowControls ? "pl-4 pr-0" : "px-4"} text-xs text-zinc-500 backdrop-blur-md dark:border-white/[0.06] dark:bg-[#141416]/95 dark:text-zinc-400`}
+        >
           {leftCollapsed && onOpenLeft && (
             <button
               type="button"
@@ -1094,11 +1145,15 @@ export function Editor({
               <PanelLeft className="h-4 w-4" strokeWidth={1.75} />
             </button>
           )}
-          <nav aria-label="Đường dẫn" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
-            <span className="shrink-0 font-medium text-zinc-400 dark:text-zinc-500">Mize</span>
+          <nav
+            data-tauri-drag-region
+            aria-label="Đường dẫn"
+            className="flex min-w-0 flex-1 items-center gap-1 self-stretch overflow-hidden"
+          >
+            <span className="pointer-events-none shrink-0 font-medium text-zinc-400 dark:text-zinc-500">Mize</span>
             {crumbs.map((c) => (
-              <span key={c.id} className="flex min-w-0 items-center gap-1">
-                <ChevronRight className="h-3 w-3 shrink-0 text-zinc-300 dark:text-zinc-600" strokeWidth={2} />
+              <span key={c.id} data-tauri-drag-region className="flex min-w-0 items-center gap-1">
+                <ChevronRight className="pointer-events-none h-3 w-3 shrink-0 text-zinc-300 dark:text-zinc-600" strokeWidth={2} />
                 <button
                   type="button"
                   onClick={() => {
@@ -1112,10 +1167,11 @@ export function Editor({
                 </button>
               </span>
             ))}
-            <ChevronRight className="h-3 w-3 shrink-0 text-zinc-300 dark:text-zinc-600" strokeWidth={2} />
-            <span className="truncate font-medium text-zinc-800 dark:text-zinc-200">{title || "Không tên"}</span>
+            <ChevronRight className="pointer-events-none h-3 w-3 shrink-0 text-zinc-300 dark:text-zinc-600" strokeWidth={2} />
+            <span className="pointer-events-none truncate font-medium text-zinc-800 dark:text-zinc-200">{title || "Không tên"}</span>
           </nav>
           <span
+            data-tauri-drag-region
             role="status"
             aria-label="Trạng thái lưu"
             className={`inline-flex shrink-0 items-center gap-1 text-[11.5px] ${
@@ -1130,8 +1186,8 @@ export function Editor({
               "Lỗi lưu"
             ) : (
               <>
-                <Check className="h-3 w-3 text-emerald-500" strokeWidth={2.25} />
-                <span>{savedTimeText ? `Đã lưu ${savedTimeText}` : "Đã lưu"}</span>
+                <Check className="pointer-events-none h-3 w-3 text-emerald-500" strokeWidth={2.25} />
+                <span className="pointer-events-none">{savedTimeText ? `Đã lưu ${savedTimeText}` : "Đã lưu"}</span>
               </>
             )}
           </span>
@@ -1223,7 +1279,7 @@ export function Editor({
               )}
             </div>
           )}
-          {headerRightSlot}
+          {windowControls}
         </header>
 
         <div

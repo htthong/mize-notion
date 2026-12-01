@@ -6,10 +6,11 @@ use chrono::{SecondsFormat, Utc};
 use crate::error::DomainError;
 use crate::models::{
     AppEvent, AssetRef, CachedChatFileMeta, CachedDocumentPage, ChatCacheStats, CleanupResult,
-    DocumentRenderRequest, FullTextHit, GithubRepoSummary, GithubUserProfile, GithubVerifyResult,
-    IndexView, MediaInput, PageAssetData, PageAssetInfo, PageDetail, PageMeta, PendingFileChange,
-    RebuildStats, ReminderItem, RemoteBranchHead, RemoteTreeSnapshot, RenderedDocumentImage,
-    SyncFileRecord, TaskFilter, TaskItem, TrashEntry, UnusedAssetItem,
+    CreateTaskInput, DocumentRenderRequest, FullTextHit, GithubRepoSummary, GithubUserProfile,
+    GithubVerifyResult, IndexView, MediaInput, PageAssetData, PageAssetInfo, PageDetail, PageMeta,
+    PendingFileChange, RebuildStats, ReminderItem, RemoteBranchHead, RemoteTreeSnapshot,
+    RenderedDocumentImage, SyncFileRecord, TaskFilter, TaskItem, TrashEntry, UnusedAssetItem,
+    UpdateTaskInput,
 };
 use crate::text::new_short_id;
 
@@ -147,6 +148,20 @@ pub trait AiWorkspacePort: Send + Sync {
         &self,
         req: DocumentRenderRequest,
     ) -> Result<RenderedDocumentImage, DomainError>;
+    async fn list_tasks(&self, filter: TaskFilter) -> Result<Vec<TaskItem>, DomainError>;
+    async fn get_task(&self, id: &str) -> Result<Option<TaskItem>, DomainError>;
+    async fn create_task(&self, input: CreateTaskInput) -> Result<TaskItem, DomainError>;
+    async fn update_task(&self, id: &str, patch: UpdateTaskInput) -> Result<TaskItem, DomainError>;
+    async fn toggle_task(&self, id: &str, done: bool) -> Result<TaskItem, DomainError>;
+    async fn toggle_task_with_next(
+        &self,
+        id: &str,
+        done: bool,
+        _utc_offset_minutes: Option<i32>,
+    ) -> Result<(TaskItem, Option<TaskItem>), DomainError> {
+        self.toggle_task(id, done).await.map(|t| (t, None))
+    }
+    async fn delete_task(&self, id: &str) -> Result<bool, DomainError>;
 }
 
 #[async_trait]
@@ -218,6 +233,9 @@ pub trait NotificationStore: Send + Sync {
     async fn get_reminder(&self, id: &str) -> Result<Option<ReminderItem>, DomainError>;
     async fn find_by_source_key(&self, key: &str) -> Result<Option<ReminderItem>, DomainError>;
     async fn list_active(&self) -> Result<Vec<ReminderItem>, DomainError>;
+    async fn list_recent_dismissed(&self, _limit: usize) -> Result<Vec<ReminderItem>, DomainError> {
+        Ok(Vec::new())
+    }
     async fn list_due_scheduled(&self, now_iso: &str) -> Result<Vec<ReminderItem>, DomainError>;
     async fn next_scheduled_fire_at(&self) -> Result<Option<String>, DomainError>;
     async fn delete_reminder(&self, id: &str) -> Result<(), DomainError>;

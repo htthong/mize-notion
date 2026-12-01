@@ -185,17 +185,23 @@ async fn settings_persists_notification_sound_and_defaults_true_for_legacy() {
 
         let initial = app.get_settings().await.unwrap();
         assert!(initial.notifications.sound_enabled);
+        assert!(initial.notifications.os_enabled);
+        assert!(!initial.notifications.minimize_to_tray);
 
         let updated = app
             .save_settings(SettingsPatch {
                 notifications: Some(NotificationSettingsPatch {
                     sound_enabled: Some(false),
+                    os_enabled: Some(false),
+                    minimize_to_tray: Some(true),
                 }),
                 ..Default::default()
             })
             .await
             .unwrap();
         assert!(!updated.notifications.sound_enabled);
+        assert!(!updated.notifications.os_enabled);
+        assert!(updated.notifications.minimize_to_tray);
     }
 
     let reopened = MizeApp::open(
@@ -207,10 +213,14 @@ async fn settings_persists_notification_sound_and_defaults_true_for_legacy() {
     .unwrap();
     let persisted = reopened.get_settings().await.unwrap();
     assert!(!persisted.notifications.sound_enabled);
+    assert!(!persisted.notifications.os_enabled);
+    assert!(persisted.notifications.minimize_to_tray);
 
     let raw = fs::read_to_string(tmp.path().join("settings.json")).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(parsed["notifications"]["soundEnabled"], serde_json::json!(false));
+    assert_eq!(parsed["notifications"]["osEnabled"], serde_json::json!(false));
+    assert_eq!(parsed["notifications"]["minimizeToTray"], serde_json::json!(true));
 }
 
 #[tokio::test]
@@ -320,6 +330,18 @@ async fn snooze_dismiss_ack_and_delete_reminder_lifecycle() {
 
     let dismissed = app.dismiss_reminder(&missed_src.id).await.unwrap();
     assert_eq!(dismissed.status, ReminderStatus::Dismissed);
+    let snap_after_dismiss = app.notifications_snapshot().await.unwrap();
+    assert!(snap_after_dismiss.unread.is_empty());
+    assert_eq!(snap_after_dismiss.history.len(), 1);
+    assert_eq!(snap_after_dismiss.history[0].id, missed_src.id);
+
+    // Snoozing from history brings it back to scheduled
+    app.snooze_reminder(&missed_src.id, &iso_offset(Duration::minutes(20)))
+        .await
+        .unwrap();
+    let snap_re_snoozed = app.notifications_snapshot().await.unwrap();
+    assert!(snap_re_snoozed.history.is_empty());
+    assert_eq!(snap_re_snoozed.scheduled.len(), 1);
 
     assert!(app.delete_reminder_by_source("task:p1:1").await.unwrap());
     assert!(!app.delete_reminder_by_source("task:p1:1").await.unwrap());

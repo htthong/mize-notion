@@ -102,8 +102,8 @@ function resetStores() {
     unread: [],
     missedPopup: [],
     scheduled: [],
-    liveToasts: [],
-    bellOpen: false,
+    aiThreadOpen: false,
+    aiPreviewDismissed: false,
     soundEnabled: true,
     loading: false,
     error: null,
@@ -148,6 +148,7 @@ describe("TaskRow component", () => {
       title: "Gửi bản nháp",
       dueDate: addDaysYmd(today, 1),
       reminderAt: reminderIso,
+      repeat: "weekdays",
       pageId: "pg1",
     });
 
@@ -166,6 +167,7 @@ describe("TaskRow component", () => {
     expect(html).toContain("Gửi bản nháp");
     expect(html).not.toContain("line-through");
     expect(html).toContain("Kế hoạch sprint");
+    expect(html).toContain("T2–T6");
     expect(html).toContain(localTime);
     expect(html).toContain("Ngày mai");
 
@@ -240,6 +242,8 @@ describe("TaskDetailStrip component", () => {
     expect(html).toContain("Zeta Notes");
     expect(html.indexOf("Alpha Spec")).toBeLessThan(html.indexOf("Zeta Notes"));
     expect(html).toContain('rows="2"');
+    expect(html).toContain('aria-label="Lặp lại"');
+    expect(html).toContain("Hằng tuần");
     expect(html).toContain("Ghi chú chi tiết");
     expect(html).toContain("Lưu");
     expect(html).toContain("Xóa việc");
@@ -283,6 +287,30 @@ describe("TaskDetailStrip component", () => {
       pageId: "pg1",
       notes: "",
     });
+
+    const withRepeat = buildTaskDetailSavePatch({
+      title: "Họp thứ 2",
+      dueDate: today,
+      dueTime: "09:00",
+      reminderEnabled: false,
+      reminderTime: "09:00",
+      repeat: "weekly",
+      pageId: "",
+      notes: "",
+    });
+    expect(withRepeat.repeat).toBe("weekly");
+
+    const clearedRepeat = buildTaskDetailSavePatch({
+      title: "Họp thứ 2",
+      dueDate: today,
+      dueTime: "",
+      reminderEnabled: false,
+      reminderTime: "09:00",
+      repeat: "",
+      pageId: "",
+      notes: "",
+    });
+    expect(clearedRepeat.repeat).toBeNull();
 
     const otherDay = addDaysYmd(today, 3);
     const preservedUndatedReminder = buildTaskDetailSavePatch(
@@ -563,12 +591,12 @@ describe("CommandPalette task view actions", () => {
   });
 });
 
-describe("Shell workspace view routing, single-bell invariant & tasks event wiring", () => {
-  function countBellTriggers(html: string): number {
-    return (html.match(/aria-label="Thông báo nhắc hẹn/g) ?? []).length;
+describe("Shell workspace view routing, zero-bell invariant & tasks event wiring", () => {
+  function countLegacyBellTriggers(html: string): number {
+    return (html.match(/title="Thông báo nhắc hẹn"/g) ?? []).length;
   }
 
-  it("renders strictly 1 NotificationBell on desktop, tablet, and mobile across page, today, and calendar views", () => {
+  it("renders 0 legacy NotificationBell buttons on desktop, tablet, and mobile across page, today, and calendar views", () => {
     usePages.setState({
       pages: { p1: makePage("p1", "Trang nghiên cứu") },
       currentId: "p1",
@@ -580,51 +608,51 @@ describe("Shell workspace view routing, single-bell invariant & tasks event wiri
       const desktopOpen = renderToStaticMarkup(
         createElement(Shell, { initialViewport: "desktop", initialLeftOpen: true })
       );
-      expect(countBellTriggers(desktopOpen)).toBe(1);
+      expect(countLegacyBellTriggers(desktopOpen)).toBe(0);
 
       const desktopCollapsed = renderToStaticMarkup(
         createElement(Shell, { initialViewport: "desktop", initialLeftOpen: false })
       );
-      expect(countBellTriggers(desktopCollapsed)).toBe(1);
+      expect(countLegacyBellTriggers(desktopCollapsed)).toBe(0);
 
       const tablet = renderToStaticMarkup(
         createElement(Shell, { initialViewport: "tablet" })
       );
-      expect(countBellTriggers(tablet)).toBe(1);
+      expect(countLegacyBellTriggers(tablet)).toBe(0);
 
       const mobilePage = renderToStaticMarkup(
         createElement(Shell, { initialViewport: "mobile", initialMobileTab: "page" })
       );
-      expect(countBellTriggers(mobilePage)).toBe(1);
+      expect(countLegacyBellTriggers(mobilePage)).toBe(0);
 
       const mobileTree = renderToStaticMarkup(
         createElement(Shell, { initialViewport: "mobile", initialMobileTab: "tree" })
       );
-      expect(countBellTriggers(mobileTree)).toBe(1);
+      expect(countLegacyBellTriggers(mobileTree)).toBe(0);
 
       const mobileAi = renderToStaticMarkup(
         createElement(Shell, { initialViewport: "mobile", initialMobileTab: "ai" })
       );
-      expect(countBellTriggers(mobileAi)).toBe(1);
+      expect(countLegacyBellTriggers(mobileAi)).toBe(0);
     }
 
     // Also verify desktop Welcome state across page view with open/collapsed left
     usePages.setState({ pages: {}, currentId: null });
     useWorkspaceView.setState({ view: "page" });
     expect(
-      countBellTriggers(
+      countLegacyBellTriggers(
         renderToStaticMarkup(
           createElement(Shell, { initialViewport: "desktop", initialLeftOpen: true })
         )
       )
-    ).toBe(1);
+    ).toBe(0);
     expect(
-      countBellTriggers(
+      countLegacyBellTriggers(
         renderToStaticMarkup(
           createElement(Shell, { initialViewport: "desktop", initialLeftOpen: false })
         )
       )
-    ).toBe(1);
+    ).toBe(0);
   });
 
   it("updates Mobile and Tablet header titles when switching between page, today, and calendar views", () => {
@@ -775,12 +803,12 @@ describe("Review regression guards: capture lock, dangling pageId, error banners
         updatedAt: "2026-11-30T09:00:00.000Z",
       };
       useWorkspaceView.setState({ view: "today" });
-      useNotifications.setState({ bellOpen: true, unread: [pageRem] });
+      useNotifications.setState({ aiThreadOpen: true, unread: [pageRem] });
       useNotifications.getState().openTarget(pageRem);
 
       expect(usePages.getState().currentId).toBe("pg_1");
       expect(useWorkspaceView.getState().view).toBe("page");
-      expect(useNotifications.getState().bellOpen).toBe(false);
+      expect(useNotifications.getState().aiThreadOpen).toBe(false);
       expect(dispatched).toEqual(["mize:open-main-view"]);
 
       const taskRem: ReminderItem = {
@@ -794,12 +822,12 @@ describe("Review regression guards: capture lock, dangling pageId, error banners
         createdAt: "2026-11-30T08:00:00.000Z",
         updatedAt: "2026-11-30T10:00:00.000Z",
       };
-      useNotifications.setState({ bellOpen: true, unread: [taskRem] });
+      useNotifications.setState({ aiThreadOpen: true, unread: [taskRem] });
       useNotifications.getState().openTarget(taskRem);
 
       expect(useWorkspaceView.getState().view).toBe("today");
       expect(useWorkspaceView.getState().focusedTaskId).toBe("tk_1");
-      expect(useNotifications.getState().bellOpen).toBe(false);
+      expect(useNotifications.getState().aiThreadOpen).toBe(false);
       expect(dispatched).toEqual(["mize:open-main-view", "mize:open-main-view"]);
     } finally {
       if (prevWindow === undefined) {
@@ -860,5 +888,21 @@ describe("Review regression guards: capture lock, dangling pageId, error banners
     );
     expect(pageHtml).toContain('role="alert"');
     expect(pageHtml).toContain("Không tải được danh sách công việc");
+  });
+
+  it("renders task quick prompts in Chat empty state when workspaceView is today or calendar", () => {
+    useWorkspaceView.setState({ view: "today" });
+    const todayChatHtml = renderToStaticMarkup(createElement(Chat));
+    expect(todayChatHtml).toContain("Lên lịch hôm nay");
+    expect(todayChatHtml).toContain("Dọn việc cuối ngày");
+
+    useWorkspaceView.setState({ view: "calendar" });
+    const calChatHtml = renderToStaticMarkup(createElement(Chat));
+    expect(calChatHtml).toContain("Lên lịch hôm nay");
+    expect(calChatHtml).toContain("Dọn việc cuối ngày");
+
+    useWorkspaceView.setState({ view: "page" });
+    const pageChatHtml = renderToStaticMarkup(createElement(Chat));
+    expect(pageChatHtml).not.toContain("Lên lịch hôm nay");
   });
 });

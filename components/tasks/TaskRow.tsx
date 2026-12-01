@@ -1,9 +1,10 @@
 "use client";
 
-import { Bell, Check, Clock, FileText } from "lucide-react";
+import { Bell, Check, Clock, FileText, Repeat } from "lucide-react";
 import type { PageMeta } from "@/lib/pages/types";
 import {
   formatShortDateLabel,
+  formatTaskRepeatLabel,
   todayYmd,
   utcIsoToLocalDateAndTime,
 } from "@/lib/tasks/selectors";
@@ -49,6 +50,7 @@ export function TaskRow({
   const isOverdue = !done && Boolean(task.dueDate && task.dueDate < today);
   const dateLabel =
     showDate && task.dueDate ? formatShortDateLabel(task.dueDate, today) : null;
+  const repeatLabel = formatTaskRepeatLabel(task.repeat);
 
   return (
     <div
@@ -112,6 +114,16 @@ export function TaskRow({
             <FileText className="h-3 w-3 shrink-0 text-zinc-400" strokeWidth={1.75} />
             <span className="truncate">{pageMeta.title}</span>
           </button>
+        )}
+
+        {repeatLabel && (
+          <span
+            title={`Lặp lại: ${repeatLabel}`}
+            className="inline-flex items-center gap-0.5 rounded bg-indigo-50/80 px-1.5 py-0.5 text-[10.5px] font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+          >
+            <Repeat className="h-2.5 w-2.5 shrink-0" strokeWidth={1.9} />
+            <span>{repeatLabel}</span>
+          </span>
         )}
 
         {timeLabel && (

@@ -13,10 +13,14 @@ import {
   type ChatUiMessage,
 } from "../src/client";
 import { usePages } from "../store/usePages";
+import { useNotifications } from "../store/useNotifications";
+import { useTasks } from "../store/useTasks";
 import {
   hasActiveAiStreams,
   isSessionBusy,
+  loadPersistedToolDecisions,
   MAX_CACHED_IDLE_SESSIONS,
+  savePersistedToolDecisions,
   useChatRuntime,
 } from "../store/useChatRuntime";
 
@@ -995,5 +999,205 @@ describe("computeRevertPlan pure revert helper", () => {
         toolCallIds: ["tc-2"],
       },
     ]);
+  });
+
+  it("attaches clientTime and activeReminders to startAiChat request and refreshes tasks/notifications when task tools succeed", async () => {
+    const capturedRequests: Array<Record<string, unknown>> = [];
+    const listTasksCalls = vi.fn(async () => []);
+    const snapshotCalls = vi.fn(async () => ({
+      unread: [],
+      missedPopup: [],
+      scheduled: [],
+    }));
+    let emitStream!: (ev: AiStreamEvent) => void;
+    let finishStream!: () => void;
+
+    setMizeClient({
+      ...tauriClient,
+      listPages: async () => ({ pages: [], trash: [] }),
+      listChatSessions: async () => [],
+      loadChatSession: async () => [],
+      saveChatSession: async () => null,
+      listTasks: listTasksCalls,
+      getNotificationSnapshot: snapshotCalls,
+      startAiChat: async (req, onEvent) => {
+        capturedRequests.push(req as unknown as Record<string, unknown>);
+        emitStream = onEvent;
+        const done = new Promise<void>((res) => {
+          finishStream = res;
+        });
+        return {
+          abort: () => finishStream(),
+          done,
+        };
+      },
+    });
+
+    const runtime = useChatRuntime.getState();
+    runtime.ensureSession("sess-task", "__none__", { hydrated: true, messages: [], input: "" });
+    const sendPromise = runtime.sendMessage({
+      sessionId: "sess-task",
+      contextKey: "__none__",
+      content: "Dời việc này sang 15:00",
+      body: {
+        pageId: null,
+        includeTree: true,
+        includePageImages: false,
+        sessionId: "sess-task",
+        activeReminders: [
+          {
+            id: "rem_1",
+            title: "Nộp báo cáo",
+            fireAt: "2026-12-01T02:00:00.000Z",
+            targetKind: "task",
+            targetId: "t1",
+          },
+        ],
+      },
+    });
+
+    await vi.waitFor(() => expect(capturedRequests).toHaveLength(1));
+    expect(capturedRequests[0].clientTime).toMatchObject({
+      localDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      localTime: expect.stringMatching(/^\d{2}:\d{2}$/),
+      utcOffsetMinutes: expect.any(Number),
+    });
+    expect(capturedRequests[0].activeReminders).toEqual([
+      {
+        id: "rem_1",
+        title: "Nộp báo cáo",
+        fireAt: "2026-12-01T02:00:00.000Z",
+        targetKind: "task",
+        targetId: "t1",
+      },
+    ]);
+
+    emitStream({
+      type: "tool-result",
+      toolCallId: "call_1",
+      toolName: "createTask",
+      result: { action: "create", task: { id: "t2", title: "Việc mới" } },
+    });
+    emitStream({
+      type: "tool-result",
+      toolCallId: "call_2",
+      toolName: "deleteTask",
+      result: { needsConfirm: true, preview: { id: "t1", title: "Cũ" } },
+    });
+    emitStream({
+      type: "tool-result",
+      toolCallId: "call_3",
+      toolName: "rescheduleTasks",
+      result: { action: "reschedule", targetDate: "2026-12-02", count: 1, updated: [{ id: "t1" }] },
+    });
+    emitStream({ type: "done", messageId: "asst_1" });
+    finishStream();
+    await sendPromise;
+
+    expect(listTasksCalls).toHaveBeenCalledTimes(2);
+    expect(snapshotCalls).toHaveBeenCalledTimes(2);
+    useTasks.setState({ tasks: [], loading: false, error: null });
+    useNotifications.setState({ unread: [], missedPopup: [], scheduled: [], aiThreadOpen: false, aiPreviewDismissed: false });
+  });
+
+  it("ignores proposal:true tool results during stream effects and tracks proposalDecisions cleanly", async () => {
+    const listTasksCalls = vi.fn(async () => []);
+    const listPagesCalls = vi.fn(async () => ({ pages: [], trash: [] }));
+    let emitStream!: (ev: AiStreamEvent) => void;
+    let finishStream!: () => void;
+
+    setMizeClient({
+      ...tauriClient,
+      listPages: listPagesCalls,
+      listChatSessions: async () => [],
+      loadChatSession: async () => [],
+      saveChatSession: async () => null,
+      listTasks: listTasksCalls,
+      startAiChat: async (_req, onEvent) => {
+        emitStream = onEvent;
+        const done = new Promise<void>((res) => {
+          finishStream = res;
+        });
+        return { abort: () => finishStream(), done };
+      },
+    });
+
+    const runtime = useChatRuntime.getState();
+    runtime.setProposalDecision("prop_call", { status: "rejected" });
+    expect(useChatRuntime.getState().proposalDecisions.prop_call).toEqual({
+      status: "rejected",
+    });
+
+    runtime.ensureSession("sess-prop", "__none__", { hydrated: true, messages: [], input: "" });
+    const sendPromise = runtime.sendMessage({
+      sessionId: "sess-prop",
+      contextKey: "__none__",
+      content: "Sắp lịch hôm nay",
+      body: { pageId: null, includeTree: true, includePageImages: false, sessionId: "sess-prop" },
+    });
+    await vi.waitFor(() => expect(emitStream).toBeTypeOf("function"));
+
+    emitStream({
+      type: "tool-result",
+      toolCallId: "prop_call",
+      toolName: "proposeTaskPlan",
+      result: { proposal: true, kind: "taskPlan", summary: "Sắp lịch", items: [] },
+    });
+    emitStream({
+      type: "tool-result",
+      toolCallId: "diff_prop",
+      toolName: "updateContent",
+      result: { proposal: true, kind: "contentDiff", pageId: "p1", prevBody: "a", newBody: "b" },
+    });
+    emitStream({ type: "done", messageId: "asst_prop" });
+    finishStream();
+    await sendPromise;
+
+    expect(listTasksCalls).not.toHaveBeenCalled();
+    expect(listPagesCalls).not.toHaveBeenCalled();
+
+    useChatRuntime.getState().resetRuntimeForTests();
+    expect(useChatRuntime.getState().proposalDecisions).toEqual({});
+  });
+
+  it("persists and loads undoneToolCallIds and proposalDecisions with cap limits", () => {
+    const map = new Map<string, string>();
+    const storage: Storage = {
+      get length() {
+        return map.size;
+      },
+      clear: () => map.clear(),
+      key: (i) => Array.from(map.keys())[i] ?? null,
+      getItem: (k) => map.get(k) ?? null,
+      setItem: (k, v) => {
+        map.set(k, v);
+      },
+      removeItem: (k) => {
+        map.delete(k);
+      },
+    };
+
+    const manyUndone: Record<string, true> = {};
+    for (let i = 0; i < 305; i++) {
+      manyUndone[`u_${i}`] = true;
+    }
+    const manyDecisions: Record<string, { status: "accepted" | "rejected"; appliedCount?: number }> = {};
+    for (let i = 0; i < 105; i++) {
+      manyDecisions[`d_${i}`] = { status: i % 2 === 0 ? "accepted" : "rejected", appliedCount: i };
+    }
+
+    savePersistedToolDecisions(
+      { undoneToolCallIds: manyUndone, proposalDecisions: manyDecisions },
+      storage
+    );
+
+    const restored = loadPersistedToolDecisions(storage);
+    expect(Object.keys(restored.undoneToolCallIds)).toHaveLength(300);
+    expect(restored.undoneToolCallIds["u_0"]).toBeUndefined();
+    expect(restored.undoneToolCallIds["u_304"]).toBe(true);
+
+    expect(Object.keys(restored.proposalDecisions)).toHaveLength(100);
+    expect(restored.proposalDecisions["d_0"]).toBeUndefined();
+    expect(restored.proposalDecisions["d_104"]).toEqual({ status: "accepted", appliedCount: 104 });
   });
 });

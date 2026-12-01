@@ -16,12 +16,15 @@ import {
   ShieldAlert,
   Sparkles,
   Sun,
+  X,
 } from "lucide-react";
 import { LEFT_DEFAULT, clampLeftWidth } from "@/lib/layout";
+import { formatReminderPreviewLine, formatUnreadBadgeCount } from "@/lib/notifications/format";
 import { pageWidthContainerClass, usePageWidth } from "@/lib/page-width";
 import { nextThemePref, useTheme } from "@/lib/theme";
 import { getMizeClient, type MizeClient, type MizeEventHandlers } from "@/src/client";
-import { useNotifications } from "@/store/useNotifications";
+import { isTauriRuntime } from "@/src/client/tauriClient";
+import { selectAiLauncherPreview, useNotifications } from "@/store/useNotifications";
 import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
 import { useTasks } from "@/store/useTasks";
@@ -29,14 +32,14 @@ import { useWorkspaceView, type WorkspaceViewKind } from "@/store/useWorkspaceVi
 import { useAiCapture } from "@/store/useAiCapture";
 import { hasActiveAiStreams, useChatRuntime } from "@/store/useChatRuntime";
 import { handlePdfRenderRequest } from "@/lib/ai/pdf-renderer";
+import { editorRemote } from "@/lib/editor/editorRemote";
 import { Chat } from "./Chat";
 import { CommandPalette } from "./CommandPalette";
-import { NotificationBell } from "./NotificationBell";
-import { NotificationOverlays } from "./NotificationOverlays";
 import { SettingsDialog, type SettingsTab } from "./SettingsDialog";
 import { SyncConflictModal } from "./SyncConflictModal";
 import { SyncSecretWarningModal } from "./SyncSecretWarningModal";
 import { Tree } from "./Tree";
+import { WindowControls } from "./WindowControls";
 
 // BlockNote touches `window` at module init — client-only lazy load.
 const LazyEditor = lazy(() => import("./Editor").then((m) => ({ default: m.Editor })));
@@ -50,15 +53,18 @@ const LazyCalendarView = lazy(() =>
 function SkeletonHeader({
   leftCollapsed = false,
   onOpenLeft,
-  headerRightSlot,
+  windowControls,
 }: {
   leftCollapsed?: boolean;
   onOpenLeft?: () => void;
-  headerRightSlot?: ReactNode;
+  windowControls?: ReactNode;
 }) {
-  if (!leftCollapsed && !headerRightSlot) return null;
+  if (!leftCollapsed && !windowControls) return null;
   return (
-    <header className="sticky top-0 z-10 flex h-11 shrink-0 items-center justify-between border-b border-zinc-200/60 bg-white/95 px-4 backdrop-blur-md dark:border-white/[0.06] dark:bg-[#141416]/95">
+    <header
+      data-tauri-drag-region
+      className={`sticky top-0 z-10 flex h-11 shrink-0 select-none items-center justify-between border-b border-zinc-200/60 bg-white/95 ${windowControls ? "pl-4 pr-0" : "px-4"} backdrop-blur-md dark:border-white/[0.06] dark:bg-[#141416]/95`}
+    >
       {leftCollapsed && onOpenLeft ? (
         <button
           type="button"
@@ -70,9 +76,10 @@ function SkeletonHeader({
           <PanelLeft className="h-4 w-4" strokeWidth={1.75} />
         </button>
       ) : (
-        <div className="h-4 w-32 animate-pulse rounded bg-zinc-200/70 dark:bg-white/[0.06]" />
+        <div className="pointer-events-none h-4 w-32 animate-pulse rounded bg-zinc-200/70 dark:bg-white/[0.06]" />
       )}
-      {headerRightSlot}
+      <div data-tauri-drag-region className="min-w-0 flex-1 self-stretch" />
+      {windowControls}
     </header>
   );
 }
@@ -81,19 +88,19 @@ function EditorSkeleton({
   widthClass,
   leftCollapsed,
   onOpenLeft,
-  headerRightSlot,
+  windowControls,
 }: {
   widthClass: string;
   leftCollapsed?: boolean;
   onOpenLeft?: () => void;
-  headerRightSlot?: ReactNode;
+  windowControls?: ReactNode;
 }) {
   return (
     <div className="flex min-h-full flex-col">
       <SkeletonHeader
         leftCollapsed={leftCollapsed}
         onOpenLeft={onOpenLeft}
-        headerRightSlot={headerRightSlot}
+        windowControls={windowControls}
       />
       <div className={`mx-auto w-full ${widthClass} px-4 py-10 sm:px-10 sm:py-14 md:px-14`}>
         <div className="h-8 w-56 animate-pulse rounded-md bg-zinc-200/70 dark:bg-white/[0.06]" />
@@ -109,18 +116,18 @@ function EditorSkeleton({
 function TaskViewSkeleton({
   leftCollapsed,
   onOpenLeft,
-  headerRightSlot,
+  windowControls,
 }: {
   leftCollapsed?: boolean;
   onOpenLeft?: () => void;
-  headerRightSlot?: ReactNode;
+  windowControls?: ReactNode;
 }) {
   return (
     <div className="flex min-h-full flex-col">
       <SkeletonHeader
         leftCollapsed={leftCollapsed}
         onOpenLeft={onOpenLeft}
-        headerRightSlot={headerRightSlot}
+        windowControls={windowControls}
       />
       <div className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-8">
         <div className="h-16 w-full animate-pulse rounded-xl bg-zinc-200/70 dark:bg-white/[0.06]" />
@@ -155,9 +162,20 @@ function themeLabel(pref: "system" | "light" | "dark") {
   return "Hệ thống";
 }
 
-export function initShellNotifications(client: MizeClient): void {
+export function initShellNotifications(
+  client: MizeClient,
+  onOpenAiNotifications?: () => void
+): void {
   if (client.getNotificationSnapshot) {
     void useNotifications.getState().refresh();
+  }
+  if (client.consumeTrayOpenNotifications) {
+    void client
+      .consumeTrayOpenNotifications()
+      .then((shouldOpen) => {
+        if (shouldOpen) onOpenAiNotifications?.();
+      })
+      .catch(() => {});
   }
   void client
     .getSettings?.()
@@ -176,13 +194,31 @@ export function shouldHideChatForCapture(
   return captureActive && workspaceView === "page";
 }
 
+export function syncAiNotificationThreadOnOpen(openForNotifications: boolean): void {
+  const notif = useNotifications.getState();
+  if (openForNotifications) {
+    notif.openAiNotifications();
+  } else if (notif.aiThreadOpen && notif.unread.length === 0) {
+    notif.closeAiNotifications();
+  }
+}
+
+export function resetAiNotificationThreadOnClose(): void {
+  if (useNotifications.getState().aiThreadOpen) {
+    useNotifications.getState().closeAiNotifications();
+  }
+}
+
 export function initShellTasks(client: MizeClient): void {
   if (typeof client.listTasks === "function") {
     void useTasks.getState().refresh();
   }
 }
 
-export function buildShellEventHandlers(): MizeEventHandlers {
+export function buildShellEventHandlers(opts?: {
+  onOpenAiNotifications?: () => void;
+  onPrepareClose?: () => void;
+}): MizeEventHandlers {
   return {
     onPagesChanged: () => void usePages.getState().refresh(),
     onSyncStatus: (syncState) => useSync.getState().applyState(syncState),
@@ -193,6 +229,10 @@ export function buildShellEventHandlers(): MizeEventHandlers {
     },
     onNotificationsChanged: () => void useNotifications.getState().refresh(),
     onReminderTriggered: (item) => useNotifications.getState().handleTriggered(item),
+    ...(opts?.onOpenAiNotifications
+      ? { onOpenAiNotifications: opts.onOpenAiNotifications }
+      : {}),
+    ...(opts?.onPrepareClose ? { onPrepareClose: opts.onPrepareClose } : {}),
     onTasksChanged: () => void useTasks.getState().refresh(),
   };
 }
@@ -201,13 +241,16 @@ export interface ShellProps {
   initialViewport?: ViewportMode;
   initialMobileTab?: MobileTab;
   initialLeftOpen?: boolean;
+  forceWindowControls?: boolean;
 }
 
 export function Shell({
   initialViewport = "desktop",
   initialMobileTab = "page",
   initialLeftOpen = true,
+  forceWindowControls,
 }: ShellProps) {
+  const showWindowControls = forceWindowControls ?? isTauriRuntime();
   const { pages, currentId, refresh, select } = usePages();
   const workspaceView = useWorkspaceView((s) => s.view);
   const { pref: themePref, effective: effectiveTheme, setPref: setThemePref } = useTheme();
@@ -228,6 +271,10 @@ export function Shell({
   const persisted = useRef(false);
   const captureActive = useAiCapture((s) => s.active);
   const aiBackgroundBusy = useChatRuntime((s) => hasActiveAiStreams(s.sessions));
+  const unreadReminders = useNotifications((s) => s.unread);
+  const aiPreviewDismissed = useNotifications((s) => s.aiPreviewDismissed);
+  const aiLauncherPreview = selectAiLauncherPreview(unreadReminders, aiPreviewDismissed);
+  const unreadBadge = formatUnreadBadgeCount(aiLauncherPreview.unreadCount);
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
 
@@ -255,6 +302,7 @@ export function Shell({
   useEffect(() => {
     const onOpenSettings = () => openSettings("ai");
     const onOpenAi = () => {
+      useNotifications.getState().closeAiNotifications();
       if (viewportRef.current === "mobile") {
         setMobileTab("ai");
       } else {
@@ -269,6 +317,15 @@ export function Shell({
         setDrawerOpen(false);
       }
     };
+    const onOpenAiNotifications = () => {
+      useNotifications.getState().openAiNotifications();
+      if (viewportRef.current === "mobile") {
+        setMobileTab("ai");
+      } else {
+        window.localStorage.setItem("mize:rightOpen", "1");
+        setRightOpen(true);
+      }
+    };
     window.addEventListener("mize:open-settings", onOpenSettings);
     window.addEventListener("mize:open-ai", onOpenAi);
     window.addEventListener("mize:open-main-view", onOpenMainView);
@@ -276,9 +333,16 @@ export function Shell({
     if (client.getSyncState) {
       void useSync.getState().refresh();
     }
-    initShellNotifications(client);
+    initShellNotifications(client, onOpenAiNotifications);
     initShellTasks(client);
-    const unsubscribe = client.subscribeEvents?.(buildShellEventHandlers());
+    const onPrepareClose = () => {
+      void Promise.resolve(editorRemote.flushSave?.()).finally(() => {
+        void client.signalCloseReady?.();
+      });
+    };
+    const unsubscribe = client.subscribeEvents?.(
+      buildShellEventHandlers({ onOpenAiNotifications, onPrepareClose })
+    );
     return () => {
       window.removeEventListener("mize:open-settings", onOpenSettings);
       window.removeEventListener("mize:open-ai", onOpenAi);
@@ -344,16 +408,37 @@ export function Shell({
 
   const toggleRight = useCallback(() => {
     if (viewport === "mobile") {
-      setMobileTab((t) => (t === "ai" ? "page" : "ai"));
+      const nextTab = mobileTab === "ai" ? "page" : "ai";
+      if (nextTab === "ai") {
+        syncAiNotificationThreadOnOpen(false);
+      } else {
+        resetAiNotificationThreadOnClose();
+      }
+      setMobileTab(nextTab);
       return;
     }
-    setRightOpen((v) => {
-      window.localStorage.setItem("mize:rightOpen", v ? "0" : "1");
-      return !v;
-    });
+    const nextOpen = !rightOpen;
+    if (nextOpen) {
+      syncAiNotificationThreadOnOpen(false);
+    } else {
+      resetAiNotificationThreadOnClose();
+    }
+    window.localStorage.setItem("mize:rightOpen", nextOpen ? "1" : "0");
+    setRightOpen(nextOpen);
+  }, [viewport, mobileTab, rightOpen]);
+
+  const openAiToNotifications = useCallback(() => {
+    useNotifications.getState().openAiNotifications();
+    if (viewport === "mobile") {
+      setMobileTab("ai");
+      return;
+    }
+    window.localStorage.setItem("mize:rightOpen", "1");
+    setRightOpen(true);
   }, [viewport]);
 
   const closeAi = useCallback(() => {
+    resetAiNotificationThreadOnClose();
     if (viewport === "mobile") {
       setMobileTab("page");
       return;
@@ -369,9 +454,7 @@ export function Shell({
         rightOpen &&
         !settingsOpen &&
         !paletteOpen &&
-        !captureActive &&
-        !useNotifications.getState().bellOpen &&
-        useNotifications.getState().missedPopup.length === 0
+        !captureActive
       ) {
         closeAi();
         return;
@@ -516,17 +599,28 @@ export function Shell({
   }
 
   function renderSidebarContent(onPickPage?: () => void) {
+    const draggable = !onPickPage;
     return (
       <>
-        <div className="flex h-11 shrink-0 items-center justify-between border-b border-zinc-200/60 px-3 dark:border-white/[0.06]">
-          <div className="flex items-center gap-2">
-            <span className="flex h-5 w-5 items-center justify-center rounded-md bg-zinc-900 text-[11px] font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900">
+        <div
+          data-tauri-drag-region={draggable ? "" : undefined}
+          className="flex h-11 shrink-0 select-none items-center gap-2 border-b border-zinc-200/60 px-3 dark:border-white/[0.06]"
+        >
+          <div
+            data-tauri-drag-region={draggable ? "" : undefined}
+            className="flex items-center gap-2"
+          >
+            <span className="pointer-events-none flex h-5 w-5 items-center justify-center rounded-md bg-zinc-900 text-[11px] font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900">
               M
             </span>
-            <span className="text-[13px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+            <span className="pointer-events-none text-[13px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
               Mize
             </span>
           </div>
+          <div
+            data-tauri-drag-region={draggable ? "" : undefined}
+            className="min-w-0 flex-1 self-stretch"
+          />
           <div className="flex items-center gap-0.5">
             <button
               type="button"
@@ -582,7 +676,14 @@ export function Shell({
 
   function renderMainContent() {
     const leftCollapsed = viewport === "desktop" && !leftOpen;
-    const bellSlot = viewport === "desktop" ? <NotificationBell /> : undefined;
+    const desktopWindowControls =
+      viewport === "desktop" && showWindowControls ? (
+        <WindowControls forceShow={forceWindowControls} />
+      ) : undefined;
+    const desktopWindowControlsWithDivider =
+      viewport === "desktop" && showWindowControls ? (
+        <WindowControls showDivider forceShow={forceWindowControls} />
+      ) : undefined;
 
     if (workspaceView === "today") {
       return (
@@ -591,14 +692,14 @@ export function Shell({
             <TaskViewSkeleton
               leftCollapsed={leftCollapsed}
               onOpenLeft={toggleLeft}
-              headerRightSlot={bellSlot}
+              windowControls={desktopWindowControls}
             />
           }
         >
           <LazyTodayView
             leftCollapsed={leftCollapsed}
             onOpenLeft={toggleLeft}
-            headerRightSlot={bellSlot}
+            windowControls={desktopWindowControls}
           />
         </Suspense>
       );
@@ -611,14 +712,14 @@ export function Shell({
             <TaskViewSkeleton
               leftCollapsed={leftCollapsed}
               onOpenLeft={toggleLeft}
-              headerRightSlot={bellSlot}
+              windowControls={desktopWindowControls}
             />
           }
         >
           <LazyCalendarView
             leftCollapsed={leftCollapsed}
             onOpenLeft={toggleLeft}
-            headerRightSlot={bellSlot}
+            windowControls={desktopWindowControlsWithDivider}
           />
         </Suspense>
       );
@@ -632,7 +733,7 @@ export function Shell({
             widthClass={skeletonWidthClass}
             leftCollapsed={leftCollapsed}
             onOpenLeft={toggleLeft}
-            headerRightSlot={bellSlot}
+            windowControls={desktopWindowControls}
           />
         );
       }
@@ -643,7 +744,7 @@ export function Shell({
               widthClass={skeletonWidthClass}
               leftCollapsed={leftCollapsed}
               onOpenLeft={toggleLeft}
-              headerRightSlot={bellSlot}
+              windowControls={desktopWindowControls}
             />
           }
         >
@@ -652,20 +753,17 @@ export function Shell({
             pageId={current.id}
             leftCollapsed={leftCollapsed}
             onOpenLeft={toggleLeft}
-            headerRightSlot={bellSlot}
+            windowControls={desktopWindowControlsWithDivider}
           />
         </Suspense>
       );
     }
     return (
       <div className="flex h-full flex-col">
-        {viewport === "desktop" && (
+        {viewport === "desktop" && (!leftOpen || showWindowControls) && (
           <div
-            className={`flex h-11 shrink-0 items-center justify-between px-4 ${
-              !leftOpen
-                ? "border-b border-zinc-200/60 bg-white/95 dark:border-white/[0.06] dark:bg-[#141416]/95"
-                : ""
-            }`}
+            data-tauri-drag-region
+            className={`flex h-11 shrink-0 select-none items-center justify-between border-b border-zinc-200/60 bg-white/95 ${desktopWindowControls ? "pl-4 pr-0" : "px-4"} dark:border-white/[0.06] dark:bg-[#141416]/95`}
           >
             {!leftOpen ? (
               <button
@@ -680,7 +778,8 @@ export function Shell({
             ) : (
               <div />
             )}
-            <NotificationBell />
+            <div data-tauri-drag-region className="min-w-0 flex-1 self-stretch" />
+            {desktopWindowControls}
           </div>
         )}
         <div className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center px-6 py-16 text-center">
@@ -721,28 +820,95 @@ export function Shell({
 
   function renderFloatingAi() {
     if (!rightOpen) {
+      const previewText = aiLauncherPreview.latest
+        ? formatReminderPreviewLine(aiLauncherPreview.latest)
+        : "";
+      const extraCount =
+        aiLauncherPreview.unreadCount > 1 ? aiLauncherPreview.unreadCount - 1 : 0;
+
       return (
         <div className="fixed bottom-5 right-6 z-20 flex items-center gap-2">
+          {aiLauncherPreview.showBubble && aiLauncherPreview.latest && (
+            <div className="flex max-w-[260px] items-center gap-1.5 rounded-full border border-red-200/90 bg-white/95 py-1.5 pl-2.5 pr-1.5 text-xs shadow-[0_10px_30px_-8px_rgba(239,68,68,0.35)] backdrop-blur-md dark:border-red-500/35 dark:bg-[#1c1c21]/95">
+              <button
+                type="button"
+                onClick={openAiToNotifications}
+                title={previewText}
+                className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium text-zinc-800 transition hover:text-red-600 dark:text-zinc-100 dark:hover:text-red-300"
+              >
+                <span className="h-2 w-2 shrink-0 rounded-full bg-red-500" />
+                <span className="truncate">{previewText}</span>
+                {extraCount > 0 && (
+                  <span className="shrink-0 rounded-full bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-600 dark:bg-red-500/20 dark:text-red-300">
+                    +{extraCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => useNotifications.getState().dismissAiPreview()}
+                aria-label="Ẩn xem trước thông báo"
+                title="Ẩn xem trước"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/[0.1] dark:hover:text-zinc-200"
+              >
+                <X className="h-3 w-3" strokeWidth={2} />
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
-            onClick={toggleRight}
-            aria-label={aiBackgroundBusy ? "Mở Trợ lý AI (đang trả lời nền)" : "Mở Trợ lý AI"}
-            title={aiBackgroundBusy ? "Mize AI đang trả lời… (Ctrl/Cmd+J)" : "Trợ lý AI (Ctrl/Cmd+J)"}
+            onClick={() => {
+              if (aiLauncherPreview.unreadCount > 0) {
+                openAiToNotifications();
+              } else {
+                toggleRight();
+              }
+            }}
+            aria-label={
+              unreadBadge
+                ? `Mở Thông báo nhắc hẹn (${aiLauncherPreview.unreadCount} chưa đọc)`
+                : aiBackgroundBusy
+                  ? "Mở Trợ lý AI (đang trả lời nền)"
+                  : "Mở Trợ lý AI"
+            }
+            title={
+              unreadBadge
+                ? `Có ${aiLauncherPreview.unreadCount} nhắc hẹn mới — bấm để mở trong Mize AI`
+                : aiBackgroundBusy
+                  ? "Mize AI đang trả lời… (Ctrl/Cmd+J)"
+                  : "Trợ lý AI (Ctrl/Cmd+J)"
+            }
             className="group relative flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 via-violet-500 to-purple-600 text-white shadow-[0_8px_24px_-4px_rgba(99,102,241,0.5)] ring-1 ring-white/25 transition-all duration-200 hover:scale-105 hover:shadow-[0_12px_28px_-4px_rgba(99,102,241,0.65)] active:scale-95 dark:ring-white/15"
           >
             <Sparkles className="h-5 w-5" strokeWidth={1.85} />
-            {aiBackgroundBusy && (
+            {unreadBadge ? (
               <span
-                aria-hidden="true"
-                className="absolute right-0.5 top-0.5 flex h-3 w-3 items-center justify-center"
+                data-testid="ai-unread-badge"
+                className="absolute -right-1 -top-1 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white dark:ring-[#141416]"
               >
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-300 opacity-75" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-white dark:ring-[#16161a]" />
+                {unreadBadge}
+              </span>
+            ) : (
+              aiBackgroundBusy && (
+                <span
+                  aria-hidden="true"
+                  className="absolute right-0.5 top-0.5 flex h-3 w-3 items-center justify-center"
+                >
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-300 opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-white dark:ring-[#16161a]" />
+                </span>
+              )
+            )}
+            {!aiLauncherPreview.showBubble && (
+              <span className="pointer-events-none absolute right-14 whitespace-nowrap rounded-lg border border-zinc-200/80 bg-white/95 px-2.5 py-1 text-[11.5px] font-medium text-zinc-700 opacity-0 shadow-soft backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100 dark:border-white/[0.1] dark:bg-[#1c1c21]/95 dark:text-zinc-200">
+                {unreadBadge
+                  ? `${aiLauncherPreview.unreadCount} nhắc hẹn mới`
+                  : aiBackgroundBusy
+                    ? "Mize AI đang trả lời… · Ctrl+J"
+                    : "Mize AI · Ctrl+J"}
               </span>
             )}
-            <span className="pointer-events-none absolute right-14 whitespace-nowrap rounded-lg border border-zinc-200/80 bg-white/95 px-2.5 py-1 text-[11.5px] font-medium text-zinc-700 opacity-0 shadow-soft backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100 dark:border-white/[0.1] dark:bg-[#1c1c21]/95 dark:text-zinc-200">
-              {aiBackgroundBusy ? "Mize AI đang trả lời… · Ctrl+J" : "Mize AI · Ctrl+J"}
-            </span>
           </button>
         </div>
       );
@@ -783,7 +949,6 @@ export function Shell({
         )}
         <SyncConflictModal />
         <SyncSecretWarningModal />
-        <NotificationOverlays />
         {paletteOpen && (
           <CommandPalette
             onClose={() => setPaletteOpen(false)}
@@ -836,9 +1001,22 @@ export function Shell({
   if (viewport === "mobile") {
     return (
       <div className="flex h-screen w-full flex-col overflow-x-hidden bg-white dark:bg-[#141416]">
-        <header className="flex h-11 shrink-0 items-center justify-between border-b border-zinc-200/60 bg-white/95 px-3 dark:border-white/[0.06] dark:bg-[#141416]/95">
-          <span className="text-xs font-semibold tracking-tight text-zinc-700 dark:text-zinc-200">Mize</span>
-          <span className="min-w-0 flex-1 truncate px-2 text-center text-[13px] font-medium text-zinc-800 dark:text-zinc-100">
+        <header
+          data-tauri-drag-region
+          className={`flex h-11 shrink-0 select-none items-center justify-between border-b border-zinc-200/60 bg-white/95 ${showWindowControls ? "pl-3 pr-0" : "px-3"} dark:border-white/[0.06] dark:bg-[#141416]/95`}
+        >
+          <div data-tauri-drag-region className="flex items-center gap-1.5">
+            <span className="pointer-events-none flex h-5 w-5 items-center justify-center rounded-md bg-zinc-900 text-[10px] font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900">
+              M
+            </span>
+            <span className="pointer-events-none text-xs font-semibold tracking-tight text-zinc-700 dark:text-zinc-200">
+              Mize
+            </span>
+          </div>
+          <span
+            data-tauri-drag-region
+            className="min-w-0 flex-1 truncate px-2 text-center text-[13px] font-medium text-zinc-800 dark:text-zinc-100"
+          >
             {mobileTab === "tree" ? "Cây trang" : mobileTab === "ai" ? "Trợ lý AI" : mainViewTitle}
           </span>
           <div className="flex items-center gap-1">
@@ -858,8 +1036,8 @@ export function Shell({
             >
               <Settings className="h-4 w-4" strokeWidth={1.75} />
             </button>
-            <NotificationBell size="md" />
           </div>
+          {showWindowControls && <WindowControls showDivider forceShow={forceWindowControls} />}
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto">
           {mobileTab === "tree" && (
@@ -891,7 +1069,14 @@ export function Shell({
             <button
               key={tab.id}
               type="button"
-              onClick={() => setMobileTab(tab.id)}
+              onClick={() => {
+                if (tab.id === "ai") {
+                  syncAiNotificationThreadOnOpen(aiLauncherPreview.unreadCount > 0);
+                } else if (mobileTab === "ai") {
+                  resetAiNotificationThreadOnClose();
+                }
+                setMobileTab(tab.id);
+              }}
               aria-current={mobileTab === tab.id ? "page" : undefined}
               className={`min-h-[44px] py-2 font-medium transition ${
                 mobileTab === tab.id
@@ -901,8 +1086,16 @@ export function Shell({
             >
               <span className="inline-flex items-center gap-1">
                 <span>{tab.label}</span>
-                {tab.id === "ai" && aiBackgroundBusy && mobileTab !== "ai" && (
-                  <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                {tab.id === "ai" && unreadBadge ? (
+                  <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white">
+                    {unreadBadge}
+                  </span>
+                ) : (
+                  tab.id === "ai" &&
+                  aiBackgroundBusy &&
+                  mobileTab !== "ai" && (
+                    <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                  )
                 )}
               </span>
             </button>
@@ -916,7 +1109,10 @@ export function Shell({
   if (viewport === "tablet") {
     return (
       <div className="relative flex h-screen w-full flex-col overflow-x-hidden bg-white dark:bg-[#141416]">
-        <header className="flex h-11 shrink-0 items-center justify-between border-b border-zinc-200/60 bg-white/95 px-3 dark:border-white/[0.06] dark:bg-[#141416]/95">
+        <header
+          data-tauri-drag-region
+          className={`flex h-11 shrink-0 select-none items-center justify-between border-b border-zinc-200/60 bg-white/95 ${showWindowControls ? "pl-3 pr-0" : "px-3"} dark:border-white/[0.06] dark:bg-[#141416]/95`}
+        >
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
@@ -926,16 +1122,21 @@ export function Shell({
             <PanelLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
             Cây
           </button>
-          <span className="truncate px-3 text-[13px] font-medium text-zinc-700 dark:text-zinc-200">
+          <span
+            data-tauri-drag-region
+            className="min-w-0 flex-1 truncate px-3 text-center text-[13px] font-medium text-zinc-700 dark:text-zinc-200"
+          >
             {workspaceView === "today"
               ? "Hôm nay"
               : workspaceView === "calendar"
                 ? "Lịch"
                 : current?.title ?? "Mize"}
           </span>
-          <div className="flex min-w-[2.5rem] items-center justify-end">
-            <NotificationBell />
-          </div>
+          {showWindowControls ? (
+            <WindowControls forceShow={forceWindowControls} />
+          ) : (
+            <div className="min-w-[2.5rem]" />
+          )}
         </header>
         <main className="min-h-0 flex-1 overflow-y-auto">{renderMainContent()}</main>
         {drawerOpen && (

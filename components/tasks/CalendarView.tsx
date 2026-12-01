@@ -112,17 +112,17 @@ export function buildCalendarReschedulePatch(
 export interface CalendarViewProps {
   leftCollapsed?: boolean;
   onOpenLeft?: () => void;
-  headerRightSlot?: ReactNode;
   initialMode?: "month" | "week";
   initialPickerOpen?: boolean;
+  windowControls?: ReactNode;
 }
 
 export function CalendarView({
   leftCollapsed = false,
   onOpenLeft,
-  headerRightSlot,
   initialMode = "month",
   initialPickerOpen = false,
+  windowControls,
 }: CalendarViewProps) {
   const tasks = useTasks((s) => s.tasks);
   const error = useTasks((s) => s.error);
@@ -530,7 +530,10 @@ export function CalendarView({
 
   return (
     <div className="flex min-h-full flex-col">
-      <header className="sticky top-0 z-10 flex h-11 shrink-0 items-center gap-2 border-b border-zinc-200/60 bg-white/95 px-4 text-xs text-zinc-500 backdrop-blur-md dark:border-white/[0.06] dark:bg-[#141416]/95 dark:text-zinc-400">
+      <header
+        data-tauri-drag-region
+        className={`sticky top-0 z-10 flex h-11 shrink-0 select-none items-center gap-2 border-b border-zinc-200/60 bg-white/95 ${windowControls ? "pl-4 pr-0" : "px-4"} text-xs text-zinc-500 backdrop-blur-md dark:border-white/[0.06] dark:bg-[#141416]/95 dark:text-zinc-400`}
+      >
         {leftCollapsed && onOpenLeft && (
           <button
             type="button"
@@ -602,7 +605,7 @@ export function CalendarView({
           </button>
         </div>
 
-        <div className="min-w-0 flex-1" />
+        <div data-tauri-drag-region className="min-w-0 flex-1 self-stretch" />
 
         <div
           role="group"
@@ -634,8 +637,7 @@ export function CalendarView({
             Tuần
           </button>
         </div>
-
-        {headerRightSlot}
+        {windowControls}
       </header>
 
       {pickerOverlay &&

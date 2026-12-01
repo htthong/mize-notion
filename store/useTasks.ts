@@ -23,6 +23,7 @@ interface TasksStore {
 }
 
 let refreshSeq = 0;
+let latestRefreshPromise: Promise<void> | null = null;
 
 /** Copies only defined patch keys while keeping explicit `null` values intact. */
 function buildUpdateTaskPatch(patch: UpdateTaskInput): UpdateTaskInput {
@@ -31,6 +32,7 @@ function buildUpdateTaskPatch(patch: UpdateTaskInput): UpdateTaskInput {
   if (patch.dueDate !== undefined) clean.dueDate = patch.dueDate;
   if (patch.dueTime !== undefined) clean.dueTime = patch.dueTime;
   if (patch.reminderAt !== undefined) clean.reminderAt = patch.reminderAt;
+  if (patch.repeat !== undefined) clean.repeat = patch.repeat;
   if (patch.pageId !== undefined) clean.pageId = patch.pageId;
   if (patch.notes !== undefined) clean.notes = patch.notes;
   if (patch.status !== undefined) clean.status = patch.status;
@@ -42,21 +44,44 @@ export const useTasks = create<TasksStore>((set, get) => ({
   loading: false,
   error: null,
 
-  refresh: async () => {
+  refresh: () => {
     const seq = ++refreshSeq;
-    set({ loading: true, error: null });
-    try {
-      const items = await getMizeClient().listTasks();
-      if (seq !== refreshSeq) return;
-      set({ tasks: items, loading: false });
-    } catch (e) {
-      if (seq !== refreshSeq) return;
-      set({
-        loading: false,
-        error:
-          e instanceof Error ? e.message : "Không tải được danh sách công việc",
-      });
-    }
+    let run!: Promise<void>;
+    run = (async () => {
+      set({ loading: true, error: null });
+      try {
+        const items = await getMizeClient().listTasks();
+        if (seq !== refreshSeq) {
+          const pending = latestRefreshPromise;
+          if (pending && pending !== run) {
+            await pending;
+          }
+          return;
+        }
+        set({ tasks: items, loading: false });
+      } catch (e) {
+        if (seq !== refreshSeq) {
+          const pending = latestRefreshPromise;
+          if (pending && pending !== run) {
+            await pending;
+          }
+          return;
+        }
+        set({
+          loading: false,
+          error:
+            e instanceof Error
+              ? e.message
+              : "Không tải được danh sách công việc",
+        });
+      } finally {
+        if (latestRefreshPromise === run) {
+          latestRefreshPromise = null;
+        }
+      }
+    })();
+    latestRefreshPromise = run;
+    return run;
   },
 
   createTask: async (input) => {
