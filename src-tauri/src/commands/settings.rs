@@ -201,6 +201,8 @@ mod win_shell {
     pub fn open_url(url: &str) -> Result<(), String> {
         let op = to_wide("open");
         let target = to_wide(url);
+        // SAFETY: `op` and `target` are valid NUL-terminated UTF-16 buffers (`to_wide`) kept alive
+        // for the synchronous `ShellExecuteW` call; null pointers are valid for unused parameters.
         let rc = unsafe {
             ShellExecuteW(
                 std::ptr::null_mut(),
@@ -243,6 +245,8 @@ mod win_dwm {
         // COLORREF uses 0x00BBGGRR: #141416 -> 0x00161414, #FFFFFF -> 0x00FFFFFF.
         let caption_color: u32 = if is_dark { 0x0016_1414 } else { 0x00FF_FFFF };
         let text_color: u32 = if is_dark { 0x00F5_F4F4 } else { 0x001B_1818 };
+        // SAFETY: `raw_hwnd` comes from a live `WebviewWindow`, and each pointer references a
+        // valid stack-allocated `u32` whose byte length matches `size_of::<u32>()` for attributes 20, 35, 36.
         unsafe {
             DwmSetWindowAttribute(
                 raw_hwnd,

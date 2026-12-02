@@ -12,7 +12,7 @@ use mize_domain::{DomainError, TaskFilter, TaskIndexCache, TaskItem, TaskRepeat,
 
 use crate::fs_tasks::list_task_files_sync;
 
-use super::{db_err, SqliteIndexCache};
+use super::{db_err, lock_conn, SqliteIndexCache};
 
 const TASK_COLUMNS: &str =
     "id, file_name, title, status, due_date, due_time, reminder_at, repeat, page_id, notes, completed_at, created_at, updated_at";
@@ -228,7 +228,7 @@ impl TaskIndexCache for SqliteIndexCache {
             };
             let sql = format!("SELECT {TASK_COLUMNS} FROM tasks{where_sql} {TASK_ORDER_BY}");
 
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             let mut stmt = guard.prepare(&sql).map_err(db_err)?;
             let rows = stmt
                 .query_map(params_from_iter(bind), read_raw_task_row)
@@ -247,7 +247,7 @@ impl TaskIndexCache for SqliteIndexCache {
         let conn = self.conn.clone();
         let tid = id.to_string();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             let sql = format!("SELECT {TASK_COLUMNS} FROM tasks WHERE id = ?1");
             let raw = guard
                 .query_row(&sql, params![tid], read_raw_task_row)
@@ -264,7 +264,7 @@ impl TaskIndexCache for SqliteIndexCache {
         let item = item.clone();
         let title_folded = fold_vi(&item.title);
         tokio::task::spawn_blocking(move || {
-            let mut guard = conn.lock().unwrap();
+            let mut guard = lock_conn(&conn);
             let tx = guard.transaction().map_err(db_err)?;
             // If another id previously owned this file_name, replace it cleanly.
             tx.execute(
@@ -319,7 +319,7 @@ impl TaskIndexCache for SqliteIndexCache {
         let conn = self.conn.clone();
         let tid = id.to_string();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             let deleted = guard
                 .execute("DELETE FROM tasks WHERE id = ?1", params![tid])
                 .map_err(db_err)?;
@@ -335,7 +335,7 @@ impl TaskIndexCache for SqliteIndexCache {
         tokio::task::spawn_blocking(move || {
             let scanned = scan_tasks_on_disk(&root);
             let count = scanned.len();
-            let mut guard = conn.lock().unwrap();
+            let mut guard = lock_conn(&conn);
             let tx = guard.transaction().map_err(db_err)?;
             replace_tasks_in_tx(&tx, &scanned)?;
             tx.commit().map_err(db_err)?;

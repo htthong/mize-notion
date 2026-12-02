@@ -9,7 +9,7 @@ use mize_domain::frontmatter::parse_main;
 use mize_domain::text::{fold_vi, make_snippet, normalize_whitespace};
 use mize_domain::{DomainError, FullTextHit, MatchIn, PageMeta};
 
-use super::db_err;
+use super::{db_err, lock_conn};
 
 pub(crate) fn build_fts_query(folded_query: &str) -> Option<String> {
     let tokens: Vec<String> = folded_query
@@ -41,7 +41,7 @@ pub(crate) async fn search_full_text_impl(
 
     tokio::task::spawn_blocking(move || {
         let candidate_ids: Vec<String> = {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             let mut ids = Vec::new();
             let mut seen = HashSet::new();
             let cand_cap = (limit * 4).max(50) as i64;
@@ -95,7 +95,7 @@ pub(crate) async fn search_full_text_impl(
         }
 
         let metas: Vec<PageMeta> = {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             let mut out = Vec::with_capacity(candidate_ids.len());
             let mut stmt = guard
                 .prepare(

@@ -5,7 +5,7 @@ use rusqlite::{params, OptionalExtension};
 
 use mize_domain::{ChatMessageRecord, ChatSessionSummary, DomainError};
 
-use super::{db_err, SqliteIndexCache};
+use super::{db_err, lock_conn, SqliteIndexCache};
 
 impl SqliteIndexCache {
     pub async fn load_chat_history(
@@ -15,7 +15,7 @@ impl SqliteIndexCache {
         let conn = self.conn.clone();
         let pid = page_id.to_string();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             let mut stmt = guard
                 .prepare(
                     "SELECT id, role, payload_json, created_at
@@ -53,7 +53,7 @@ impl SqliteIndexCache {
         let pid = page_id.to_string();
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         tokio::task::spawn_blocking(move || {
-            let mut guard = conn.lock().unwrap();
+            let mut guard = lock_conn(&conn);
             let tx = guard.transaction().map_err(db_err)?;
             if messages.is_empty() {
                 tx.execute("DELETE FROM chat_threads WHERE page_id = ?1", params![pid])
@@ -104,7 +104,7 @@ impl SqliteIndexCache {
         let conn = self.conn.clone();
         let ctx = context_key.map(str::to_string);
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             let mut out = Vec::new();
             if let Some(key) = ctx {
                 let mut stmt = guard
@@ -169,7 +169,7 @@ impl SqliteIndexCache {
         let conn = self.conn.clone();
         let sid = session_id.to_string();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             let mut stmt = guard
                 .prepare(
                     "SELECT id, role, payload_json, created_at
@@ -215,7 +215,7 @@ impl SqliteIndexCache {
         };
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         tokio::task::spawn_blocking(move || {
-            let mut guard = conn.lock().unwrap();
+            let mut guard = lock_conn(&conn);
             let tx = guard.transaction().map_err(db_err)?;
             if messages.is_empty() {
                 tx.execute("DELETE FROM chat_sessions WHERE id = ?1", params![sid])
@@ -310,7 +310,7 @@ impl SqliteIndexCache {
         let conn = self.conn.clone();
         let sid = session_id.to_string();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             guard
                 .execute("DELETE FROM chat_sessions WHERE id = ?1", params![sid])
                 .map_err(db_err)?;

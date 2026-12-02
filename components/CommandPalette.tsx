@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { CalendarDays, Crop, LayoutTemplate, Moon, Plus, Search, Settings, Sparkles, Sun } from "lucide-react";
 import { getMizeClient, type FullTextHit } from "@/src/client";
+import { recentPages } from "@/lib/pages/selectors";
 import { usePages } from "@/store/usePages";
 import { PageIcon } from "./PageIcon";
 
@@ -105,10 +106,9 @@ export function CommandPalette({
   const items: PaletteItem[] = useMemo(() => {
     const trimmed = q.trim();
     if (!trimmed) {
-      const recent: PaletteItem[] = Object.values(pages)
-        .sort((a, b) => b.updated.localeCompare(a.updated))
-        .slice(0, 6)
-        .map((p) => ({
+      const recent: PaletteItem[] = recentPages(pages, 6, {
+        includeTemplates: true,
+      }).map((p) => ({
           kind: "page",
           id: p.id,
           title: p.title,

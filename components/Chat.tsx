@@ -44,6 +44,7 @@ import { useTasks } from "@/store/useTasks";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
 import { isSessionBusy, useChatRuntime } from "@/store/useChatRuntime";
 import { editorRemote } from "@/lib/editor/editorRemote";
+import { readUiStorage, writeUiStorage } from "@/lib/ui-storage";
 import {
   getMizeClient,
   type ChatSessionSummary,
@@ -300,10 +301,9 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
   const [expandedActivities, setExpandedActivities] = useState<Set<string>>(new Set());
   const [pendingFiles, setPendingFiles] = useState<PreparedAttachment[]>([]);
   const [pendingQuote, setPendingQuote] = useState<string | null>(null);
-  const [reviewEdits, setReviewEdits] = useState<boolean>(() => {
-    if (typeof window === "undefined") return false;
-    return window.localStorage.getItem("mize:reviewEdits") === "1";
-  });
+  const [reviewEdits, setReviewEdits] = useState<boolean>(
+    () => readUiStorage("mize:reviewEdits") === "1"
+  );
   const reviewEditsRef = useRef(reviewEdits);
   reviewEditsRef.current = reviewEdits;
   const [processingFiles, setProcessingFiles] = useState(0);
@@ -2351,9 +2351,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
                   onClick={() => {
                     setReviewEdits((prev) => {
                       const next = !prev;
-                      if (typeof window !== "undefined") {
-                        window.localStorage.setItem("mize:reviewEdits", next ? "1" : "0");
-                      }
+                      writeUiStorage("mize:reviewEdits", next ? "1" : "0");
                       return next;
                     });
                   }}

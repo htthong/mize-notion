@@ -39,7 +39,7 @@ impl TauriDocumentRenderer {
 
     pub fn complete_render(&self, request_id: &str, outcome: RenderOutcome) {
         let sender = {
-            let mut guard = self.pending.lock().unwrap();
+            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             guard.remove(request_id)
         };
         if let Some(tx) = sender {
@@ -56,7 +56,7 @@ impl DocumentRenderPort for TauriDocumentRenderer {
     ) -> Result<RenderedDocumentImage, DomainError> {
         let (tx, rx) = oneshot::channel();
         {
-            let mut guard = self.pending.lock().unwrap();
+            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             guard.insert(req.request_id.clone(), tx);
         }
         let _cleanup = PendingGuard {

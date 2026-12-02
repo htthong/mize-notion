@@ -67,3 +67,36 @@ export function backlinksOf(idx: IndexShape, pageId: string): PageMeta[] {
     .filter((p) => p.id !== pageId && p.linksOut.includes(pageId))
     .sort((a, b) => a.title.localeCompare(b.title, "vi"));
 }
+
+export interface RecentPagesOptions {
+  includeTemplates?: boolean;
+}
+
+/** Returns pages sorted by `updated` desc (then title/id), excluding templates unless requested. */
+export function recentPages(
+  pages: Record<string, PageMeta>,
+  limit: number,
+  options: RecentPagesOptions = {}
+): PageMeta[] {
+  if (limit <= 0) return [];
+  const includeTemplates = options.includeTemplates ?? false;
+  return Object.values(pages)
+    .filter((p) => includeTemplates || !p.isTemplate)
+    .sort(
+      (a, b) =>
+        b.updated.localeCompare(a.updated) ||
+        a.title.localeCompare(b.title, "vi") ||
+        a.id.localeCompare(b.id)
+    )
+    .slice(0, limit);
+}
+
+/** Resolves a safe display context label (`Mẫu của tôi`, `Gốc`, parent title, or `Orphan`) without raw IDs. */
+export function recentPageContextLabel(
+  page: PageMeta,
+  pages: Record<string, PageMeta>
+): string {
+  if (page.isTemplate) return "Mẫu của tôi";
+  if (!page.parentId || page.parentId === "root") return "Gốc";
+  return pages[page.parentId]?.title ?? "Orphan";
+}

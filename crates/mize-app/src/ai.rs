@@ -340,7 +340,7 @@ impl MizeApp {
 
         let (tx, rx) = tokio::sync::watch::channel(false);
         {
-            let mut guard = self.active_chats.lock().unwrap();
+            let mut guard = self.active_chats.lock().unwrap_or_else(|e| e.into_inner());
             guard.insert(run_id.clone(), tx);
         }
 
@@ -353,7 +353,7 @@ impl MizeApp {
         let res = run_chat_stream(self, &cfg, request, rx, emit).await;
 
         {
-            let mut guard = self.active_chats.lock().unwrap();
+            let mut guard = self.active_chats.lock().unwrap_or_else(|e| e.into_inner());
             guard.remove(&run_id);
         }
 
@@ -362,7 +362,7 @@ impl MizeApp {
 
     pub fn abort_ai_chat(&self, run_id: &str) {
         let tx = {
-            let guard = self.active_chats.lock().unwrap();
+            let guard = self.active_chats.lock().unwrap_or_else(|e| e.into_inner());
             guard.get(run_id).cloned()
         };
         if let Some(sender) = tx {

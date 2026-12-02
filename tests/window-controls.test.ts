@@ -47,7 +47,8 @@ vi.mock("zustand", async () => {
 });
 
 import { Shell } from "../components/Shell";
-import { WindowControls, createTauriWindowActions } from "../components/WindowControls";
+import { WindowControls } from "../components/WindowControls";
+import { createTauriWindowActions } from "../src/client";
 import { CalendarView } from "../components/tasks/CalendarView";
 import { TodayView } from "../components/tasks/TodayView";
 import type { PageMeta } from "../lib/pages/types";

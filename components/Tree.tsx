@@ -29,6 +29,8 @@ import { getMizeClient } from "@/src/client";
 import {
   canReparent,
   orphanRegularPages,
+  recentPageContextLabel,
+  recentPages,
   regularTreeChildren,
   templatePages,
   validParentCandidates,
@@ -41,8 +43,12 @@ import {
   extractDraggedPageId,
 } from "@/lib/drag-drop";
 import type { IndexShape, PageMeta, TrashEntry } from "@/lib/pages/types";
+import { readUiStorage, writeUiStorage } from "@/lib/ui-storage";
 import { PageIcon } from "./PageIcon";
 import type { TemplatePickerRequest } from "./TemplatePickerModal";
+
+const TREE_RECENT_OPEN_KEY = "mize:treeRecentOpen";
+const TREE_RECENT_LIMIT = 5;
 
 export interface TreeProps {
   onSelect?: (id: string) => void;
@@ -54,6 +60,7 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
   const { pages, trash, currentId, loading, error, refresh, select } = usePages();
   const tasks = useTasks((s) => s.tasks);
   const workspaceView = useWorkspaceView((s) => s.view);
+  const [recentOpen, setRecentOpen] = useState(true);
   const [templatesOpen, setTemplatesOpen] = useState(true);
   const [tasksSectionOpen, setTasksSectionOpen] = useState(true);
   const [q, setQ] = useState("");
@@ -99,6 +106,11 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
   }, [refresh]);
 
   useEffect(() => {
+    const raw = readUiStorage(TREE_RECENT_OPEN_KEY);
+    if (raw === "0") setRecentOpen(false);
+  }, []);
+
+  useEffect(() => {
     const t = setTimeout(() => setDebouncedQ(q), 300);
     return () => clearTimeout(t);
   }, [q]);
@@ -132,6 +144,7 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
     }
   }, [draggingId, pages, clearDragState]);
 
+  const recent = useMemo(() => recentPages(pages, TREE_RECENT_LIMIT), [pages]);
   const roots = useMemo(() => regularTreeChildren(idx, "root"), [idx]);
   const orphans = useMemo(() => orphanRegularPages(pages), [pages]);
   const customTemplates = useMemo(() => templatePages(pages), [pages]);
@@ -141,6 +154,14 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
     [pages]
   );
   const todayCount = useMemo(() => countTodayBadge(tasks, todayYmd()), [tasks]);
+
+  const toggleRecentOpen = () => {
+    setRecentOpen((prev) => {
+      const next = !prev;
+      writeUiStorage(TREE_RECENT_OPEN_KEY, next ? "1" : "0");
+      return next;
+    });
+  };
 
   const toggle = (id: string) =>
     setCollapsed((prev) => {
@@ -760,45 +781,100 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
             </div>
           )
         ) : (
-          <div className="space-y-0.5">
-            <div className="flex items-center justify-between px-2 pb-1">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                Trang
-              </span>
-              {onOpenTemplatePicker && (
+          <>
+            {recent.length > 0 && (
+              <div
+                data-testid="tree-recent"
+                className="mb-2.5 border-b border-zinc-200/70 pb-2 dark:border-white/[0.06]"
+              >
                 <button
                   type="button"
-                  onClick={() => onOpenTemplatePicker({ targetParentId: "root" })}
-                  className="text-[11px] font-medium text-indigo-600 transition hover:underline dark:text-indigo-400"
+                  onClick={toggleRecentOpen}
+                  aria-expanded={recentOpen}
+                  className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[10px] font-semibold uppercase tracking-wider text-zinc-400 transition hover:text-zinc-700 dark:hover:text-zinc-200"
                 >
-                  + Từ mẫu
+                  <ChevronRight
+                    className={`h-3 w-3 shrink-0 transition-transform duration-150 ${recentOpen ? "rotate-90" : ""}`}
+                    strokeWidth={2}
+                  />
+                  <span>Gần đây</span>
                 </button>
-              )}
-            </div>
-            {roots.length === 0 && orphans.length === 0 ? (
-              <p className="px-2.5 pt-1 text-xs leading-relaxed text-zinc-500">
-                Chưa có trang nào. Nhấn <span className="font-semibold">+</span> để tạo trang đầu tiên.
-              </p>
-            ) : (
-              <>
-                {roots.map((p) => renderRow(p, 0))}
-                {orphans.length > 0 && (
-                  <div className="mt-3 pt-2">
-                    <div className="flex items-center gap-1.5 px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
-                      Orphan
-                      <span
-                        className="rounded-full bg-amber-100 px-1.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-300"
-                        aria-label={`${orphans.length} trang mồ côi`}
-                      >
-                        {orphans.length}
-                      </span>
-                    </div>
-                    {orphans.map((p) => renderRow(p, 1))}
+                {recentOpen && (
+                  <div className="mt-0.5 space-y-0.5">
+                    {recent.map((p) => {
+                      const selected = workspaceView === "page" && currentId === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          data-testid="tree-recent-item"
+                          aria-current={selected ? "page" : undefined}
+                          title={`${p.title} · ${recentPageContextLabel(p, pages)}`}
+                          onClick={() => pick(p.id)}
+                          className={`flex h-[30px] w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors ${
+                            selected
+                              ? "bg-black/[0.06] font-medium text-zinc-900 dark:bg-white/[0.08] dark:text-zinc-50"
+                              : "text-zinc-600 hover:bg-black/[0.04] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.05] dark:hover:text-zinc-100"
+                          }`}
+                        >
+                          <span aria-hidden className="flex w-4 shrink-0 items-center justify-center">
+                            <PageIcon
+                              icon={p.icon}
+                              className={`h-3.5 w-3.5 ${
+                                selected
+                                  ? "text-zinc-700 dark:text-zinc-200"
+                                  : "text-zinc-400 dark:text-zinc-500"
+                              }`}
+                            />
+                          </span>
+                          <span className="min-w-0 flex-1 truncate">{p.title}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
-              </>
+              </div>
             )}
-          </div>
+            <div className="space-y-0.5">
+              <div className="flex items-center justify-between px-2 pb-1">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Trang
+                </span>
+                {onOpenTemplatePicker && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenTemplatePicker({ targetParentId: "root" })}
+                    className="text-[11px] font-medium text-indigo-600 transition hover:underline dark:text-indigo-400"
+                  >
+                    + Từ mẫu
+                  </button>
+                )}
+              </div>
+              {roots.length === 0 && orphans.length === 0 ? (
+                <p className="px-2.5 pt-1 text-xs leading-relaxed text-zinc-500">
+                  Chưa có trang nào. Nhấn <span className="font-semibold">+</span> để tạo trang đầu tiên.
+                </p>
+              ) : (
+                <>
+                  {roots.map((p) => renderRow(p, 0))}
+                  {orphans.length > 0 && (
+                    <div className="mt-3 pt-2">
+                      <div className="flex items-center gap-1.5 px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                        Orphan
+                        <span
+                          className="rounded-full bg-amber-100 px-1.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+                          aria-label={`${orphans.length} trang mồ côi`}
+                        >
+                          {orphans.length}
+                        </span>
+                      </div>
+                      {orphans.map((p) => renderRow(p, 1))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </>
         )}
         {!searching && customTemplates.length > 0 && (
           <div className="mt-3 border-t border-zinc-200/70 pt-2 dark:border-white/[0.06]">

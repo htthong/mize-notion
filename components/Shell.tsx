@@ -23,8 +23,8 @@ import { LEFT_DEFAULT, clampLeftWidth } from "@/lib/layout";
 import { formatReminderPreviewLine, formatUnreadBadgeCount } from "@/lib/notifications/format";
 import { pageWidthContainerClass, usePageWidth } from "@/lib/page-width";
 import { nextThemePref, useTheme } from "@/lib/theme";
-import { getMizeClient, type MizeClient, type MizeEventHandlers } from "@/src/client";
-import { isTauriRuntime } from "@/src/client/tauriClient";
+import { readUiStorage, writeUiStorage } from "@/lib/ui-storage";
+import { getMizeClient, isTauriRuntime, type MizeClient, type MizeEventHandlers } from "@/src/client";
 import { selectAiLauncherPreview, useNotifications } from "@/store/useNotifications";
 import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
@@ -33,9 +33,12 @@ import { useWorkspaceView, type WorkspaceViewKind } from "@/store/useWorkspaceVi
 import { useAiCapture } from "@/store/useAiCapture";
 import { hasActiveAiStreams, useChatRuntime } from "@/store/useChatRuntime";
 import { handlePdfRenderRequest } from "@/lib/ai/pdf-renderer";
+import { formatRelativeTimeVi } from "@/lib/ai/chat-history";
 import { editorRemote } from "@/lib/editor/editorRemote";
+import { recentPageContextLabel, recentPages } from "@/lib/pages/selectors";
 import { Chat } from "./Chat";
 import { CommandPalette } from "./CommandPalette";
+import { PageIcon } from "./PageIcon";
 import { SettingsDialog, type SettingsTab } from "./SettingsDialog";
 import { SyncConflictModal } from "./SyncConflictModal";
 import { SyncSecretWarningModal } from "./SyncSecretWarningModal";
@@ -147,6 +150,8 @@ function TaskViewSkeleton({
 
 type ViewportMode = "desktop" | "tablet" | "mobile";
 type MobileTab = "tree" | "page" | "ai";
+
+const WELCOME_RECENT_LIMIT = 6;
 
 function detectViewport(): ViewportMode {
   if (typeof window === "undefined") return "desktop";
@@ -295,9 +300,9 @@ export function Shell({
 
   useEffect(() => {
     setMounted(true);
-    setLeftW(clampLeftWidth(window.localStorage.getItem("mize:leftW")));
-    setLeftOpen(window.localStorage.getItem("mize:leftOpen") !== "0");
-    setRightOpen(window.localStorage.getItem("mize:rightOpen") === "1");
+    setLeftW(clampLeftWidth(readUiStorage("mize:leftW")));
+    setLeftOpen(readUiStorage("mize:leftOpen") !== "0");
+    setRightOpen(readUiStorage("mize:rightOpen") === "1");
 
     const onResize = () => setViewport(detectViewport());
     onResize();
@@ -316,7 +321,7 @@ export function Shell({
       if (viewportRef.current === "mobile") {
         setMobileTab("ai");
       } else {
-        window.localStorage.setItem("mize:rightOpen", "1");
+        writeUiStorage("mize:rightOpen", "1");
         setRightOpen(true);
       }
     };
@@ -332,7 +337,7 @@ export function Shell({
       if (viewportRef.current === "mobile") {
         setMobileTab("ai");
       } else {
-        window.localStorage.setItem("mize:rightOpen", "1");
+        writeUiStorage("mize:rightOpen", "1");
         setRightOpen(true);
       }
     };
@@ -397,7 +402,7 @@ export function Shell({
       return;
     }
     if (!resizingLeft) {
-      window.localStorage.setItem("mize:leftW", String(leftW));
+      writeUiStorage("mize:leftW", String(leftW));
     }
   }, [resizingLeft, leftW]);
 
@@ -411,7 +416,7 @@ export function Shell({
       return;
     }
     setLeftOpen((v) => {
-      window.localStorage.setItem("mize:leftOpen", v ? "0" : "1");
+      writeUiStorage("mize:leftOpen", v ? "0" : "1");
       return !v;
     });
   }, [viewport]);
@@ -433,7 +438,7 @@ export function Shell({
     } else {
       resetAiNotificationThreadOnClose();
     }
-    window.localStorage.setItem("mize:rightOpen", nextOpen ? "1" : "0");
+    writeUiStorage("mize:rightOpen", nextOpen ? "1" : "0");
     setRightOpen(nextOpen);
   }, [viewport, mobileTab, rightOpen]);
 
@@ -443,7 +448,7 @@ export function Shell({
       setMobileTab("ai");
       return;
     }
-    window.localStorage.setItem("mize:rightOpen", "1");
+    writeUiStorage("mize:rightOpen", "1");
     setRightOpen(true);
   }, [viewport]);
 
@@ -453,7 +458,7 @@ export function Shell({
       setMobileTab("page");
       return;
     }
-    window.localStorage.setItem("mize:rightOpen", "0");
+    writeUiStorage("mize:rightOpen", "0");
     setRightOpen(false);
   }, [viewport]);
 
@@ -522,8 +527,10 @@ export function Shell({
         select(meta.id);
         if (viewport === "mobile") setMobileTab("page");
         if (viewport === "tablet") setDrawerOpen(false);
-      } catch {
-        /* ignore */
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Không tạo được trang mới.";
+        console.error("[Shell] createQuickPage failed:", err);
+        usePages.setState({ error: msg });
       }
     },
     [refresh, select, viewport]
@@ -775,8 +782,9 @@ export function Shell({
         </Suspense>
       );
     }
+    const welcomeRecent = recentPages(pages, WELCOME_RECENT_LIMIT);
     return (
-      <div className="flex h-full flex-col">
+      <div className="flex min-h-full flex-col">
         {viewport === "desktop" && (!leftOpen || showWindowControls) && (
           <div
             data-tauri-drag-region
@@ -799,14 +807,14 @@ export function Shell({
             {desktopWindowControls}
           </div>
         )}
-        <div className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center px-6 py-16 text-center">
+        <div className="mx-auto flex w-full max-w-xl flex-1 flex-col items-center justify-center px-6 py-16 text-center">
           <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-zinc-200/80 bg-zinc-50 text-zinc-700 shadow-soft dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200">
             <Sparkles className="h-5 w-5" strokeWidth={1.6} />
           </div>
           <h1 className="mt-4 text-lg font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
             Chào mừng đến với Mize
           </h1>
-          <p className="mt-1.5 text-[13px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+          <p className="mt-1.5 max-w-md text-[13px] leading-relaxed text-zinc-500 dark:text-zinc-400">
             Ghi chú Markdown local-first theo cây thư mục. Chọn một trang bên trái hoặc bắt đầu nhanh bên dưới.
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
@@ -838,6 +846,53 @@ export function Shell({
               </kbd>
             </button>
           </div>
+          {welcomeRecent.length > 0 && (
+            <div data-testid="welcome-recent" className="mt-8 w-full text-left">
+              <div className="mb-2 px-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                Gần đây
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {welcomeRecent.map((p) => {
+                  const contextLabel = recentPageContextLabel(p, pages);
+                  const relTime = formatRelativeTimeVi(p.updated);
+                  const subtitle = relTime ? `${contextLabel} · ${relTime}` : contextLabel;
+                  return (
+                    <button
+                      type="button"
+                      key={p.id}
+                      data-testid="welcome-recent-item"
+                      onClick={() => {
+                        useWorkspaceView.getState().openPage();
+                        select(p.id);
+                        if (viewport === "mobile") setMobileTab("page");
+                        if (viewport === "tablet") setDrawerOpen(false);
+                      }}
+                      className="group flex min-w-0 items-center gap-2.5 rounded-xl border border-zinc-200/80 bg-zinc-50/50 px-3 py-2.5 text-left transition hover:border-zinc-300/90 hover:bg-zinc-100/70 active:scale-[0.99] dark:border-white/[0.08] dark:bg-white/[0.025] dark:hover:border-white/[0.14] dark:hover:bg-white/[0.05]"
+                    >
+                      <span
+                        aria-hidden
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-200/70 bg-white text-zinc-500 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-400"
+                      >
+                        <PageIcon
+                          icon={p.icon}
+                          className="h-3.5 w-3.5"
+                          emojiClassName="text-sm leading-none"
+                        />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[13px] font-medium text-zinc-800 group-hover:text-zinc-950 dark:text-zinc-100 dark:group-hover:text-white">
+                          {p.title}
+                        </div>
+                        <div className="truncate text-[11.5px] text-zinc-400 dark:text-zinc-500">
+                          {subtitle}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     );

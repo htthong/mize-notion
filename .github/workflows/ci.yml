@@ -51,6 +51,9 @@ jobs:
       - name: TypeScript typecheck
         run: npm run typecheck
 
+      - name: Architecture & code guardrails
+        run: npm run check:arch
+
       - name: Frontend unit tests
         run: npm test
 
@@ -59,3 +62,6 @@ jobs:
 
       - name: Rust workspace tests
         run: cargo test --workspace
+
+      - name: Rust workspace clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings

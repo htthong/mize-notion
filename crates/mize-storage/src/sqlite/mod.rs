@@ -7,7 +7,7 @@ mod tasks;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::Connection;
 
@@ -21,6 +21,10 @@ pub struct SqliteIndexCache {
 
 pub(crate) fn db_err(e: rusqlite::Error) -> DomainError {
     DomainError::Io(format!("sqlite error: {e}"))
+}
+
+pub(crate) fn lock_conn(conn: &Mutex<Connection>) -> MutexGuard<'_, Connection> {
+    conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn init_schema(conn: &Connection) -> Result<(), DomainError> {

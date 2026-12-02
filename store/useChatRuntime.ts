@@ -15,7 +15,7 @@ import {
   applyAiStreamEvent,
   type AssistantDraft,
   type ChatBodyOptions,
-} from "@/src/hooks/useMizeChat";
+} from "@/lib/ai/stream-events";
 import { useNotifications } from "@/store/useNotifications";
 import { usePages } from "@/store/usePages";
 import { useTasks } from "@/store/useTasks";
