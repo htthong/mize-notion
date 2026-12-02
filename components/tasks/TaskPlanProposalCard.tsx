@@ -137,7 +137,10 @@ function buildUpdatePatch(item: TaskPlanProposalItem): UpdateTaskInput {
   return patch;
 }
 
-async function restoreDeletedTask(prev: TaskItem, api: TaskUndoApi): Promise<boolean> {
+async function restoreDeletedTaskWithId(
+  prev: TaskItem,
+  api: TaskUndoApi
+): Promise<string | null> {
   const input: CreateTaskInput = {
     title: prev.title,
     dueDate: prev.dueDate,
@@ -148,24 +151,44 @@ async function restoreDeletedTask(prev: TaskItem, api: TaskUndoApi): Promise<boo
     notes: prev.notes,
   };
   const restored = await api.createTask(input);
-  if (!restored) return false;
+  if (!restored) return null;
   if (prev.status === "done") {
     await api.updateTask(restored.id, { status: "done" });
   }
-  return true;
+  return restored.id;
 }
 
-/** Reverses previously applied task-plan operations in LIFO order. */
-export async function undoAppliedTaskPlan(
+export interface TaskPlanUndoDetailResult {
+  ok: boolean;
+  recreatedByRecordIndex: Record<number, string>;
+  succeededRecordIndices: number[];
+  skippedCount: number;
+}
+
+/** Reverses previously applied task-plan operations in LIFO order, returning recreated & succeeded indices for redo. */
+export async function undoAppliedTaskPlanDetailed(
   records: AppliedPlanRecord[],
-  api: TaskUndoApi
-): Promise<boolean> {
+  api: TaskUndoApi,
+  opts?: { continueOnMissing?: boolean }
+): Promise<TaskPlanUndoDetailResult> {
+  const continueOnMissing = opts?.continueOnMissing === true;
+  const recreatedByRecordIndex: Record<number, string> = {};
+  const succeededRecordIndices: number[] = [];
+  let skippedCount = 0;
+
   for (let i = records.length - 1; i >= 0; i -= 1) {
     const rec = records[i];
     if (rec.op === "create") {
       if (rec.createdTask) {
         const ok = await api.deleteTask(rec.createdTask.id);
-        if (!ok) return false;
+        if (!ok) {
+          skippedCount += 1;
+          if (!continueOnMissing) {
+            return { ok: false, recreatedByRecordIndex, succeededRecordIndices, skippedCount };
+          }
+          continue;
+        }
+        succeededRecordIndices.push(i);
       }
       continue;
     }
@@ -175,30 +198,75 @@ export async function undoAppliedTaskPlan(
           rec.prevTask.id,
           buildTaskRestorePatch(rec.prevTask)
         );
-        if (!updated) return false;
+        if (!updated) {
+          skippedCount += 1;
+          if (!continueOnMissing) {
+            return { ok: false, recreatedByRecordIndex, succeededRecordIndices, skippedCount };
+          }
+          continue;
+        }
+        succeededRecordIndices.push(i);
       }
       continue;
     }
     if (rec.op === "complete") {
+      let toggledOk = true;
       if (rec.prevTask) {
         const toggled = await api.toggleTask(
           rec.prevTask.id,
           rec.prevTask.status === "done"
         );
-        if (!toggled) return false;
+        if (!toggled) {
+          toggledOk = false;
+          skippedCount += 1;
+          if (!continueOnMissing) {
+            return { ok: false, recreatedByRecordIndex, succeededRecordIndices, skippedCount };
+          }
+        } else {
+          succeededRecordIndices.push(i);
+        }
       }
       if (rec.spawnedTaskId) {
         const deletedSpawn = await api.deleteTask(rec.spawnedTaskId);
-        if (!deletedSpawn) return false;
+        if (!deletedSpawn) {
+          skippedCount += 1;
+          if (!continueOnMissing) {
+            return { ok: false, recreatedByRecordIndex, succeededRecordIndices, skippedCount };
+          }
+        } else if (!rec.prevTask && toggledOk) {
+          succeededRecordIndices.push(i);
+        }
       }
       continue;
     }
     if (rec.op === "delete" && rec.prevTask) {
-      const ok = await restoreDeletedTask(rec.prevTask, api);
-      if (!ok) return false;
+      const recreatedId = await restoreDeletedTaskWithId(rec.prevTask, api);
+      if (!recreatedId) {
+        skippedCount += 1;
+        if (!continueOnMissing) {
+          return { ok: false, recreatedByRecordIndex, succeededRecordIndices, skippedCount };
+        }
+        continue;
+      }
+      recreatedByRecordIndex[i] = recreatedId;
+      succeededRecordIndices.push(i);
     }
   }
-  return true;
+  return {
+    ok: skippedCount === 0,
+    recreatedByRecordIndex,
+    succeededRecordIndices,
+    skippedCount,
+  };
+}
+
+/** Reverses previously applied task-plan operations in LIFO order. */
+export async function undoAppliedTaskPlan(
+  records: AppliedPlanRecord[],
+  api: TaskUndoApi
+): Promise<boolean> {
+  const res = await undoAppliedTaskPlanDetailed(records, api);
+  return res.ok;
 }
 
 /** Applies the checked items of a proposed task plan locally without an extra LLM turn. */
@@ -381,7 +449,7 @@ const OP_BADGE: Record<TaskPlanOp, { label: string; cls: string }> = {
   },
   update: {
     label: "↻ Cập nhật",
-    cls: "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300",
+    cls: "bg-zinc-200/75 text-zinc-800 dark:bg-white/[0.08] dark:text-zinc-200",
   },
   complete: {
     label: "✓ Hoàn thành",
@@ -530,11 +598,11 @@ export function TaskPlanProposalCard({
     <div
       role="group"
       aria-label="Đề xuất kế hoạch công việc"
-      className="rounded-xl border border-indigo-200/90 bg-white p-3 text-xs shadow-soft dark:border-indigo-500/30 dark:bg-white/[0.04]"
+      className="rounded-lg border border-zinc-200/90 bg-[#fafaf8] p-3 text-xs dark:border-white/[0.09] dark:bg-[#19191d]"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5 font-semibold text-zinc-900 dark:text-zinc-100">
-          <ListChecks className="h-3.5 w-3.5 shrink-0 text-indigo-500" strokeWidth={2} />
+          <ListChecks className="h-3.5 w-3.5 shrink-0 text-zinc-600 dark:text-zinc-300" strokeWidth={2} />
           <span className="truncate">{summary}</span>
         </div>
         {status === "accepted" && (
@@ -559,7 +627,7 @@ export function TaskPlanProposalCard({
       {conflicts.length > 0 && (
         <div
           role="note"
-          className="mt-2 rounded-lg border border-amber-200/90 bg-amber-50/80 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200"
+          className="mt-2 rounded-md border border-zinc-200/90 border-l-2 border-l-amber-500 bg-white px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-white/[0.08] dark:border-l-amber-500 dark:bg-white/[0.03] dark:text-amber-200"
         >
           <div className="flex items-center gap-1 font-medium">
             <AlertTriangle className="h-3 w-3 shrink-0" />
@@ -577,7 +645,7 @@ export function TaskPlanProposalCard({
         <div className="mt-2 space-y-1 text-[11px] text-zinc-500 dark:text-zinc-400">
           {freeSlotsByDate.map((entry) => (
             <div key={entry.date} className="flex flex-wrap items-center gap-1">
-              <Clock className="h-3 w-3 shrink-0 text-indigo-400" strokeWidth={1.75} />
+              <Clock className="h-3 w-3 shrink-0 text-zinc-400 dark:text-zinc-500" strokeWidth={1.75} />
               <span>Khung giờ trống gợi ý ({formatShortDateLabel(entry.date, today)}):</span>
               {entry.slots.map((slot) => (
                 <span
@@ -593,7 +661,7 @@ export function TaskPlanProposalCard({
       ) : (
         freeSlots.length > 0 && (
           <div className="mt-2 flex flex-wrap items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-            <Clock className="h-3 w-3 shrink-0 text-indigo-400" strokeWidth={1.75} />
+            <Clock className="h-3 w-3 shrink-0 text-zinc-400 dark:text-zinc-500" strokeWidth={1.75} />
             <span>Khung giờ trống gợi ý:</span>
             {freeSlots.map((slot) => (
               <span
@@ -626,9 +694,9 @@ export function TaskPlanProposalCard({
           return (
             <li
               key={item.itemId}
-              className={`rounded-lg border px-2.5 py-1.5 transition ${
+              className={`rounded-md border px-2.5 py-1.5 transition ${
                 checked
-                  ? "border-zinc-200/80 bg-zinc-50/60 dark:border-white/[0.08] dark:bg-white/[0.03]"
+                  ? "border-zinc-200/80 bg-white dark:border-white/[0.08] dark:bg-white/[0.03]"
                   : "border-zinc-200/50 bg-transparent opacity-60 dark:border-white/[0.05]"
               }`}
             >
@@ -639,7 +707,7 @@ export function TaskPlanProposalCard({
                   disabled={locked}
                   onChange={() => toggleItem(item.itemId)}
                   aria-label={`Chọn thao tác ${item.title ?? item.itemId}`}
-                  className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border-zinc-300 accent-zinc-900 disabled:opacity-50 dark:border-white/20 dark:accent-zinc-100"
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -650,7 +718,7 @@ export function TaskPlanProposalCard({
                       <button
                         type="button"
                         onClick={() => onOpenTask(item.taskId!)}
-                        className="inline-flex min-w-0 items-center gap-0.5 truncate font-medium text-zinc-800 hover:text-indigo-600 hover:underline dark:text-zinc-100 dark:hover:text-indigo-400"
+                        className="inline-flex min-w-0 items-center gap-0.5 truncate font-medium text-zinc-800 hover:text-zinc-950 hover:underline dark:text-zinc-100 dark:hover:text-white"
                       >
                         <span className="truncate">{item.title}</span>
                         <ArrowUpRight className="h-3 w-3 shrink-0 opacity-70" />
@@ -679,13 +747,13 @@ export function TaskPlanProposalCard({
                         </span>
                       )}
                       {reminderText && (
-                        <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400">
+                        <span className="inline-flex items-center gap-1 text-zinc-600 dark:text-zinc-300">
                           <Bell className="h-3 w-3 shrink-0" strokeWidth={1.75} />
                           Nhắc {reminderText}
                         </span>
                       )}
                       {repeatLabel && (
-                        <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-300">
+                        <span className="inline-flex items-center gap-1 text-zinc-600 dark:text-zinc-300">
                           <Repeat className="h-3 w-3 shrink-0" strokeWidth={1.75} />
                           {repeatLabel}
                         </span>
@@ -694,7 +762,7 @@ export function TaskPlanProposalCard({
                         <button
                           type="button"
                           onClick={() => onOpenPage(item.pageId!)}
-                          className="inline-flex max-w-[160px] items-center gap-1 rounded border border-zinc-200/80 bg-white px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-600 transition hover:border-indigo-300 hover:text-indigo-700 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-zinc-300"
+                          className="inline-flex max-w-[160px] items-center gap-1 rounded border border-zinc-200/80 bg-[#f7f7f5] px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-700 transition hover:border-zinc-300 hover:bg-zinc-100 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-zinc-200 dark:hover:bg-white/[0.1]"
                         >
                           <FileText className="h-2.5 w-2.5 shrink-0 text-zinc-400" />
                           <span className="truncate">{pageTitle}</span>
@@ -726,7 +794,7 @@ export function TaskPlanProposalCard({
             type="button"
             disabled={busy || inFlight || selectedCount === 0}
             onClick={() => void handleAcceptClick()}
-            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-indigo-700 disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-3 py-1 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
           >
             <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
             Chấp nhận ({selectedCount})

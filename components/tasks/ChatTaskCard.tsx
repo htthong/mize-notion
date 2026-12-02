@@ -21,6 +21,7 @@ export interface TaskUndoApi {
   toggleTask: (id: string, done: boolean) => Promise<TaskItem | null>;
   deleteTask: (id: string) => Promise<boolean>;
   getTasks?: () => TaskItem[];
+  getLastError?: () => string | null;
 }
 
 function asRecord(v: unknown): Record<string, unknown> | null {
@@ -49,56 +50,102 @@ export function buildTaskRestorePatch(prevTask: TaskItem): UpdateTaskInput {
   };
 }
 
-/** Reverses a single task mutation tool result using `TaskUndoApi`. */
-export async function undoTaskToolResult(
+export interface TaskUndoDetailResult {
+  ok: boolean;
+  recreatedTaskId?: string;
+  succeededTaskIds?: string[];
+  skippedCount?: number;
+}
+
+/** Reverses a single task mutation tool result using `TaskUndoApi`, returning recreated/succeeded IDs for redo. */
+export async function undoTaskToolResultDetailed(
   toolName: string,
   result: Record<string, unknown>,
-  api: TaskUndoApi
-): Promise<boolean> {
+  api: TaskUndoApi,
+  opts?: { continueOnMissing?: boolean }
+): Promise<TaskUndoDetailResult> {
+  const continueOnMissing = opts?.continueOnMissing === true;
+
   if (toolName === "createTask") {
     const task = asTaskItem(result.task);
-    if (!task) return false;
-    return api.deleteTask(task.id);
+    if (!task) return { ok: false };
+    const ok = await api.deleteTask(task.id);
+    return ok ? { ok: true, succeededTaskIds: [task.id] } : { ok: false, skippedCount: 1 };
   }
 
   if (toolName === "updateTask") {
     const prev = asTaskItem(result.prevTask);
-    if (!prev) return false;
+    if (!prev) return { ok: false };
     const restored = await api.updateTask(prev.id, buildTaskRestorePatch(prev));
-    if (!restored) return false;
+    if (!restored) return { ok: false, skippedCount: 1 };
+    let skippedCount = 0;
     const spawned = asTaskItem(result.spawnedTask);
     if (spawned) {
-      await api.deleteTask(spawned.id);
+      const deletedSpawn = await api.deleteTask(spawned.id);
+      if (!deletedSpawn) {
+        if (!continueOnMissing) {
+          return { ok: false, succeededTaskIds: [prev.id], skippedCount: 1 };
+        }
+        skippedCount += 1;
+      }
     }
-    return true;
+    return {
+      ok: true,
+      succeededTaskIds: [prev.id],
+      ...(skippedCount > 0 ? { skippedCount } : {}),
+    };
   }
 
   if (toolName === "completeTask") {
     const prev = asTaskItem(result.prevTask);
-    if (!prev) return false;
+    if (!prev) return { ok: false };
     const toggled = await api.toggleTask(prev.id, prev.status === "done");
-    if (!toggled) return false;
+    if (!toggled) return { ok: false, skippedCount: 1 };
+    let skippedCount = 0;
     const spawned = asTaskItem(result.spawnedTask);
     if (spawned) {
-      await api.deleteTask(spawned.id);
+      const deletedSpawn = await api.deleteTask(spawned.id);
+      if (!deletedSpawn) {
+        if (!continueOnMissing) {
+          return { ok: false, succeededTaskIds: [prev.id], skippedCount: 1 };
+        }
+        skippedCount += 1;
+      }
     }
-    return true;
+    return {
+      ok: true,
+      succeededTaskIds: [prev.id],
+      ...(skippedCount > 0 ? { skippedCount } : {}),
+    };
   }
 
   if (toolName === "rescheduleTasks") {
     const list = Array.isArray(result.prevTasks) ? result.prevTasks : [];
     const prevItems = list.map(asTaskItem).filter((t): t is TaskItem => t !== null);
-    if (prevItems.length === 0) return false;
+    if (prevItems.length === 0) return { ok: false };
+    const succeededTaskIds: string[] = [];
+    let skippedCount = 0;
     for (const prev of prevItems) {
       const updated = await api.updateTask(prev.id, buildTaskRestorePatch(prev));
-      if (!updated) return false;
+      if (updated) {
+        succeededTaskIds.push(prev.id);
+      } else {
+        skippedCount += 1;
+        if (!continueOnMissing) {
+          return { ok: false, succeededTaskIds, skippedCount };
+        }
+      }
     }
-    return true;
+    return {
+      ok: skippedCount === 0 && succeededTaskIds.length > 0,
+      succeededTaskIds,
+      ...(skippedCount > 0 ? { skippedCount } : {}),
+    };
   }
 
   if (toolName === "deleteTask") {
     const prev = asTaskItem(result.prevTask);
-    if (!prev) return false;
+    if (!prev) return { ok: false };
     const restored = await api.createTask({
       title: prev.title,
       dueDate: prev.dueDate,
@@ -108,14 +155,24 @@ export async function undoTaskToolResult(
       pageId: prev.pageId,
       notes: prev.notes,
     });
-    if (!restored) return false;
+    if (!restored) return { ok: false, skippedCount: 1 };
     if (prev.status === "done") {
       await api.updateTask(restored.id, { status: "done" });
     }
-    return true;
+    return { ok: true, recreatedTaskId: restored.id, succeededTaskIds: [prev.id] };
   }
 
-  return false;
+  return { ok: false };
+}
+
+/** Reverses a single task mutation tool result using `TaskUndoApi`. */
+export async function undoTaskToolResult(
+  toolName: string,
+  result: Record<string, unknown>,
+  api: TaskUndoApi
+): Promise<boolean> {
+  const res = await undoTaskToolResultDetailed(toolName, result, api);
+  return res.ok;
 }
 
 export interface ChatTaskCardProps {
@@ -160,11 +217,11 @@ export function ChatTaskCard({
       <div
         role="group"
         aria-label="Kết quả dời lịch công việc"
-        className="rounded-xl border border-zinc-200/80 bg-white px-3 py-2 text-xs shadow-soft dark:border-white/[0.08] dark:bg-white/[0.04]"
+        className="rounded-lg border border-zinc-200/90 bg-[#fafaf8] px-3 py-2 text-xs dark:border-white/[0.09] dark:bg-[#19191d]"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <span className="shrink-0 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+            <span className="shrink-0 rounded bg-zinc-200/75 px-1.5 py-0.5 text-[11px] font-medium text-zinc-800 dark:bg-white/[0.08] dark:text-zinc-200">
               Đã dời {count} việc
             </span>
             {(targetLabel || targetTime) && (
@@ -198,7 +255,7 @@ export function ChatTaskCard({
                   type="button"
                   disabled={undone}
                   onClick={() => onOpenTask(task.id)}
-                  className="inline-flex max-w-full items-center gap-1 truncate text-left hover:text-indigo-600 hover:underline disabled:no-underline dark:hover:text-indigo-400"
+                  className="inline-flex max-w-full items-center gap-1 truncate text-left hover:text-zinc-950 hover:underline disabled:no-underline dark:hover:text-white"
                 >
                   <span>•</span>
                   <span className="truncate">{task.title}</span>
@@ -222,7 +279,7 @@ export function ChatTaskCard({
 
   let badgeLabel = "Đã cập nhật";
   let badgeClass =
-    "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300";
+    "bg-zinc-200/75 text-zinc-800 dark:bg-white/[0.08] dark:text-zinc-200";
   if (invocation.toolName === "createTask") {
     badgeLabel = "Đã tạo việc";
     badgeClass =
@@ -232,7 +289,7 @@ export function ChatTaskCard({
     badgeClass =
       task.status === "done"
         ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
-        : "bg-zinc-100 text-zinc-700 dark:bg-white/[0.08] dark:text-zinc-300";
+        : "bg-zinc-200/75 text-zinc-700 dark:bg-white/[0.08] dark:text-zinc-300";
   } else if (isDelete) {
     badgeLabel = "Đã xóa việc";
     badgeClass = "bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300";
@@ -254,18 +311,18 @@ export function ChatTaskCard({
     <div
       role="group"
       aria-label="Kết quả thao tác công việc"
-      className="rounded-xl border border-zinc-200/80 bg-white px-3 py-2 text-xs shadow-soft dark:border-white/[0.08] dark:bg-white/[0.04]"
+      className="rounded-lg border border-zinc-200/90 bg-[#fafaf8] px-3 py-2 text-xs dark:border-white/[0.09] dark:bg-[#19191d]"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium ${badgeClass}`}>
+          <span className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${badgeClass}`}>
             {badgeLabel}
           </span>
           {canOpenTask ? (
             <button
               type="button"
               onClick={() => onOpenTask(task.id)}
-              className="inline-flex min-w-0 items-center gap-1 truncate font-semibold text-zinc-800 hover:text-indigo-600 hover:underline dark:text-zinc-100 dark:hover:text-indigo-400"
+              className="inline-flex min-w-0 items-center gap-1 truncate font-semibold text-zinc-800 hover:text-zinc-950 hover:underline dark:text-zinc-100 dark:hover:text-white"
             >
               <span className="truncate">{task.title}</span>
               <ArrowUpRight className="h-3 w-3 shrink-0 opacity-70" />
@@ -302,19 +359,19 @@ export function ChatTaskCard({
       {(dateTimeText || reminderText || repeatLabel || (task.pageId && pageTitle)) && (
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
           {dateTimeText && (
-            <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200/70 bg-zinc-50 px-1.5 py-0.5 dark:border-white/[0.08] dark:bg-white/[0.04]">
+            <span className="inline-flex items-center gap-1 rounded border border-zinc-200/80 bg-white px-1.5 py-0.5 dark:border-white/[0.08] dark:bg-white/[0.04]">
               <Calendar className="h-3 w-3 shrink-0" strokeWidth={1.75} />
               <span>{dateTimeText}</span>
             </span>
           )}
           {reminderText && (
-            <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200/70 bg-zinc-50 px-1.5 py-0.5 dark:border-white/[0.08] dark:bg-white/[0.04]">
+            <span className="inline-flex items-center gap-1 rounded border border-zinc-200/80 bg-white px-1.5 py-0.5 dark:border-white/[0.08] dark:bg-white/[0.04]">
               <Bell className="h-3 w-3 shrink-0" strokeWidth={1.75} />
               <span>Nhắc {reminderText}</span>
             </span>
           )}
           {repeatLabel && (
-            <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200/70 bg-zinc-50 px-1.5 py-0.5 text-indigo-600 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-indigo-300">
+            <span className="inline-flex items-center gap-1 rounded border border-zinc-200/80 bg-white px-1.5 py-0.5 text-zinc-600 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300">
               <Repeat className="h-3 w-3 shrink-0" strokeWidth={1.75} />
               <span>{repeatLabel}</span>
             </span>
@@ -323,9 +380,9 @@ export function ChatTaskCard({
             <button
               type="button"
               onClick={() => onOpenPage(task.pageId as string)}
-              className="inline-flex max-w-full items-center gap-1 rounded-md border border-zinc-200/70 bg-zinc-50 px-1.5 py-0.5 text-indigo-600 transition hover:border-indigo-300 hover:bg-indigo-50/70 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-indigo-400"
+              className="inline-flex max-w-full items-center gap-1 rounded border border-zinc-200/80 bg-white px-1.5 py-0.5 text-zinc-700 transition hover:border-zinc-300 hover:bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
             >
-              <FileText className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+              <FileText className="h-3 w-3 shrink-0 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />
               <span className="truncate">{pageTitle}</span>
             </button>
           )}

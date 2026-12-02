@@ -12,12 +12,18 @@ pub const TREE_SNAPSHOT_LIMIT: usize = 100;
 pub const BODY_CONTEXT_LIMIT: usize = 8000;
 pub const CLIENT_USER_AGENT: &str = concat!("Mize-Notion/", env!("CARGO_PKG_VERSION"));
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TreeSnapshotEntry {
     pub id: String,
     pub title: String,
     pub parent_id: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_template: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +49,7 @@ pub fn build_tree_snapshot(pages: &[PageMeta], limit: usize) -> TreeSnapshot {
             id: p.id,
             title: p.title,
             parent_id: p.parent_id,
+            is_template: p.is_template,
         })
         .collect();
     let total = all.len();
@@ -113,7 +120,8 @@ QUY TẮC BẮT BUỘC:
    - Quy tắc dùng `proposeTaskPlan` vs ghi trực tiếp:
      * 1 việc rõ ràng, cụ thể và không trùng khung giờ trong ngày → gọi thẳng `createTask` / `updateTask` / `completeTask`.
      * Sắp xếp hoặc dời nhiều công việc (lập lịch hôm nay, dọn việc cuối ngày), thêm việc có thể trùng `busyTimes` trong ngày (luôn gọi `listTasks` cho ngày đó trước khi xếp giờ và ưu tiên `suggestedFreeSlots` nếu user không ép giờ cố định), hoặc tách nhiều việc từ trang/đoạn ghi chú (gắn sẵn `pageId`) → gọi `proposeTaskPlan` để user duyệt bằng checkbox + nút Chấp nhận / Từ chối (không tự gọi thêm `createTask`/`updateTask` sau đó trừ khi user từ chối và yêu cầu làm khác).
-   - Khi user yêu cầu trích xuất đầu việc từ trang đang mở, gắn `pageId` của trang đó (không cần sửa `main.md` trừ khi user yêu cầu)."#
+   - Khi user yêu cầu trích xuất đầu việc từ trang đang mở, gắn `pageId` của trang đó (không cần sửa `main.md` trừ khi user yêu cầu).
+11. Mẫu trang (Templates): Khi user hỏi về các mẫu trang hiện có hoặc yêu cầu tạo ghi chú từ mẫu / lưu trang thành mẫu, LUÔN dùng `listTemplates`, `createPageFromTemplate`, `savePageAsTemplate` (mẫu chỉ là khuôn pattern — không viết ghi chú trực tiếp vào trang có `isTemplate: true`)."#
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -5,12 +5,12 @@ use chrono::{SecondsFormat, Utc};
 
 use crate::error::DomainError;
 use crate::models::{
-    AppEvent, AssetRef, CachedChatFileMeta, CachedDocumentPage, ChatCacheStats, CleanupResult,
-    CreateTaskInput, DocumentRenderRequest, FullTextHit, GithubRepoSummary, GithubUserProfile,
-    GithubVerifyResult, IndexView, MediaInput, PageAssetData, PageAssetInfo, PageDetail, PageMeta,
-    PendingFileChange, RebuildStats, ReminderItem, RemoteBranchHead, RemoteTreeSnapshot,
-    RenderedDocumentImage, SyncFileRecord, TaskFilter, TaskItem, TrashEntry, UnusedAssetItem,
-    UpdateTaskInput,
+    AppEvent, AssetRef, BuiltinTemplate, CachedChatFileMeta, CachedDocumentPage, ChatCacheStats,
+    CleanupResult, CreateFromTemplateInput, CreateTaskInput, DocumentRenderRequest, FullTextHit,
+    GithubRepoSummary, GithubUserProfile, GithubVerifyResult, IndexView, MediaInput, PageAssetData,
+    PageAssetInfo, PageDetail, PageMeta, PendingFileChange, RebuildStats, ReminderItem,
+    RemoteBranchHead, RemoteTreeSnapshot, RenderedDocumentImage, SyncFileRecord, TaskFilter,
+    TaskItem, TrashEntry, UnusedAssetItem, UpdateTaskInput,
 };
 use crate::text::new_short_id;
 
@@ -25,6 +25,9 @@ pub trait PageStore: Send + Sync {
     async fn remove_trash(&self, trash_name: &str) -> Result<(), DomainError>;
     async fn read_trash(&self, trash_name: &str) -> Result<Option<String>, DomainError>;
     async fn list_trash(&self) -> Result<Vec<String>, DomainError>;
+    async fn copy_assets(&self, _from_folder: &str, _to_folder: &str) -> Result<(), DomainError> {
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -123,6 +126,14 @@ pub trait AiWorkspacePort: Send + Sync {
     async fn unlink_child(&self, parent_id: &str, child_id: &str) -> Result<(), DomainError>;
     async fn move_to_trash(&self, id: &str) -> Result<TrashEntry, DomainError>;
     async fn restore_page(&self, id: &str) -> Result<PageMeta, DomainError>;
+    fn list_builtin_templates(&self) -> Vec<BuiltinTemplate> {
+        crate::templates::builtin_templates()
+    }
+    async fn create_page_from_template(
+        &self,
+        input: CreateFromTemplateInput,
+    ) -> Result<PageMeta, DomainError>;
+    async fn save_page_as_template(&self, page_id: &str) -> Result<PageMeta, DomainError>;
     async fn search_content(
         &self,
         query: &str,

@@ -451,7 +451,7 @@ export function CalendarView({
                   onClick={() => jumpToMonth(idx)}
                   className={`relative flex h-8 items-center justify-center rounded-lg text-xs font-medium transition ${
                     isSelectedMonth
-                      ? "bg-indigo-600 font-semibold text-white shadow-soft dark:bg-indigo-500"
+                      ? "bg-zinc-900 font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900"
                       : "border border-zinc-200/70 bg-white text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
                   }`}
                 >
@@ -459,7 +459,7 @@ export function CalendarView({
                   {isCurrentMonth && !isSelectedMonth && (
                     <span
                       aria-hidden="true"
-                      className="absolute bottom-1 h-1 w-1 rounded-full bg-indigo-500"
+                      className="absolute bottom-1 h-1 w-1 rounded-full bg-zinc-700 dark:bg-zinc-300"
                     />
                   )}
                 </button>
@@ -482,7 +482,7 @@ export function CalendarView({
                   }}
                   className={`relative flex h-8 items-center justify-center rounded-lg text-xs font-medium transition ${
                     isSelectedYear
-                      ? "bg-indigo-600 font-semibold text-white shadow-soft dark:bg-indigo-500"
+                      ? "bg-zinc-900 font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900"
                       : "border border-zinc-200/70 bg-white text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
                   }`}
                 >
@@ -490,7 +490,7 @@ export function CalendarView({
                   {isCurrentYear && !isSelectedYear && (
                     <span
                       aria-hidden="true"
-                      className="absolute bottom-1 h-1 w-1 rounded-full bg-indigo-500"
+                      className="absolute bottom-1 h-1 w-1 rounded-full bg-zinc-700 dark:bg-zinc-300"
                     />
                   )}
                 </button>
@@ -511,7 +511,7 @@ export function CalendarView({
                 setPickerOpen(false);
               }
             }}
-            className="min-w-0 flex-1 rounded-md border border-zinc-200/90 bg-white px-2 py-1 text-[11px] text-zinc-700 outline-none focus:border-indigo-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200"
+            className="min-w-0 flex-1 rounded-md border border-zinc-200/90 bg-white px-2 py-1 text-[11px] text-zinc-700 outline-none focus:border-zinc-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:focus:border-white/30"
           />
           <button
             type="button"
@@ -529,10 +529,10 @@ export function CalendarView({
   ) : null;
 
   return (
-    <div className="flex min-h-full flex-col">
+    <div className="flex min-h-full flex-col lg:h-full">
       <header
         data-tauri-drag-region
-        className={`sticky top-0 z-10 flex h-11 shrink-0 select-none items-center gap-2 border-b border-zinc-200/60 bg-white/95 ${windowControls ? "pl-4 pr-0" : "px-4"} text-xs text-zinc-500 backdrop-blur-md dark:border-white/[0.06] dark:bg-[#141416]/95 dark:text-zinc-400`}
+        className={`sticky top-0 z-10 flex h-11 shrink-0 select-none items-center gap-2 border-b border-zinc-200/70 bg-white ${windowControls ? "pl-4 pr-0" : "px-4"} text-xs text-zinc-500 dark:border-white/[0.07] dark:bg-[#141416] dark:text-zinc-400`}
       >
         {leftCollapsed && onOpenLeft && (
           <button
@@ -568,18 +568,18 @@ export function CalendarView({
               title="Bấm để đổi tháng, năm hoặc nhảy tới ngày"
               className={`inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border px-2 text-xs font-semibold transition ${
                 pickerOpen
-                  ? "border-indigo-300 bg-indigo-50/80 text-indigo-700 dark:border-indigo-500/50 dark:bg-indigo-500/15 dark:text-indigo-200"
+                  ? "border-zinc-300 bg-zinc-100 text-zinc-900 dark:border-white/[0.18] dark:bg-white/[0.1] dark:text-zinc-100"
                   : "border-transparent text-zinc-800 hover:border-zinc-200/80 hover:bg-zinc-100/80 dark:text-zinc-100 dark:hover:border-white/[0.1] dark:hover:bg-white/[0.06]"
               }`}
             >
               <CalendarDays
-                className="h-3.5 w-3.5 shrink-0 text-indigo-500"
+                className="h-3.5 w-3.5 shrink-0 text-zinc-500 dark:text-zinc-400"
                 strokeWidth={1.75}
               />
               <span className="truncate">{headingText}</span>
               <ChevronDown
                 className={`h-3 w-3 shrink-0 text-zinc-400 transition-transform duration-150 ${
-                  pickerOpen ? "rotate-180 text-indigo-500" : ""
+                  pickerOpen ? "rotate-180 text-zinc-700 dark:text-zinc-200" : ""
                 }`}
                 strokeWidth={2}
               />
@@ -616,10 +616,10 @@ export function CalendarView({
             type="button"
             aria-pressed={mode === "month"}
             onClick={() => setMode("month")}
-            className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+            className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
               mode === "month"
-                ? "bg-white text-zinc-900 shadow-soft dark:bg-white/[0.12] dark:text-zinc-100"
-                : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                ? "border-zinc-200/80 bg-white text-zinc-900 dark:border-white/[0.1] dark:bg-white/[0.12] dark:text-zinc-100"
+                : "border-transparent text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
             }`}
           >
             Tháng
@@ -628,10 +628,10 @@ export function CalendarView({
             type="button"
             aria-pressed={mode === "week"}
             onClick={() => setMode("week")}
-            className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+            className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
               mode === "week"
-                ? "bg-white text-zinc-900 shadow-soft dark:bg-white/[0.12] dark:text-zinc-100"
-                : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                ? "border-zinc-200/80 bg-white text-zinc-900 dark:border-white/[0.1] dark:bg-white/[0.12] dark:text-zinc-100"
+                : "border-transparent text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
             }`}
           >
             Tuần
@@ -645,8 +645,8 @@ export function CalendarView({
           ? createPortal(pickerOverlay, document.body)
           : pickerOverlay)}
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_280px]">
-        <div className="p-4 sm:p-6">
+      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_280px] lg:grid-rows-[minmax(0,1fr)]">
+        <div className="flex min-h-0 flex-col p-4 sm:p-6 lg:overflow-y-auto">
           {error && (
             <div className="mb-4">
               <TaskErrorBanner error={error} />
@@ -654,14 +654,14 @@ export function CalendarView({
           )}
           {mode === "month" ? (
             <>
-              <div className="grid grid-cols-7 gap-1 pb-2 text-center text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+              <div className="grid shrink-0 grid-cols-7 gap-1 pb-2 text-center text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
                 {WEEKDAY_HEADERS.map((label) => (
                   <div key={label} className="py-1">
                     {label}
                   </div>
                 ))}
               </div>
-              <div className="grid grid-cols-7 gap-1">
+              <div className="grid flex-1 auto-rows-[minmax(76px,1fr)] grid-cols-7 gap-1">
                 {monthCells.map((cell) => {
                   const cellTasks = tasksByDate.get(cell.ymd) ?? [];
                   const openTasks = cellTasks.filter((t) => t.status === "todo");
@@ -687,19 +687,19 @@ export function CalendarView({
                       onDrop={(e) => handleDayDrop(e, cell.ymd)}
                       aria-label={formatVietnameseDateHeading(cell.ymd)}
                       aria-pressed={isSelected}
-                      className={`flex min-h-[76px] cursor-pointer flex-col items-stretch rounded-lg border p-1.5 text-left transition outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/60 ${
+                      className={`flex min-h-[76px] cursor-pointer flex-col items-stretch rounded-lg border p-1.5 text-left transition outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/20 dark:focus-visible:ring-white/25 ${
                         isDragOver
-                          ? "border-dashed border-indigo-500 bg-indigo-50/90 dark:bg-indigo-500/20"
+                          ? "border-dashed border-zinc-800 bg-zinc-100/90 dark:border-zinc-300 dark:bg-white/[0.1]"
                           : isSelected
-                            ? "border-indigo-400 bg-indigo-50/70 ring-1 ring-indigo-300/70 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:ring-indigo-500/40"
-                            : "border-zinc-200/70 bg-white hover:border-zinc-300 hover:bg-zinc-50/80 dark:border-white/[0.06] dark:bg-white/[0.02] dark:hover:border-white/[0.12] dark:hover:bg-white/[0.04]"
+                            ? "border-zinc-400 bg-zinc-50 ring-1 ring-zinc-900/10 dark:border-white/30 dark:bg-white/[0.06] dark:ring-white/15"
+                            : "border-zinc-200/70 bg-white hover:border-zinc-300 hover:bg-zinc-50/70 dark:border-white/[0.06] dark:bg-white/[0.02] dark:hover:border-white/[0.14] dark:hover:bg-white/[0.04]"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1">
                         <span
                           className={`inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1 text-[11.5px] font-medium ${
                             isToday
-                              ? "bg-indigo-600 font-semibold text-white dark:bg-indigo-500"
+                              ? "bg-zinc-900 font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900"
                               : cell.inMonth
                                 ? "text-zinc-700 dark:text-zinc-200"
                                 : "text-zinc-400 dark:text-zinc-600"
@@ -719,7 +719,7 @@ export function CalendarView({
                             {hasScheduled && (
                               <span
                                 aria-label="Có việc đã lên lịch"
-                                className="h-1.5 w-1.5 rounded-full bg-indigo-500"
+                                className="h-1.5 w-1.5 rounded-full bg-zinc-700 dark:bg-zinc-300"
                               />
                             )}
                           </span>
@@ -742,12 +742,12 @@ export function CalendarView({
                               title="Bấm để sửa hoặc kéo sang ngày khác"
                               className={`block w-full truncate rounded px-1 py-0.5 text-left text-[10px] font-medium transition hover:brightness-95 ${
                                 selectedTaskId === t.id
-                                  ? "ring-1 ring-indigo-500"
+                                  ? "ring-1 ring-zinc-900/40 dark:ring-white/40"
                                   : ""
                               } ${
                                 t.dueDate && t.dueDate < today
                                   ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
-                                  : "bg-indigo-500/10 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300"
+                                  : "bg-zinc-100 text-zinc-800 dark:bg-white/[0.08] dark:text-zinc-200"
                               }`}
                             >
                               {t.title}
@@ -766,7 +766,7 @@ export function CalendarView({
               </div>
             </>
           ) : (
-            <div className="space-y-2">
+            <div className="flex flex-1 flex-col gap-2">
               {weekDates.map((d) => {
                 const items = tasksForDate(tasks, d.ymd);
                 const isToday = d.ymd === today;
@@ -785,12 +785,12 @@ export function CalendarView({
                     onDrop={(e) => handleDayDrop(e, d.ymd)}
                     aria-label={formatVietnameseDateHeading(d.ymd)}
                     aria-pressed={isSelected}
-                    className={`flex w-full cursor-pointer items-start gap-3 rounded-xl border p-3 text-left transition outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/60 ${
+                    className={`flex min-h-[68px] w-full flex-1 cursor-pointer items-start gap-3 rounded-xl border p-3 text-left transition outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/20 dark:focus-visible:ring-white/25 ${
                       isDragOver
-                        ? "border-dashed border-indigo-500 bg-indigo-50/90 dark:bg-indigo-500/20"
+                        ? "border-dashed border-zinc-800 bg-zinc-100/90 dark:border-zinc-300 dark:bg-white/[0.1]"
                         : isSelected
-                          ? "border-indigo-400 bg-indigo-50/70 ring-1 ring-indigo-300/70 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:ring-indigo-500/40"
-                          : "border-zinc-200/70 bg-white hover:border-zinc-300 hover:bg-zinc-50/80 dark:border-white/[0.06] dark:bg-white/[0.02] dark:hover:border-white/[0.12] dark:hover:bg-white/[0.04]"
+                          ? "border-zinc-400 bg-zinc-50 ring-1 ring-zinc-900/10 dark:border-white/30 dark:bg-white/[0.06] dark:ring-white/15"
+                          : "border-zinc-200/70 bg-white hover:border-zinc-300 hover:bg-zinc-50/70 dark:border-white/[0.06] dark:bg-white/[0.02] dark:hover:border-white/[0.14] dark:hover:bg-white/[0.04]"
                     }`}
                   >
                     <div className="flex w-14 shrink-0 flex-col items-center rounded-lg bg-zinc-100/80 py-1.5 dark:bg-white/[0.05]">
@@ -800,7 +800,7 @@ export function CalendarView({
                       <span
                         className={`mt-0.5 inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold ${
                           isToday
-                            ? "bg-indigo-600 text-white dark:bg-indigo-500"
+                            ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
                             : "text-zinc-800 dark:text-zinc-100"
                         }`}
                       >
@@ -829,14 +829,14 @@ export function CalendarView({
                               title="Bấm để mở chi tiết"
                               className={`inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-xs transition hover:brightness-95 ${
                                 selectedTaskId === t.id
-                                  ? "ring-1 ring-indigo-500"
+                                  ? "ring-1 ring-zinc-900/40 dark:ring-white/40"
                                   : ""
                               } ${
                                 t.status === "done"
                                   ? "bg-zinc-100 text-zinc-400 line-through dark:bg-white/[0.05] dark:text-zinc-500"
                                   : t.dueDate && t.dueDate < today
                                     ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
-                                    : "bg-indigo-500/10 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300"
+                                    : "bg-zinc-100 text-zinc-800 dark:bg-white/[0.08] dark:text-zinc-200"
                               }`}
                             >
                               <span className="truncate">{t.title}</span>
@@ -854,7 +854,7 @@ export function CalendarView({
 
         <aside
           aria-label="Chi tiết ngày đang chọn"
-          className="border-t border-zinc-200/70 bg-zinc-50/50 p-4 dark:border-white/[0.07] dark:bg-[#101012]/60 lg:border-l lg:border-t-0"
+          className="border-t border-zinc-200/70 bg-zinc-50/50 p-4 dark:border-white/[0.07] dark:bg-[#101012]/60 lg:overflow-y-auto lg:border-l lg:border-t-0"
         >
           <h2 className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">
             {formatVietnameseDateHeading(calendarDate)}
@@ -867,13 +867,13 @@ export function CalendarView({
                 onChange={(e) => setNewTitle(e.target.value)}
                 placeholder="+ Thêm việc trong ngày…"
                 aria-label="Thêm việc cho ngày đang chọn"
-                className="min-w-0 flex-1 rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-indigo-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-100"
+                className="min-w-0 flex-1 rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-zinc-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-100 dark:focus:border-white/30"
               />
               <button
                 type="submit"
                 disabled={submitting || !newTitle.trim()}
                 aria-label="Thêm"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-white transition hover:bg-zinc-800 disabled:opacity-40 dark:bg-indigo-500 dark:hover:bg-indigo-400"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-white transition hover:bg-zinc-800 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
               >
                 <Plus className="h-3.5 w-3.5" strokeWidth={2} />
               </button>
@@ -899,7 +899,7 @@ export function CalendarView({
                   aria-label="Giờ nhắc hẹn"
                   value={reminderTime}
                   onChange={(e) => setReminderTime(e.target.value)}
-                  className="rounded-md border border-zinc-200/90 bg-white px-2 py-1 text-[11px] text-zinc-700 outline-none focus:border-indigo-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200"
+                  className="rounded-md border border-zinc-200/90 bg-white px-2 py-1 text-[11px] text-zinc-700 outline-none focus:border-zinc-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:focus:border-white/30"
                 />
               )}
             </div>

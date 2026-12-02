@@ -147,9 +147,12 @@ export function toolActionGroup(toolName: string): ActionGroupKey {
     case "getPage":
     case "searchPages":
     case "searchContent":
+    case "listTemplates":
       return "read_notes";
     case "updateContent":
     case "createSubPage":
+    case "createPageFromTemplate":
+    case "savePageAsTemplate":
     case "renamePage":
     case "movePage":
     case "moveToTrash":
@@ -292,6 +295,14 @@ export function describeToolAction(inv: ChatToolInvocation): Omit<ActivityItem, 
         doneLabel: `Tìm kiếm ghi chú (${inv.toolName})`,
         error: err,
       });
+    case "listTemplates": {
+      const total = typeof r?.total === "number" ? r.total : null;
+      return finish({
+        runningLabel: "Đang xem danh sách mẫu trang…",
+        doneLabel: total !== null ? `Xem ${total} mẫu trang` : "Xem danh sách mẫu trang",
+        error: err,
+      });
+    }
     case "updateContent": {
       const target = String(
         r?.title ?? (asRecord(r?.meta)?.title as string | undefined) ?? args.pageId ?? ""
@@ -317,6 +328,22 @@ export function describeToolAction(inv: ChatToolInvocation): Omit<ActivityItem, 
       return finish({
         runningLabel: title ? `Đang tạo trang con “${title}”…` : "Đang tạo trang con…",
         doneLabel: title ? `Tạo trang con “${title}”` : "Tạo trang con",
+        error: err,
+      });
+    }
+    case "createPageFromTemplate": {
+      const title = String(r?.title ?? args.title ?? "").trim();
+      return finish({
+        runningLabel: title ? `Đang tạo trang “${title}” từ mẫu…` : "Đang tạo trang từ mẫu…",
+        doneLabel: title ? `Tạo trang “${title}” từ mẫu` : "Tạo trang từ mẫu",
+        error: err,
+      });
+    }
+    case "savePageAsTemplate": {
+      const title = String(r?.title ?? "").trim();
+      return finish({
+        runningLabel: "Đang lưu bản sao thành mẫu…",
+        doneLabel: title ? `Lưu mẫu “${title}”` : "Lưu bản sao thành mẫu",
         error: err,
       });
     }
@@ -813,10 +840,25 @@ function summarizeToolForPrompt(
         summary: `updateContent: đã cập nhật nội dung trang ${pid}`.trim(),
       };
     }
+    case "listTemplates":
+      return {
+        priority: false,
+        summary: `listTemplates: có ${String(r.total ?? 0)} mẫu (${String(r.builtinCount ?? 0)} dựng sẵn, ${String(r.customCount ?? 0)} mẫu của tôi)`,
+      };
     case "createSubPage":
       return {
         priority: true,
         summary: `createSubPage: đã tạo trang con “${String(r.title ?? "")}” (id=${String(r.id ?? "")})`,
+      };
+    case "createPageFromTemplate":
+      return {
+        priority: true,
+        summary: `createPageFromTemplate: đã tạo trang “${String(r.title ?? "")}” (id=${String(r.id ?? "")}) từ mẫu`,
+      };
+    case "savePageAsTemplate":
+      return {
+        priority: true,
+        summary: `savePageAsTemplate: đã lưu mẫu “${String(r.title ?? "")}” (id=${String(r.id ?? "")})`,
       };
     case "renamePage":
       return {

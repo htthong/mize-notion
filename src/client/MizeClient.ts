@@ -172,6 +172,7 @@ export interface PageDetail {
     updated: string;
     icon?: string;
     noSync?: boolean;
+    isTemplate?: boolean;
   };
   body: string;
 }
@@ -182,8 +183,38 @@ export interface PagePatch {
   parentId?: string;
   icon?: string | null;
   noSync?: boolean;
+  isTemplate?: boolean;
   renameFolder?: boolean;
   unlinkChildId?: string;
+}
+
+export interface BuiltinTemplate {
+  id: string;
+  name: string;
+  tagline: string;
+  icon: string;
+  defaultTitle: string;
+  body: string;
+}
+
+export type TemplateSourceKind = "builtin" | "custom";
+
+export interface CreateFromTemplateInput {
+  kind: TemplateSourceKind;
+  templateId: string;
+  parentId: string;
+  title?: string;
+  localDate?: string;
+  weekLabel?: string;
+}
+
+export interface ApplyTemplateInput {
+  pageId: string;
+  kind: TemplateSourceKind;
+  templateId: string;
+  title?: string;
+  localDate?: string;
+  weekLabel?: string;
 }
 
 export interface RebuildResult {
@@ -485,6 +516,11 @@ export interface PagesClient {
   restorePage(id: string): Promise<PageMeta>;
   rebuildIndex(): Promise<RebuildResult>;
   searchContent(q: string): Promise<{ hits: FullTextHit[] }>;
+  listTemplates?: () => Promise<BuiltinTemplate[]>;
+  createPageFromTemplate?: (input: CreateFromTemplateInput) => Promise<PageMeta>;
+  applyTemplateToPage?: (input: ApplyTemplateInput) => Promise<PageDetail>;
+  cloneBuiltinTemplate?: (templateId: string) => Promise<PageMeta>;
+  savePageAsTemplate?: (pageId: string) => Promise<PageMeta>;
 }
 
 export interface MediaClient {

@@ -29,11 +29,12 @@ use mize_domain::frontmatter::parse_main;
 use mize_domain::task_frontmatter::parse_task;
 use mize_domain::text::{extract_image_refs, extract_links, fold_vi, make_snippet};
 use mize_domain::{
-    AiWorkspacePort, CachedChatFileMeta, CachedDocumentPage, Clock, CreateTaskInput,
-    DocumentRenderRequest, DomainError, FullTextHit, IndexCache, IndexView, MainFrontmatter,
-    MatchIn, MediaInput, PageAssetData, PageAssetInfo, PageDetail, PageMeta, PageService,
-    PageStore, RandomIdGenerator, RebuildStats, RenderedDocumentImage, TaskFilter, TaskIndexCache,
-    TaskItem, TaskService, TaskStatus, TaskStore, TrashEntry, TrashStore, UpdateTaskInput,
+    AiWorkspacePort, CachedChatFileMeta, CachedDocumentPage, Clock, CreateFromTemplateInput,
+    CreateTaskInput, DocumentRenderRequest, DomainError, FullTextHit, IndexCache, IndexView,
+    MainFrontmatter, MatchIn, MediaInput, PageAssetData, PageAssetInfo, PageDetail, PageMeta,
+    PageService, PageStore, RandomIdGenerator, RebuildStats, RenderedDocumentImage, TaskFilter,
+    TaskIndexCache, TaskItem, TaskService, TaskStatus, TaskStore, TrashEntry, TrashStore,
+    UpdateTaskInput,
 };
 
 #[derive(Default)]
@@ -221,6 +222,7 @@ impl IndexCache for MemAdapter {
                         links_out: extract_links(&body).into_iter().map(|l| l.id).collect(),
                         icon: fm.icon,
                         no_sync: fm.no_sync,
+                        is_template: fm.is_template,
                     },
                 );
                 st.index_bodies.insert(fm.id, body);
@@ -481,6 +483,17 @@ impl AiWorkspacePort for FakeWorkspace {
     async fn restore_page(&self, id: &str) -> Result<PageMeta, DomainError> {
         self.pages.restore_page(id).await
     }
+    async fn create_page_from_template(
+        &self,
+        input: CreateFromTemplateInput,
+    ) -> Result<PageMeta, DomainError> {
+        self.pages
+            .create_from_template(&input, chrono::Local::now().date_naive())
+            .await
+    }
+    async fn save_page_as_template(&self, page_id: &str) -> Result<PageMeta, DomainError> {
+        self.pages.save_page_as_template(page_id).await
+    }
     async fn search_content(&self, query: &str, limit: usize) -> Result<Vec<FullTextHit>, DomainError> {
         self.mem.search_full_text(query, limit).await
     }
@@ -717,6 +730,9 @@ async fn ai_tools_enforce_guards_and_full_lifecycle() {
     .await;
     assert_eq!(r_title["title"], "Marketing V2");
     assert_eq!(r_title["folder"], child.folder);
+    assert_eq!(r_title["prevTitle"], "Marketing");
+    assert_eq!(r_title["prevFolder"], child.folder);
+    assert_eq!(r_title["renameFolder"], false);
 
     let r_preview = execute_tool(
         &ws,
@@ -725,6 +741,18 @@ async fn ai_tools_enforce_guards_and_full_lifecycle() {
     )
     .await;
     assert_eq!(r_preview["needsConfirm"], true);
+
+    let r_folder = execute_tool(
+        &ws,
+        "renamePage",
+        json!({ "id": child.id, "title": "Marketing Moi", "renameFolder": true, "confirm": true }),
+    )
+    .await;
+    assert_eq!(r_folder["title"], "Marketing Moi");
+    assert_eq!(r_folder["prevTitle"], "Marketing V2");
+    assert_eq!(r_folder["prevFolder"], child.folder);
+    assert_eq!(r_folder["renameFolder"], true);
+    assert_ne!(r_folder["folder"], child.folder);
 
     // movePage requires confirm and rejects cycles
     let move_cycle = execute_tool(
@@ -750,6 +778,7 @@ async fn ai_tools_enforce_guards_and_full_lifecycle() {
     )
     .await;
     assert_eq!(moved["parentId"], "root");
+    assert_eq!(moved["prevParentId"], parent.id);
 
     // moveToTrash needs confirm, then restorePage runs immediately
     let trash_preview = execute_tool(&ws, "moveToTrash", json!({ "id": child.id })).await;
@@ -778,6 +807,7 @@ fn prompt_budget_and_opencode_headers() {
             links_out: Vec::new(),
             icon: None,
             no_sync: false,
+            is_template: false,
         })
         .collect();
     let snap = build_tree_snapshot(&pages, TREE_SNAPSHOT_LIMIT);
@@ -1104,6 +1134,7 @@ fn openai_messages_and_context_block_include_page_images() {
         updated: "2026-11-30T00:00:00Z".to_string(),
         icon: None,
         no_sync: false,
+        is_template: false,
     };
     let body_snap = truncate_body("Nội dung", BODY_CONTEXT_LIMIT);
     let refs = extract_image_refs("![Sơ đồ](./assets/arch.png)");
@@ -1339,6 +1370,7 @@ fn context_lists_unreferenced_assets_and_openai_messages_keep_tool_summaries() {
         updated: "2026-11-30T00:00:00Z".to_string(),
         icon: None,
         no_sync: false,
+        is_template: false,
     };
     let body_snap = truncate_body("Nội dung chưa chèn ảnh", BODY_CONTEXT_LIMIT);
     let unref = vec![
@@ -2583,4 +2615,158 @@ async fn create_task_and_update_task_support_repeat_with_explicit_null_clear() {
     .result;
     assert_eq!(cmp_next["task"]["status"], "done");
     assert_eq!(cmp_next["spawnedTask"]["status"], "todo");
+}
+
+#[tokio::test]
+async fn move_page_and_tree_snapshot_respect_is_template() {
+    let ws = FakeWorkspace::new();
+    let regular = ws.create_page("Dự án", "root").await.unwrap();
+    let tpl = ws
+        .pages
+        .save_page_as_template(&regular.id)
+        .await
+        .unwrap();
+    assert!(tpl.is_template);
+
+    let view = ws.mem.get_view().await.unwrap();
+    let snap = build_tree_snapshot(&view.pages, TREE_SNAPSHOT_LIMIT);
+    let snap_json: Vec<serde_json::Value> = serde_json::from_str(&snap.text).unwrap();
+    let reg_entry = snap_json
+        .iter()
+        .find(|e| e["id"] == regular.id)
+        .unwrap();
+    assert!(reg_entry.get("isTemplate").is_none());
+    let tpl_entry = snap_json.iter().find(|e| e["id"] == tpl.id).unwrap();
+    assert_eq!(tpl_entry["isTemplate"], true);
+
+    let err_move_tpl = execute_tool(
+        &ws,
+        "movePage",
+        json!({ "id": tpl.id, "newParentId": regular.id }),
+    )
+    .await;
+    assert!(err_move_tpl.get("needsConfirm").is_none());
+    assert!(err_move_tpl["error"]
+        .as_str()
+        .unwrap()
+        .contains("invalid parent"));
+
+    let err_under_tpl = execute_tool(
+        &ws,
+        "movePage",
+        json!({ "id": regular.id, "newParentId": tpl.id }),
+    )
+    .await;
+    assert!(err_under_tpl.get("needsConfirm").is_none());
+    assert!(err_under_tpl["error"]
+        .as_str()
+        .unwrap()
+        .contains("invalid parent"));
+}
+
+#[tokio::test]
+async fn ai_template_tools_list_create_and_save_as_template() {
+    let ws = FakeWorkspace::new();
+    let ctx = ResolvedTimeContext::from_parts("2026-12-01", "10:00", 420, None).unwrap();
+
+    // 1. listTemplates (default includeBody=false) sees all 6 built-in templates and 0 custom.
+    let initial = execute_tool(&ws, "listTemplates", json!({})).await;
+    assert_eq!(initial["total"], 6);
+    assert_eq!(initial["builtinCount"], 6);
+    assert_eq!(initial["customCount"], 0);
+    let builtins = initial["builtin"].as_array().unwrap();
+    assert_eq!(builtins.len(), 6);
+    assert!(builtins[0].get("body").is_none());
+
+    // 2. savePageAsTemplate clones a regular page without altering source page.
+    let hub = ws.create_page("Nghiên cứu NLP", "root").await.unwrap();
+    ws.update_body(&hub.id, "## {{title}}\nNgày {{date}}")
+        .await
+        .unwrap();
+    let saved_tpl = execute_tool(
+        &ws,
+        "savePageAsTemplate",
+        json!({ "pageId": hub.id }),
+    )
+    .await;
+    assert_eq!(saved_tpl["isTemplate"], true);
+    let tpl_id = saved_tpl["id"].as_str().unwrap().to_string();
+    let hub_after = ws.pages.get_page(&hub.id).await.unwrap().unwrap();
+    assert!(!hub_after.meta.is_template);
+
+    // 3. listTemplates(includeBody=true) returns 7 total with custom template body included.
+    let full = execute_tool(&ws, "listTemplates", json!({ "includeBody": true })).await;
+    assert_eq!(full["total"], 7);
+    assert_eq!(full["builtinCount"], 6);
+    assert_eq!(full["customCount"], 1);
+    let custom_items = full["custom"].as_array().unwrap();
+    assert_eq!(custom_items[0]["id"], tpl_id);
+    assert!(custom_items[0]["body"]
+        .as_str()
+        .unwrap()
+        .contains("## {{title}}"));
+
+    // 4. createPageFromTemplate from built-in resolves week & date variables.
+    let created_builtin = execute_tool_with_context(
+        &ws,
+        "createPageFromTemplate",
+        json!({ "templateId": "weekly-plan" }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert_eq!(
+        created_builtin["title"],
+        "Kế hoạch tuần W49 · 30/11–06/12"
+    );
+    assert!(created_builtin.get("isTemplate").is_none());
+
+    // 5. createPageFromTemplate from custom template under regular parent works & rejects template parent.
+    let created_sub = execute_tool_with_context(
+        &ws,
+        "createPageFromTemplate",
+        json!({
+            "kind": "custom",
+            "templateId": tpl_id,
+            "parentId": hub.id,
+            "title": "Bài tuần này"
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert_eq!(created_sub["parentId"], hub.id);
+    assert_eq!(created_sub["title"], "Bài tuần này");
+    let sub_detail = ws
+        .pages
+        .get_page(created_sub["id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(sub_detail.body.contains("## Bài tuần này"));
+    assert!(sub_detail.body.contains("Ngày 2026-12-01"));
+
+    let err_under_tpl = execute_tool_with_context(
+        &ws,
+        "createPageFromTemplate",
+        json!({
+            "templateId": "paper-reading",
+            "parentId": tpl_id
+        }),
+        &ctx,
+    )
+    .await
+    .result;
+    assert!(err_under_tpl["error"]
+        .as_str()
+        .unwrap()
+        .contains("cannot nest page under template"));
+
+    // 6. tool_action_group & system prompt awareness.
+    assert_eq!(tool_action_group("listTemplates"), "read_notes");
+    assert_eq!(tool_action_group("createPageFromTemplate"), "edit_notes");
+    assert_eq!(tool_action_group("savePageAsTemplate"), "edit_notes");
+    let sys_prompt = build_static_system_prompt();
+    assert!(sys_prompt.contains("listTemplates"));
+    assert!(sys_prompt.contains("createPageFromTemplate"));
 }

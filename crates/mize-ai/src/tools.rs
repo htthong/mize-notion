@@ -4,10 +4,12 @@ use chrono::{Duration, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Seconds
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use mize_domain::templates::find_builtin_template;
 use mize_domain::text::{extract_links, fold_vi, make_snippet, page_folder, slugify};
 use mize_domain::{
-    canonicalize_utc_iso, AiWorkspacePort, CreateTaskInput, DocumentRenderRequest, MediaInput,
-    NormalizedCrop, PageMeta, TaskFilter, TaskItem, TaskRepeat, TaskStatus, UpdateTaskInput,
+    canonicalize_utc_iso, AiWorkspacePort, CreateFromTemplateInput, CreateTaskInput,
+    DocumentRenderRequest, MediaInput, NormalizedCrop, PageMeta, TaskFilter, TaskItem, TaskRepeat,
+    TaskStatus, TemplateSourceKind, UpdateTaskInput,
 };
 
 use crate::extract::{extract_office_image_by_index, list_office_images_summary, AttachmentKind};
@@ -52,13 +54,19 @@ fn req_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 fn can_reparent(pages: &HashMap<String, PageMeta>, id: &str, target_parent_id: &str) -> bool {
-    if !pages.contains_key(id) || target_parent_id == id {
+    let Some(page) = pages.get(id) else {
+        return false;
+    };
+    if page.is_template || target_parent_id == id {
         return false;
     }
     if target_parent_id == "root" {
         return true;
     }
-    if !pages.contains_key(target_parent_id) {
+    let Some(target) = pages.get(target_parent_id) else {
+        return false;
+    };
+    if target.is_template {
         return false;
     }
     let mut cur = Some(target_parent_id);
@@ -210,6 +218,69 @@ pub fn tool_definitions() -> Vec<Value> {
                         "id": { "type": "string" }
                     },
                     "required": ["id"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "listTemplates",
+                "description": "Liệt kê toàn bộ mẫu trang hiện có: gồm 6 mẫu dựng sẵn của Mize và các mẫu tự tạo (Mẫu của tôi). Dùng khi user hỏi về mẫu trang hoặc trước khi gọi createPageFromTemplate.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "includeBody": {
+                            "type": "boolean",
+                            "description": "Mặc định false; đặt true khi cần đọc chi tiết nội dung/cấu trúc của từng mẫu."
+                        }
+                    }
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "createPageFromTemplate",
+                "description": "Tạo trang ghi chú mới từ mẫu dựng sẵn (kind='builtin') hoặc mẫu tự tạo (kind='custom'). Tự động điền {{date}}, {{week}}, {{title}} và sao chép ảnh ./assets/ của mẫu. Nếu parentId khác 'root', client tự chèn thẻ [[page:]] vào trang cha.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "templateId": {
+                            "type": "string",
+                            "description": "ID mẫu dựng sẵn (paper-reading, experiment-log, meeting-notes, weekly-plan, tech-spec, project-hub) hoặc ID trang mẫu tự tạo."
+                        },
+                        "kind": {
+                            "type": "string",
+                            "enum": ["builtin", "custom"],
+                            "description": "Loại mẫu; có thể bỏ trống để tự suy luận theo templateId."
+                        },
+                        "parentId": {
+                            "type": "string",
+                            "description": "ID trang cha (mặc định \"root\"; không được là trang mẫu)."
+                        },
+                        "title": {
+                            "type": "string",
+                            "description": "Tiêu đề tùy chọn; bỏ trống để tự sinh theo tiêu đề mặc định của mẫu."
+                        }
+                    },
+                    "required": ["templateId"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "savePageAsTemplate",
+                "description": "Lưu một bản sao của trang thành mẫu mới trong Mẫu của tôi (isTemplate: true, sao chép ảnh ./assets/), giữ nguyên trang gốc và toàn bộ trang con.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "pageId": {
+                            "type": "string",
+                            "description": "ID trang nguồn muốn lưu thành mẫu."
+                        }
+                    },
+                    "required": ["pageId"]
                 }
             }
         }),
@@ -519,6 +590,11 @@ pub async fn execute_tool_with_options(
         "movePage" => ok_out(exec_move_page(app, &args).await),
         "moveToTrash" => ok_out(exec_move_to_trash(app, &args).await),
         "restorePage" => ok_out(exec_restore_page(app, &args).await),
+        "listTemplates" => ok_out(exec_list_templates(app, &args).await),
+        "createPageFromTemplate" => {
+            ok_out(exec_create_page_from_template(app, &args, time_ctx).await)
+        }
+        "savePageAsTemplate" => ok_out(exec_save_page_as_template(app, &args).await),
         "listPageImages" => ok_out(exec_list_page_images(app, &args).await),
         "readPageImage" => exec_read_page_image(app, &args).await,
         "searchDocument" => ok_out(exec_search_document(app, &args).await),
@@ -714,7 +790,17 @@ async fn exec_rename_page(app: &dyn AiWorkspacePort, args: &Value) -> Value {
     }
 
     match app.rename_page(id, title, rename_folder).await {
-        Ok(updated) => serde_json::to_value(updated).unwrap_or_else(|e| err_json(e.to_string())),
+        Ok(updated) => match serde_json::to_value(&updated) {
+            Ok(Value::Object(mut obj)) => {
+                let folder_changed = rename_folder && updated.folder != meta.folder;
+                obj.insert("prevTitle".to_string(), Value::String(meta.title));
+                obj.insert("prevFolder".to_string(), Value::String(meta.folder));
+                obj.insert("renameFolder".to_string(), Value::Bool(folder_changed));
+                Value::Object(obj)
+            }
+            Ok(other) => other,
+            Err(e) => err_json(e.to_string()),
+        },
         Err(e) => err_json(e.to_string()),
     }
 }
@@ -743,6 +829,7 @@ async fn exec_move_page(app: &dyn AiWorkspacePort, args: &Value) -> Value {
     let Some(meta) = map.get(id) else {
         return err_json(format!("page not found: {id}"));
     };
+    let prev_parent_id = meta.parent_id.clone();
     if new_parent_id != "root" && !map.contains_key(new_parent_id) {
         return err_json(format!("parent not found: {new_parent_id}"));
     }
@@ -771,7 +858,14 @@ async fn exec_move_page(app: &dyn AiWorkspacePort, args: &Value) -> Value {
     }
 
     match app.reparent(id, new_parent_id).await {
-        Ok(updated) => serde_json::to_value(updated).unwrap_or_else(|e| err_json(e.to_string())),
+        Ok(updated) => match serde_json::to_value(&updated) {
+            Ok(Value::Object(mut obj)) => {
+                obj.insert("prevParentId".to_string(), Value::String(prev_parent_id));
+                Value::Object(obj)
+            }
+            Ok(other) => other,
+            Err(e) => err_json(e.to_string()),
+        },
         Err(e) => err_json(e.to_string()),
     }
 }
@@ -815,6 +909,131 @@ async fn exec_restore_page(app: &dyn AiWorkspacePort, args: &Value) -> Value {
         return err_json("restorePage: id is required");
     };
     match app.restore_page(id).await {
+        Ok(meta) => serde_json::to_value(meta).unwrap_or_else(|e| err_json(e.to_string())),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+async fn exec_list_templates(app: &dyn AiWorkspacePort, args: &Value) -> Value {
+    let include_body = args
+        .get("includeBody")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let builtins = app.list_builtin_templates();
+    let view = match app.list_pages(None).await {
+        Ok(v) => v,
+        Err(e) => return err_json(e.to_string()),
+    };
+    let mut customs: Vec<PageMeta> = view.pages.into_iter().filter(|p| p.is_template).collect();
+    customs.sort_by_key(|p| p.title.to_lowercase());
+
+    let builtin_items: Vec<Value> = builtins
+        .into_iter()
+        .map(|t| {
+            let mut obj = json!({
+                "kind": "builtin",
+                "id": t.id,
+                "name": t.name,
+                "tagline": t.tagline,
+                "defaultTitle": t.default_title,
+                "icon": t.icon,
+            });
+            if let Some(m) = obj.as_object_mut().filter(|_| include_body) {
+                m.insert("body".to_string(), Value::String(t.body));
+            }
+            obj
+        })
+        .collect();
+
+    let mut custom_items = Vec::with_capacity(customs.len());
+    for p in customs {
+        let mut obj = json!({
+            "kind": "custom",
+            "id": p.id,
+            "title": p.title,
+            "icon": p.icon,
+            "updated": p.updated,
+        });
+        if include_body {
+            let body = match app.get_page(&p.id).await {
+                Ok(Some(d)) => d.body,
+                _ => String::new(),
+            };
+            if let Some(m) = obj.as_object_mut() {
+                m.insert("body".to_string(), Value::String(body));
+            }
+        }
+        custom_items.push(obj);
+    }
+
+    let builtin_count = builtin_items.len();
+    let custom_count = custom_items.len();
+    json!({
+        "total": builtin_count + custom_count,
+        "builtinCount": builtin_count,
+        "customCount": custom_count,
+        "builtin": builtin_items,
+        "custom": custom_items,
+    })
+}
+
+async fn exec_create_page_from_template(
+    app: &dyn AiWorkspacePort,
+    args: &Value,
+    time_ctx: &ResolvedTimeContext,
+) -> Value {
+    let Some(template_id) = req_str(args, "templateId") else {
+        return err_json("createPageFromTemplate: templateId is required");
+    };
+    let kind = match args.get("kind").and_then(Value::as_str).map(str::trim) {
+        None | Some("") => {
+            if find_builtin_template(template_id).is_some() {
+                TemplateSourceKind::Builtin
+            } else {
+                TemplateSourceKind::Custom
+            }
+        }
+        Some("builtin") => TemplateSourceKind::Builtin,
+        Some("custom") => TemplateSourceKind::Custom,
+        Some(other) => {
+            return err_json(format!(
+                "createPageFromTemplate: invalid kind '{other}' (expected 'builtin' or 'custom')"
+            ))
+        }
+    };
+    let parent_id = req_str(args, "parentId").unwrap_or("root");
+    if parent_id != "root" {
+        let view = match app.list_pages(None).await {
+            Ok(v) => v,
+            Err(e) => return err_json(e.to_string()),
+        };
+        let Some(parent) = view.pages.iter().find(|p| p.id == parent_id) else {
+            return err_json(format!("parent not found: {parent_id}"));
+        };
+        if parent.is_template {
+            return err_json(format!("cannot nest page under template: {parent_id}"));
+        }
+    }
+    let title = req_str(args, "title").map(ToString::to_string);
+    let input = CreateFromTemplateInput {
+        kind,
+        template_id: template_id.to_string(),
+        parent_id: parent_id.to_string(),
+        title,
+        local_date: Some(time_ctx.local_date.clone()),
+        week_label: None,
+    };
+    match app.create_page_from_template(input).await {
+        Ok(meta) => serde_json::to_value(meta).unwrap_or_else(|e| err_json(e.to_string())),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+async fn exec_save_page_as_template(app: &dyn AiWorkspacePort, args: &Value) -> Value {
+    let Some(page_id) = req_str(args, "pageId") else {
+        return err_json("savePageAsTemplate: pageId is required");
+    };
+    match app.save_page_as_template(page_id).await {
         Ok(meta) => serde_json::to_value(meta).unwrap_or_else(|e| err_json(e.to_string())),
         Err(e) => err_json(e.to_string()),
     }

@@ -8,6 +8,7 @@ import type { TaskItem } from "@/src/client/MizeClient";
 import type { ChatAttachment } from "@/lib/ai/attachments";
 import { serializeMessagesForAi } from "@/lib/ai/chat-activity";
 import { deleteSession, saveSessionMessages } from "@/lib/ai/chat-history";
+import type { RedoRevertStep } from "@/lib/ai/chat-revert";
 import { editorRemote } from "@/lib/editor/editorRemote";
 import { formatPageLinkLine } from "@/lib/pages/pagecard";
 import { buildClientTimeContext } from "@/lib/tasks/selectors";
@@ -150,7 +151,11 @@ export interface RevertBackup {
   sessionId: string;
   contextKey: string;
   previousMessages: ChatUiMessage[];
-  pageRestores?: { pageId: string; afterBody: string; toolCallIds: string[] }[];
+  redoSteps?: RedoRevertStep[];
+  revertedToolCallIds?: string[];
+  prevProposalDecisions?: Record<string, ProposalDecision>;
+  warnings?: string[];
+  cleanedAssetsCount?: number;
 }
 
 export interface SummaryChangeEntry {
@@ -249,9 +254,13 @@ export function hasActiveAiStreams(sessions: Record<string, SessionRuntime>): bo
 
 function pruneIdleSessions(
   sessions: Record<string, SessionRuntime>,
-  activeByThread: Record<string, { sessionId: string; contextKey: string }>
+  activeByThread: Record<string, { sessionId: string; contextKey: string }>,
+  activeSession: { sessionId: string; contextKey: string } | null = null
 ): Record<string, SessionRuntime> {
   const pinnedIds = new Set(Object.values(activeByThread).map((v) => v.sessionId));
+  if (activeSession?.sessionId) {
+    pinnedIds.add(activeSession.sessionId);
+  }
   const evictable = Object.values(sessions)
     .filter((s) => !isRunningStatus(s.status) && !pinnedIds.has(s.sessionId))
     .sort((a, b) => a.lastTouchedAt - b.lastTouchedAt);
@@ -391,9 +400,10 @@ async function applyAssistantToolEffects(
       hasUnappliedPageResults = true;
 
       if (
-        inv.toolName === "createSubPage" &&
+        (inv.toolName === "createSubPage" || inv.toolName === "createPageFromTemplate") &&
         typeof r.id === "string" &&
         typeof r.parentId === "string" &&
+        r.parentId !== "root" &&
         typeof r.title === "string"
       ) {
         subPageCreations.push({ parentId: r.parentId, id: r.id, title: r.title });
@@ -452,6 +462,8 @@ function upsertAssistantDraft(
 
 interface ChatRuntimeState {
   sessions: Record<string, SessionRuntime>;
+  activeSession: { sessionId: string; contextKey: string } | null;
+  contextMode: "follow" | "workspace" | string;
   activeSessionByThread: Record<string, { sessionId: string; contextKey: string }>;
   undoneToolCallIds: Record<string, true>;
   proposalDecisions: Record<string, ProposalDecision>;
@@ -460,6 +472,9 @@ interface ChatRuntimeState {
   summaryChanges: Record<string, SummaryChangeEntry>;
   lastRuntimeError: ChatRuntimeError | null;
 
+  setActiveSession: (sessionId: string, contextKey: string) => void;
+  setContextMode: (mode: "follow" | "workspace" | string) => void;
+  syncEmptySessionContext: (sessionId: string, contextKey: string) => void;
   setActiveSessionForThread: (threadKey: string, sessionId: string, contextKey: string) => void;
   getActiveSessionForThread: (threadKey: string) => { sessionId: string; contextKey: string } | undefined;
   ensureSession: (
@@ -529,11 +544,16 @@ function recordSummaryChange(
 }
 
 function stripSessionFromState(
-  state: Pick<ChatRuntimeState, "sessions" | "activeSessionByThread" | "revertBackups">,
+  state: Pick<
+    ChatRuntimeState,
+    "sessions" | "activeSession" | "activeSessionByThread" | "revertBackups"
+  >,
   sessionId: string
 ) {
   const nextSessions = { ...state.sessions };
   delete nextSessions[sessionId];
+  const nextActiveSession =
+    state.activeSession?.sessionId === sessionId ? null : state.activeSession;
   const nextActiveByThread: Record<string, { sessionId: string; contextKey: string }> = {};
   for (const [k, v] of Object.entries(state.activeSessionByThread)) {
     if (v.sessionId !== sessionId) {
@@ -544,6 +564,7 @@ function stripSessionFromState(
   delete nextRevertBackups[sessionId];
   return {
     sessions: nextSessions,
+    activeSession: nextActiveSession,
     activeSessionByThread: nextActiveByThread,
     revertBackups: nextRevertBackups,
   };
@@ -839,6 +860,8 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
 
   return {
     sessions: {},
+    activeSession: null,
+    contextMode: "follow",
     activeSessionByThread: {},
     undoneToolCallIds: initialToolDecisions.undoneToolCallIds,
     proposalDecisions: initialToolDecisions.proposalDecisions,
@@ -846,6 +869,42 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
     summaryRevision: 0,
     summaryChanges: {},
     lastRuntimeError: null,
+
+    setActiveSession: (sessionId, contextKey) => {
+      set({ activeSession: { sessionId, contextKey } });
+    },
+
+    setContextMode: (mode) => {
+      set({ contextMode: mode });
+    },
+
+    syncEmptySessionContext: (sessionId, contextKey) => {
+      set((state) => {
+        const cur = state.sessions[sessionId];
+        const updateSession =
+          cur && cur.messages.length === 0 && cur.contextKey !== contextKey;
+        const updateActive =
+          state.activeSession?.sessionId === sessionId &&
+          state.activeSession.contextKey !== contextKey &&
+          (!cur || cur.messages.length === 0);
+        if (!updateSession && !updateActive) return state;
+        return {
+          ...(updateSession && cur
+            ? {
+                sessions: {
+                  ...state.sessions,
+                  [sessionId]: { ...cur, contextKey },
+                },
+              }
+            : {}),
+          ...(updateActive && state.activeSession
+            ? {
+                activeSession: { sessionId, contextKey },
+              }
+            : {}),
+        };
+      });
+    },
 
     setActiveSessionForThread: (threadKey, sessionId, contextKey) => {
       set((state) => ({
@@ -881,7 +940,8 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
         };
         const updated = pruneIdleSessions(
           { ...state.sessions, [sessionId]: nextSession },
-          state.activeSessionByThread
+          state.activeSessionByThread,
+          state.activeSession
         );
         return { sessions: updated };
       });
@@ -944,7 +1004,8 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
         return {
           sessions: pruneIdleSessions(
             { ...state.sessions, [sessionId]: nextSession },
-            state.activeSessionByThread
+            state.activeSessionByThread,
+            state.activeSession
           ),
           revertBackups: nextBackups,
         };
@@ -1196,6 +1257,8 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
       }
       set({
         sessions: {},
+        activeSession: null,
+        contextMode: "follow",
         activeSessionByThread: {},
         undoneToolCallIds: {},
         proposalDecisions: {},

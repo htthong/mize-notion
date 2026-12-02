@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   analyzeAssistantMessage,
   decideQueuedSelectionAction,
+  describeToolAction,
   formatConfirmCard,
   serializeMessagesForAi,
+  toolActionGroup,
 } from "../lib/ai/chat-activity";
 import type { ChatMessagePart, ChatUiMessage } from "../src/client";
 
@@ -13,7 +15,7 @@ function makeToolPart(
   args: Record<string, unknown>,
   result?: unknown,
   state: "call" | "result" = "result"
-): ChatMessagePart {
+): Extract<ChatMessagePart, { type: "tool-invocation" }> {
   return {
     type: "tool-invocation",
     toolInvocation: {
@@ -629,5 +631,53 @@ describe("task tools in chat-activity", () => {
           s.summary?.includes("chờ người dùng duyệt diff")
       )
     ).toBe(true);
+  });
+
+  it("describes, groups, and summarizes listTemplates, createPageFromTemplate, and savePageAsTemplate", () => {
+    expect(toolActionGroup("listTemplates")).toBe("read_notes");
+    expect(toolActionGroup("createPageFromTemplate")).toBe("edit_notes");
+    expect(toolActionGroup("savePageAsTemplate")).toBe("edit_notes");
+
+    const listPart = makeToolPart(
+      "t-list",
+      "listTemplates",
+      {},
+      { total: 7, builtinCount: 6, customCount: 1, builtin: [], custom: [] }
+    );
+    const createPart = makeToolPart(
+      "t-create",
+      "createPageFromTemplate",
+      { templateId: "paper-reading" },
+      { id: "p1", title: "Paper — 2026-12-01", parentId: "root" }
+    );
+    const savePart = makeToolPart(
+      "t-save",
+      "savePageAsTemplate",
+      { pageId: "hub1" },
+      { id: "tpl2", title: "Khuôn Dự án", parentId: "root", isTemplate: true }
+    );
+
+    expect(describeToolAction(listPart.toolInvocation).doneLabel).toBe("Xem 7 mẫu trang");
+    expect(describeToolAction(createPart.toolInvocation).doneLabel).toBe(
+      "Tạo trang “Paper — 2026-12-01” từ mẫu"
+    );
+    expect(describeToolAction(savePart.toolInvocation).doneLabel).toBe("Lưu mẫu “Khuôn Dự án”");
+
+    const out = serializeMessagesForAi([
+      {
+        id: "a-tpl",
+        role: "assistant",
+        content: "",
+        parts: [listPart, createPart, savePart],
+      },
+    ]);
+    const summaries = (out[0].parts ?? [])
+      .filter((p) => p.type === "tool-summary")
+      .map((p) => p.summary);
+    expect(summaries).toContain("listTemplates: có 7 mẫu (6 dựng sẵn, 1 mẫu của tôi)");
+    expect(summaries).toContain(
+      "createPageFromTemplate: đã tạo trang “Paper — 2026-12-01” (id=p1) từ mẫu"
+    );
+    expect(summaries).toContain("savePageAsTemplate: đã lưu mẫu “Khuôn Dự án” (id=tpl2)");
   });
 });

@@ -20,6 +20,8 @@ struct FrontmatterSer<'a> {
     icon: Option<&'a str>,
     #[serde(skip_serializing_if = "is_false")]
     no_sync: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    is_template: bool,
 }
 
 fn scalar_to_string(v: &Value) -> Option<String> {
@@ -34,6 +36,16 @@ fn scalar_to_string(v: &Value) -> Option<String> {
 fn get_field(map: &serde_yaml::Mapping, key: &str) -> Option<String> {
     map.get(Value::String(key.to_string()))
         .and_then(scalar_to_string)
+}
+
+fn get_bool_flag(map: &serde_yaml::Mapping, key: &str) -> bool {
+    matches!(
+        map.get(Value::String(key.to_string())),
+        Some(Value::Bool(true))
+    ) || matches!(
+        map.get(Value::String(key.to_string())),
+        Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("true")
+    )
 }
 
 pub fn parse_main(raw: &str) -> Result<(MainFrontmatter, String), DomainError> {
@@ -88,13 +100,8 @@ pub fn parse_main(raw: &str) -> Result<(MainFrontmatter, String), DomainError> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty() && s != "undefined");
 
-    let no_sync = matches!(
-        map.get(Value::String("noSync".to_string())),
-        Some(Value::Bool(true))
-    ) || matches!(
-        map.get(Value::String("noSync".to_string())),
-        Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("true")
-    );
+    let no_sync = get_bool_flag(map, "noSync");
+    let is_template = get_bool_flag(map, "isTemplate");
 
     Ok((
         MainFrontmatter {
@@ -105,6 +112,7 @@ pub fn parse_main(raw: &str) -> Result<(MainFrontmatter, String), DomainError> {
             updated,
             icon,
             no_sync,
+            is_template,
         },
         body,
     ))
@@ -125,6 +133,7 @@ pub fn stringify_main(meta: &MainFrontmatter, body: &str) -> String {
         updated: &meta.updated,
         icon: clean_icon,
         no_sync: meta.no_sync,
+        is_template: meta.is_template,
     };
 
     let yaml = serde_yaml::to_string(&fm).expect("frontmatter serialization cannot fail");

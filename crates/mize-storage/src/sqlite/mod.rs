@@ -39,7 +39,8 @@ fn init_schema(conn: &Connection) -> Result<(), DomainError> {
             created_at   TEXT NOT NULL,
             updated_at   TEXT NOT NULL,
             icon         TEXT,
-            no_sync      INTEGER NOT NULL DEFAULT 0
+            no_sync      INTEGER NOT NULL DEFAULT 0,
+            is_template  INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_pages_parent ON pages(parent_id);
         CREATE INDEX IF NOT EXISTS idx_pages_updated ON pages(updated_at DESC);
@@ -156,6 +157,7 @@ fn init_schema(conn: &Connection) -> Result<(), DomainError> {
     .map_err(db_err)?;
 
     ensure_pages_no_sync_column(conn)?;
+    ensure_pages_is_template_column(conn)?;
     ensure_tasks_repeat_column(conn)?;
     migrate_legacy_chat_threads(conn)?;
     Ok(())
@@ -279,6 +281,10 @@ fn migrate_legacy_chat_threads(conn: &Connection) -> Result<(), DomainError> {
 
 fn ensure_pages_no_sync_column(conn: &Connection) -> Result<(), DomainError> {
     ensure_column_exists(conn, "pages", "no_sync", "INTEGER NOT NULL DEFAULT 0")
+}
+
+fn ensure_pages_is_template_column(conn: &Connection) -> Result<(), DomainError> {
+    ensure_column_exists(conn, "pages", "is_template", "INTEGER NOT NULL DEFAULT 0")
 }
 
 fn ensure_tasks_repeat_column(conn: &Connection) -> Result<(), DomainError> {

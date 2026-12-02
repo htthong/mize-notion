@@ -170,6 +170,8 @@ describe("TaskRow component", () => {
     expect(html).toContain("T2–T6");
     expect(html).toContain(localTime);
     expect(html).toContain("Ngày mai");
+    expect(html).not.toContain("indigo-");
+    expect(html).not.toContain("shadow-soft");
 
     const doneTask = makeTask("t2", {
       title: "Chốt thiết kế",
@@ -178,6 +180,7 @@ describe("TaskRow component", () => {
     const doneHtml = renderToStaticMarkup(
       createElement(TaskRow, {
         task: doneTask,
+        selected: true,
         onToggle: () => {},
         onSelect: () => {},
       })
@@ -185,6 +188,8 @@ describe("TaskRow component", () => {
     expect(doneHtml).toContain('aria-label="Mở lại Chốt thiết kế"');
     expect(doneHtml).toContain("line-through");
     expect(doneHtml).toContain("text-zinc-400");
+    expect(doneHtml).not.toContain("indigo-");
+    expect(doneHtml).not.toContain("shadow-soft");
 
     const overdueDueTimeTask = makeTask("t3", {
       title: "Kiểm thử",
@@ -248,6 +253,8 @@ describe("TaskDetailStrip component", () => {
     expect(html).toContain("Lưu");
     expect(html).toContain("Xóa việc");
     expect(html).toContain("Đóng");
+    expect(html).not.toContain("indigo-");
+    expect(html).not.toContain("shadow-soft");
   });
 
   it("builds exact UpdateTaskInput patch with explicit null for cleared fields and UTC ISO reminder", () => {
@@ -422,8 +429,15 @@ describe("CalendarView component", () => {
     expect(monthHtml).toContain('aria-label="Chọn tháng và năm"');
     expect(monthHtml).toContain("Nhắc giờ");
     expect(monthHtml).toContain("Họp đầu ngày");
-    expect(monthHtml).toContain("bg-indigo-500");
+    expect(monthHtml).toContain('aria-label="Có việc đã lên lịch"');
+    expect(monthHtml).toContain('aria-label="Có việc quá hạn"');
+    expect(monthHtml).toContain("bg-zinc-700");
     expect(monthHtml).toContain("bg-amber-500");
+    expect(monthHtml).toContain("lg:h-full");
+    expect(monthHtml).toContain("auto-rows-[minmax(76px,1fr)]");
+    expect(monthHtml).not.toContain("indigo-");
+    expect(monthHtml).not.toContain("shadow-soft");
+    expect(monthHtml).not.toContain("backdrop-blur");
 
     const weekHtml = renderToStaticMarkup(
       createElement(CalendarView, { initialMode: "week" })
@@ -432,6 +446,9 @@ describe("CalendarView component", () => {
       expect(weekHtml).toContain(label);
     }
     expect(weekHtml).toContain("Họp đầu ngày");
+    expect(weekHtml).toContain("flex-1 flex-col gap-2");
+    expect(weekHtml).not.toContain("indigo-");
+    expect(weekHtml).not.toContain("shadow-soft");
   });
 
   it("renders direct month/year/date picker popover and computes drag-reschedule patches", () => {

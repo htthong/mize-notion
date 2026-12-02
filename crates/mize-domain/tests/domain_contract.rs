@@ -9,8 +9,9 @@ use mize_domain::text::{
     extract_image_refs, extract_links, fold_vi, make_snippet, page_folder, slugify,
 };
 use mize_domain::{
-    Clock, DiffKind, DomainError, FullTextHit, IdGenerator, IndexCache, IndexView, MainFrontmatter,
-    MatchIn, PageMeta, PageService, PageStore, RebuildStats, TrashEntry, TrashStore,
+    ApplyTemplateInput, Clock, CreateFromTemplateInput, DiffKind, DomainError, FullTextHit,
+    IdGenerator, IndexCache, IndexView, MainFrontmatter, MatchIn, PageMeta, PageService, PageStore,
+    RebuildStats, TemplateSourceKind, TrashEntry, TrashStore,
 };
 
 struct MemoryState {
@@ -272,6 +273,7 @@ impl IndexCache for MemoryAdapter {
                             links_out: extract_links(&body).into_iter().map(|l| l.id).collect(),
                             icon: fm.icon,
                             no_sync: fm.no_sync,
+                            is_template: fm.is_template,
                         },
                     );
                     st.index_bodies.insert(fm.id, body);
@@ -353,24 +355,30 @@ fn frontmatter_roundtrip_and_links() {
         updated: "2026-10-04T00:00:00Z".to_string(),
         icon: None,
         no_sync: false,
+        is_template: false,
     };
     let raw = stringify_main(&fm, "Hi\n[[page:m3n4|Marketing]]");
     assert!(!raw.contains("icon:"));
     assert!(!raw.contains("noSync:"));
+    assert!(!raw.contains("isTemplate:"));
     let (parsed, body) = parse_main(&raw).unwrap();
     assert_eq!(parsed.title, "Cha");
     assert_eq!(parsed.icon, None);
     assert!(!parsed.no_sync);
+    assert!(!parsed.is_template);
     assert_eq!(extract_links(&body)[0].id, "m3n4");
 
     let mut fm_icon = fm;
-    fm_icon.icon = Some("🚀".to_string());
+    fm_icon.icon = Some("lucide:book-open".to_string());
     fm_icon.no_sync = true;
+    fm_icon.is_template = true;
     let raw_icon = stringify_main(&fm_icon, "Body");
     assert!(raw_icon.contains("noSync: true"));
+    assert!(raw_icon.contains("isTemplate: true"));
     let (parsed_icon, _) = parse_main(&raw_icon).unwrap();
-    assert_eq!(parsed_icon.icon.as_deref(), Some("🚀"));
+    assert_eq!(parsed_icon.icon.as_deref(), Some("lucide:book-open"));
     assert!(parsed_icon.no_sync);
+    assert!(parsed_icon.is_template);
 }
 
 #[test]
@@ -541,4 +549,267 @@ fn extract_image_refs_handles_markdown_html_encoding_and_traversal() {
     assert_eq!(refs[1].alt.as_deref(), Some("Biểu đồ doanh thu"));
     assert_eq!(refs[2].alt.as_deref(), Some("Thứ hai"));
     assert_eq!(refs[3].alt, None);
+}
+
+#[tokio::test]
+async fn contract_templates_lifecycle() {
+    use chrono::NaiveDate;
+
+    let (svc, _) = make_service(QueueIds::new(&[
+        "t100", "p200", "p300", "b400", "b500", "c600",
+    ]));
+    let fallback = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+
+    // 1. Custom template creation via set_is_template (moves under root and rejects invalid nesting).
+    let custom = svc.create_page("Ghi chú Sách", "root").await.unwrap();
+    svc.update_body(
+        &custom.id,
+        "# {{title}}\nNgày: {{date}} · Tuần: {{week}}\n- [ ] Ghi chú chính",
+    )
+    .await
+    .unwrap();
+    let tpl = svc.set_is_template(&custom.id, true).await.unwrap();
+    assert!(tpl.is_template);
+    assert_eq!(tpl.parent_id, "root");
+
+    // 2. Create page from built-in template with date/week resolution.
+    let from_builtin = svc
+        .create_from_template(
+            &CreateFromTemplateInput {
+                kind: TemplateSourceKind::Builtin,
+                template_id: "weekly-plan".to_string(),
+                parent_id: "root".to_string(),
+                title: None,
+                local_date: Some("2026-12-01".to_string()),
+                week_label: Some("W49 · 30/11–06/12".to_string()),
+            },
+            fallback,
+        )
+        .await
+        .unwrap();
+    assert!(!from_builtin.is_template);
+    assert_eq!(from_builtin.title, "Kế hoạch tuần W49 · 30/11–06/12");
+    assert_eq!(from_builtin.icon.as_deref(), Some("lucide:calendar-days"));
+    let builtin_detail = svc.get_page(&from_builtin.id).await.unwrap().unwrap();
+    assert!(builtin_detail.body.contains("Trọng tâm tuần W49 · 30/11–06/12"));
+
+    // 3. Create page from custom template with {{title}} expansion.
+    let from_custom = svc
+        .create_from_template(
+            &CreateFromTemplateInput {
+                kind: TemplateSourceKind::Custom,
+                template_id: custom.id.clone(),
+                parent_id: from_builtin.id.clone(),
+                title: Some("Designing Data-Intensive Apps".to_string()),
+                local_date: Some("2026-12-01".to_string()),
+                week_label: None,
+            },
+            fallback,
+        )
+        .await
+        .unwrap();
+    assert_eq!(from_custom.parent_id, from_builtin.id);
+    let custom_detail = svc.get_page(&from_custom.id).await.unwrap().unwrap();
+    assert!(custom_detail
+        .body
+        .contains("# Designing Data-Intensive Apps\nNgày: 2026-12-01 · Tuần: W49 · 30/11–06/12"));
+
+    // 4. apply_template_to_page replaces default "Trang mới" vs preserves custom typed title.
+    let blank_default = svc.create_page("Trang mới", "root").await.unwrap();
+    let applied_default = svc
+        .apply_template_to_page(
+            &ApplyTemplateInput {
+                page_id: blank_default.id.clone(),
+                kind: TemplateSourceKind::Builtin,
+                template_id: "paper-reading".to_string(),
+                title: None,
+                local_date: Some("2026-12-01".to_string()),
+                week_label: None,
+            },
+            fallback,
+        )
+        .await
+        .unwrap();
+    assert_eq!(applied_default.meta.title, "Paper — 2026-12-01");
+    assert_eq!(
+        applied_default.meta.icon.as_deref(),
+        Some("lucide:book-open")
+    );
+    assert!(!applied_default.meta.is_template);
+
+    let blank_named = svc.create_page("Ghi chú riêng", "root").await.unwrap();
+    let applied_named = svc
+        .apply_template_to_page(
+            &ApplyTemplateInput {
+                page_id: blank_named.id.clone(),
+                kind: TemplateSourceKind::Builtin,
+                template_id: "experiment-log".to_string(),
+                title: None,
+                local_date: Some("2026-12-01".to_string()),
+                week_label: None,
+            },
+            fallback,
+        )
+        .await
+        .unwrap();
+    assert_eq!(applied_named.meta.title, "Ghi chú riêng");
+    assert_eq!(
+        applied_named.meta.icon.as_deref(),
+        Some("lucide:flask-conical")
+    );
+
+    // 5. clone_builtin_template keeps raw {{...}} placeholders & is_template = true.
+    let cloned = svc.clone_builtin_template("meeting-notes").await.unwrap();
+    assert!(cloned.is_template);
+    assert_eq!(cloned.title, "Biên bản họp (Riêng)");
+    let cloned_detail = svc.get_page(&cloned.id).await.unwrap().unwrap();
+    assert!(cloned_detail.body.contains("{{date}}"));
+
+    // 6. Reparent guards: cannot move template off root or nest regular page under template.
+    let err_move_tpl = svc
+        .reparent(&tpl.id, &from_builtin.id)
+        .await
+        .unwrap_err();
+    assert_eq!(err_move_tpl.code(), "INVALID_PARENT");
+
+    let err_under_tpl = svc
+        .reparent(&blank_named.id, &tpl.id)
+        .await
+        .unwrap_err();
+    assert_eq!(err_under_tpl.code(), "INVALID_PARENT");
+}
+
+#[tokio::test]
+async fn contract_templates_invariants_and_save_as_template() {
+    use chrono::NaiveDate;
+
+    let (svc, _) = make_service(QueueIds::new(&[
+        "src1", "kid1", "tpl1", "tpl2", "non1", "bad1",
+    ]));
+    let fallback = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+
+    // 1. save_page_as_template clones regular page with children untouched.
+    let src = svc.create_page("Dự án gốc", "root").await.unwrap();
+    svc.set_icon(&src.id, Some("lucide:compass".to_string()))
+        .await
+        .unwrap();
+    svc.update_body(&src.id, "## Tổng quan {{date}}\n- [ ] Việc 1")
+        .await
+        .unwrap();
+    let child = svc.create_page("Ghi chú con", &src.id).await.unwrap();
+
+    let saved_tpl = svc.save_page_as_template(&src.id).await.unwrap();
+    assert!(saved_tpl.is_template);
+    assert_eq!(saved_tpl.parent_id, "root");
+    assert_eq!(saved_tpl.title, "Dự án gốc");
+    assert_eq!(saved_tpl.icon.as_deref(), Some("lucide:compass"));
+    let src_after = svc.get_page(&src.id).await.unwrap().unwrap();
+    assert!(!src_after.meta.is_template);
+    let child_after = svc.get_page(&child.id).await.unwrap().unwrap();
+    assert_eq!(child_after.meta.parent_id, src.id);
+
+    // Calling save_page_as_template on an existing template appends " (Bản sao)".
+    let cloned_again = svc.save_page_as_template(&saved_tpl.id).await.unwrap();
+    assert!(cloned_again.is_template);
+    assert_eq!(cloned_again.title, "Dự án gốc (Bản sao)");
+
+    // 2. set_is_template(true) rejects pages that still have child pages.
+    let err_has_kids = svc.set_is_template(&src.id, true).await.unwrap_err();
+    assert_eq!(err_has_kids.code(), "VALIDATION");
+
+    // 3. restore_page forces parent_id = "root" if deleted parent became a template.
+    svc.move_to_trash(&child.id).await.unwrap();
+    svc.set_is_template(&src.id, true).await.unwrap();
+    let restored_child = svc.restore_page(&child.id).await.unwrap();
+    assert_eq!(restored_child.parent_id, "root");
+    assert!(!restored_child.is_template);
+
+    // 4. apply_template_to_page rejects template targets and non-empty targets.
+    let err_apply_tpl = svc
+        .apply_template_to_page(
+            &ApplyTemplateInput {
+                page_id: saved_tpl.id.clone(),
+                kind: TemplateSourceKind::Builtin,
+                template_id: "paper-reading".to_string(),
+                title: None,
+                local_date: Some("2026-12-01".to_string()),
+                week_label: None,
+            },
+            fallback,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err_apply_tpl.code(), "VALIDATION");
+
+    let non_empty = svc.create_page("Đã viết sẵn", "root").await.unwrap();
+    svc.update_body(&non_empty.id, "Nội dung người dùng đang viết")
+        .await
+        .unwrap();
+    let err_apply_nonempty = svc
+        .apply_template_to_page(
+            &ApplyTemplateInput {
+                page_id: non_empty.id.clone(),
+                kind: TemplateSourceKind::Builtin,
+                template_id: "paper-reading".to_string(),
+                title: None,
+                local_date: Some("2026-12-01".to_string()),
+                week_label: None,
+            },
+            fallback,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err_apply_nonempty.code(), "VALIDATION");
+
+    // 5. create_from_template rejects Custom pointing to a non-template or nested under template.
+    let err_not_tpl = svc
+        .create_from_template(
+            &CreateFromTemplateInput {
+                kind: TemplateSourceKind::Custom,
+                template_id: non_empty.id.clone(),
+                parent_id: "root".to_string(),
+                title: None,
+                local_date: Some("2026-12-01".to_string()),
+                week_label: None,
+            },
+            fallback,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err_not_tpl.code(), "VALIDATION");
+
+    let err_parent_is_tpl = svc
+        .create_from_template(
+            &CreateFromTemplateInput {
+                kind: TemplateSourceKind::Builtin,
+                template_id: "paper-reading".to_string(),
+                parent_id: saved_tpl.id.clone(),
+                title: None,
+                local_date: Some("2026-12-01".to_string()),
+                week_label: None,
+            },
+            fallback,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err_parent_is_tpl.code(), "INVALID_PARENT");
+
+    // 6. Malformed local_date falls back cleanly for both {{date}} and {{week}}.
+    let bad_date_page = svc
+        .create_from_template(
+            &CreateFromTemplateInput {
+                kind: TemplateSourceKind::Builtin,
+                template_id: "weekly-plan".to_string(),
+                parent_id: "root".to_string(),
+                title: None,
+                local_date: Some("not-a-date".to_string()),
+                week_label: Some("W99 · 00/00–00/00".to_string()),
+            },
+            fallback,
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_date_page.title, "Kế hoạch tuần W49 · 30/11–06/12");
+    let bad_detail = svc.get_page(&bad_date_page.id).await.unwrap().unwrap();
+    assert!(bad_detail.body.contains("Trọng tâm tuần W49 · 30/11–06/12"));
 }

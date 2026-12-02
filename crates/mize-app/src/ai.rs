@@ -6,10 +6,10 @@ use mize_ai::{
     AiStreamEvent, AttachmentKind, ExtractOptions, ExtractedDocument, MAX_UPLOAD_BYTES,
 };
 use mize_domain::{
-    AiWorkspacePort, CachedChatFileMeta, CachedDocumentPage, ChatFileCachePort, CreateTaskInput,
-    DocumentRenderRequest, DomainError, FullTextHit, IndexView, MediaInput, PageAssetData,
-    PageAssetInfo, PageDetail, PageMeta, RenderedDocumentImage, TaskFilter, TaskItem, TrashEntry,
-    UpdateTaskInput,
+    AiWorkspacePort, CachedChatFileMeta, CachedDocumentPage, ChatFileCachePort,
+    CreateFromTemplateInput, CreateTaskInput, DocumentRenderRequest, DomainError, FullTextHit,
+    IndexView, MediaInput, PageAssetData, PageAssetInfo, PageDetail, PageMeta,
+    RenderedDocumentImage, TaskFilter, TaskItem, TrashEntry, UpdateTaskInput,
 };
 
 use crate::app::MizeApp;
@@ -86,6 +86,17 @@ impl AiWorkspacePort for MizeApp {
 
     async fn restore_page(&self, id: &str) -> Result<PageMeta, DomainError> {
         MizeApp::restore_page(self, id).await
+    }
+
+    async fn create_page_from_template(
+        &self,
+        input: CreateFromTemplateInput,
+    ) -> Result<PageMeta, DomainError> {
+        MizeApp::create_page_from_template(self, input).await
+    }
+
+    async fn save_page_as_template(&self, page_id: &str) -> Result<PageMeta, DomainError> {
+        MizeApp::save_page_as_template(self, page_id).await
     }
 
     async fn search_content(
