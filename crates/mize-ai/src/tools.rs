@@ -790,7 +790,17 @@ async fn exec_rename_page(app: &dyn AiWorkspacePort, args: &Value) -> Value {
     }
 
     match app.rename_page(id, title, rename_folder).await {
-        Ok(updated) => serde_json::to_value(updated).unwrap_or_else(|e| err_json(e.to_string())),
+        Ok(updated) => match serde_json::to_value(&updated) {
+            Ok(Value::Object(mut obj)) => {
+                let folder_changed = rename_folder && updated.folder != meta.folder;
+                obj.insert("prevTitle".to_string(), Value::String(meta.title));
+                obj.insert("prevFolder".to_string(), Value::String(meta.folder));
+                obj.insert("renameFolder".to_string(), Value::Bool(folder_changed));
+                Value::Object(obj)
+            }
+            Ok(other) => other,
+            Err(e) => err_json(e.to_string()),
+        },
         Err(e) => err_json(e.to_string()),
     }
 }
@@ -819,6 +829,7 @@ async fn exec_move_page(app: &dyn AiWorkspacePort, args: &Value) -> Value {
     let Some(meta) = map.get(id) else {
         return err_json(format!("page not found: {id}"));
     };
+    let prev_parent_id = meta.parent_id.clone();
     if new_parent_id != "root" && !map.contains_key(new_parent_id) {
         return err_json(format!("parent not found: {new_parent_id}"));
     }
@@ -847,7 +858,14 @@ async fn exec_move_page(app: &dyn AiWorkspacePort, args: &Value) -> Value {
     }
 
     match app.reparent(id, new_parent_id).await {
-        Ok(updated) => serde_json::to_value(updated).unwrap_or_else(|e| err_json(e.to_string())),
+        Ok(updated) => match serde_json::to_value(&updated) {
+            Ok(Value::Object(mut obj)) => {
+                obj.insert("prevParentId".to_string(), Value::String(prev_parent_id));
+                Value::Object(obj)
+            }
+            Ok(other) => other,
+            Err(e) => err_json(e.to_string()),
+        },
         Err(e) => err_json(e.to_string()),
     }
 }
