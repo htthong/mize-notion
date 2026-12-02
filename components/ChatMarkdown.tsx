@@ -29,7 +29,7 @@ function renderInlineNodes(
         return (
           <code
             key={idx}
-            className="rounded bg-zinc-200/75 px-1 py-0.5 font-mono text-[0.88em] text-zinc-900 dark:bg-white/[0.1] dark:text-zinc-100"
+            className="rounded bg-[#f4f3ef] px-1 py-0.5 font-mono text-[0.86em] text-zinc-800 dark:bg-white/[0.08] dark:text-zinc-200"
           >
             {node.text}
           </code>
@@ -66,7 +66,7 @@ function renderInlineNodes(
                 void Promise.resolve(openExternal(node.href)).catch(() => {});
               }
             }}
-            className="break-all text-indigo-600 underline decoration-indigo-400/70 underline-offset-2 transition hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300"
+            className="break-all text-zinc-900 underline decoration-zinc-400/70 underline-offset-2 transition hover:decoration-zinc-900 dark:text-zinc-100 dark:decoration-zinc-500 dark:hover:decoration-zinc-200"
           >
             {renderInlineNodes(node.label, onOpenPage)}
           </a>
@@ -78,15 +78,18 @@ function renderInlineNodes(
               key={idx}
               type="button"
               onClick={() => onOpenPage(node.pageId)}
-              className="mx-0.5 inline-flex items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 align-baseline text-[0.92em] font-medium text-indigo-700 transition hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:hover:bg-indigo-500/25"
+              className="mx-0.5 inline-flex items-center gap-1 rounded border border-zinc-200/90 bg-[#f7f7f5] px-1.5 py-0.5 align-baseline text-[0.92em] font-medium text-zinc-800 transition hover:border-zinc-300 hover:bg-zinc-100 dark:border-white/[0.1] dark:bg-white/[0.05] dark:text-zinc-200 dark:hover:bg-white/[0.1]"
             >
-              <FileText className="h-3 w-3 shrink-0" strokeWidth={1.85} />
+              <FileText className="h-3 w-3 shrink-0 text-zinc-500 dark:text-zinc-400" strokeWidth={1.85} />
               <span>{node.title}</span>
             </button>
           );
         }
         return (
-          <span key={idx} className="font-medium text-indigo-600 dark:text-indigo-400">
+          <span
+            key={idx}
+            className="mx-0.5 inline-flex items-center rounded border border-zinc-200/80 bg-[#f7f7f5] px-1.5 py-0.5 text-[0.92em] font-medium text-zinc-800 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-zinc-200"
+          >
             {node.title}
           </span>
         );
@@ -115,18 +118,18 @@ function FencedCodeBlock({ lang, code }: { lang?: string; code: string }) {
   };
 
   return (
-    <div className="overflow-hidden rounded-lg border border-zinc-200/90 bg-zinc-900/95 text-zinc-100 dark:border-white/[0.1] dark:bg-black/45">
-      <div className="flex items-center justify-between border-b border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-[10.5px] text-zinc-400">
+    <div className="overflow-hidden rounded-lg border border-zinc-200/90 bg-[#f7f7f5] text-zinc-800 dark:border-white/[0.1] dark:bg-[#101013] dark:text-zinc-100">
+      <div className="flex items-center justify-between border-b border-zinc-200/80 bg-[#efefec] px-2.5 py-1 text-[10.5px] text-zinc-500 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-400">
         <span className="font-mono uppercase tracking-wide">{lang || "code"}</span>
         <button
           type="button"
           onClick={handleCopy}
           aria-label="Sao chép đoạn mã"
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-zinc-300 transition hover:bg-white/[0.1] hover:text-white"
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-zinc-600 transition hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.1] dark:hover:text-white"
         >
           {copied ? (
             <>
-              <Check className="h-3 w-3 text-emerald-400" strokeWidth={2.2} />
+              <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" strokeWidth={2.2} />
               <span>Đã chép</span>
             </>
           ) : (
@@ -214,7 +217,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   if (blocks.length === 0) return null;
 
   return (
-    <div className={`space-y-2 break-words leading-relaxed ${className ?? ""}`}>
+    <div className={`space-y-2.5 break-words leading-[1.68] ${className ?? ""}`}>
       {blocks.map((block, idx) => {
         switch (block.type) {
           case "heading": {
@@ -237,7 +240,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
             return (
               <blockquote
                 key={idx}
-                className="space-y-1 border-l-2 border-indigo-300 pl-2.5 text-zinc-600 dark:border-indigo-500/50 dark:text-zinc-300"
+                className="space-y-1 border-l-2 border-zinc-300 pl-3 text-zinc-600 dark:border-zinc-600 dark:text-zinc-400"
               >
                 {renderLines(block.lines, onOpenPage)}
               </blockquote>
@@ -253,7 +256,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
                 className="overflow-x-auto rounded-lg border border-zinc-200/80 dark:border-white/[0.08]"
               >
                 <table className="w-full border-collapse text-[12px]">
-                  <thead className="bg-zinc-100/80 dark:bg-white/[0.05]">
+                  <thead className="bg-[#f7f7f5] dark:bg-white/[0.04]">
                     <tr>
                       {block.headers.map((header, hIdx) => (
                         <th

@@ -15,7 +15,8 @@ import {
   Clock,
   FileText,
   KeyRound,
-  Sparkles,
+  Loader2,
+  MessageSquare,
   Square,
   X,
 } from "lucide-react";
@@ -302,13 +303,13 @@ export function AiNotificationThread({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-200/70 bg-zinc-50/70 px-3 py-2.5 dark:border-white/[0.07] dark:bg-white/[0.02]">
+      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[#eae9e5] bg-white px-3.5 dark:border-white/[0.08] dark:bg-[#141416]">
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             onClick={onBackToChat}
             aria-label="Quay lại chat thường"
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-zinc-200/80 bg-white px-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-white/[0.1] dark:bg-white/[0.05] dark:text-zinc-200 dark:hover:bg-white/[0.1]"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-zinc-200/90 bg-[#fafaf8] px-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-white/[0.1] dark:bg-white/[0.05] dark:text-zinc-200 dark:hover:bg-white/[0.1]"
           >
             <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.85} />
             <span>Chat</span>
@@ -334,7 +335,7 @@ export function AiNotificationThread({
               type="button"
               disabled={busyAll}
               onClick={() => void handleDismissAll()}
-              className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-indigo-600 transition hover:bg-indigo-50 disabled:opacity-50 dark:text-indigo-400 dark:hover:bg-indigo-500/15"
+              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-50 dark:text-zinc-300 dark:hover:bg-white/[0.08] dark:hover:text-white"
             >
               <CheckCheck className="h-3.5 w-3.5" strokeWidth={1.85} />
               <span>Đã đọc hết</span>
@@ -346,7 +347,7 @@ export function AiNotificationThread({
               onClick={onClose}
               title="Thu gọn (Esc / Ctrl+J)"
               aria-label="Thu gọn Trợ lý AI"
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
             >
               <X className="h-4 w-4" strokeWidth={1.85} />
             </button>
@@ -406,7 +407,7 @@ export function AiNotificationThread({
                           <button
                             type="button"
                             onClick={() => openTarget(item)}
-                            className="shrink-0 truncate text-[10.5px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                            className="shrink-0 truncate text-[10.5px] font-medium text-zinc-700 hover:text-zinc-950 hover:underline dark:text-zinc-300 dark:hover:text-white"
                           >
                             {targetLabel}
                           </button>
@@ -430,7 +431,7 @@ export function AiNotificationThread({
               return (
                 <div
                   key={rem.id}
-                  className="rounded-xl border border-zinc-200/90 bg-white p-3 shadow-soft dark:border-white/[0.08] dark:bg-white/[0.04]"
+                  className="rounded-lg border border-zinc-200/90 bg-[#fafaf8] p-3 dark:border-white/[0.09] dark:bg-[#19191d]"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px]">
@@ -472,7 +473,7 @@ export function AiNotificationThread({
                     <button
                       type="button"
                       onClick={() => openTarget(rem)}
-                      className="mt-2 inline-flex max-w-full items-center gap-1 rounded-md border border-zinc-200/80 bg-zinc-50 px-2 py-0.5 text-[11px] font-medium text-zinc-700 transition hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:border-indigo-500/40 dark:hover:bg-indigo-500/15 dark:hover:text-indigo-300"
+                      className="mt-2 inline-flex max-w-full items-center gap-1 rounded border border-zinc-200/80 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-700 transition hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-950 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
                     >
                       {rem.targetKind === "task" ? (
                         <Calendar className="h-3 w-3 shrink-0" strokeWidth={1.75} />
@@ -614,7 +615,7 @@ export function AiNotificationThread({
                           <button
                             type="button"
                             onClick={() => openTarget(rem)}
-                            className="inline-flex max-w-full items-center gap-1 rounded-md border border-zinc-200/80 bg-white px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-600 transition hover:border-indigo-300 hover:text-indigo-700 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300"
+                            className="inline-flex max-w-full items-center gap-1 rounded border border-zinc-200/80 bg-white px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-700 transition hover:border-zinc-300 hover:text-zinc-950 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:text-white"
                           >
                             {rem.targetKind === "task" ? (
                               <Calendar className="h-3 w-3 shrink-0" strokeWidth={1.75} />
@@ -659,7 +660,7 @@ export function AiNotificationThread({
                   <button
                     type="button"
                     onClick={() => setShowAllHistory(true)}
-                    className="w-full rounded-lg py-1 text-center text-[11px] font-medium text-indigo-600 transition hover:bg-indigo-50/70 dark:text-indigo-400 dark:hover:bg-indigo-500/10"
+                    className="w-full rounded-lg py-1 text-center text-[11px] font-medium text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.06] dark:hover:text-white"
                   >
                     Xem thêm ({history.length - 5})
                   </button>
@@ -669,16 +670,16 @@ export function AiNotificationThread({
           </section>
         )}
 
-        <div className="space-y-2.5 border-t border-zinc-200/70 pt-3 dark:border-white/[0.07]">
+        <div className="space-y-2.5 border-t border-[#eae9e5] pt-3 dark:border-white/[0.08]">
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-            <Sparkles className="h-3 w-3 text-indigo-500" strokeWidth={2} />
+            <MessageSquare className="h-3 w-3 text-zinc-500 dark:text-zinc-400" strokeWidth={2} />
             <span>Nhắn AI xử lý nhanh các nhắc hẹn</span>
           </div>
 
           {hasKey === false && (
             <div
               role="note"
-              className="flex items-center justify-between gap-2 rounded-xl border border-amber-200/90 bg-amber-50/80 px-2.5 py-2 text-[11.5px] text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/35 dark:text-amber-200"
+              className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/90 border-l-2 border-l-amber-500 bg-[#fafaf8] px-2.5 py-2 text-[11.5px] text-amber-900 dark:border-white/[0.08] dark:border-l-amber-500 dark:bg-[#19191d] dark:text-amber-200"
             >
               <div className="flex min-w-0 items-start gap-1.5">
                 <KeyRound className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
@@ -687,7 +688,7 @@ export function AiNotificationThread({
               <button
                 type="button"
                 onClick={() => window.dispatchEvent(new Event("mize:open-settings"))}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-300/80 bg-white px-2 py-1 text-[11px] font-medium text-amber-900 transition hover:bg-amber-100 dark:border-amber-700/60 dark:bg-white/[0.06] dark:text-amber-200"
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-800 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:bg-white/[0.06] dark:text-zinc-200"
               >
                 Cài đặt AI
                 <ArrowUpRight className="h-3 w-3" />
@@ -703,7 +704,7 @@ export function AiNotificationThread({
                   type="button"
                   disabled={busy || hasKey === false}
                   onClick={() => sendNotificationPrompt(suggestion)}
-                  className="rounded-lg border border-zinc-200/90 bg-zinc-50/80 px-2.5 py-1 text-[11px] font-medium text-zinc-700 transition hover:border-indigo-300 hover:bg-indigo-50/60 disabled:opacity-50 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:border-indigo-500/40"
+                  className="rounded-md border border-[#eae9e5] bg-[#fafaf8] px-2.5 py-1 text-[11px] font-medium text-zinc-700 transition hover:border-zinc-300 hover:bg-white disabled:opacity-50 dark:border-white/[0.08] dark:bg-[#19191d] dark:text-zinc-200 dark:hover:border-white/[0.2]"
                 >
                   {suggestion}
                 </button>
@@ -715,7 +716,7 @@ export function AiNotificationThread({
             if (m.role === "user") {
               return (
                 <div key={m.id} className="flex justify-end">
-                  <div className="max-w-[88%] whitespace-pre-wrap break-words rounded-2xl rounded-tr-sm bg-zinc-900 px-3 py-2 text-[12.5px] leading-relaxed text-white dark:bg-indigo-500">
+                  <div className="max-w-[88%] whitespace-pre-wrap break-words rounded-xl border border-[#e6e5e0] bg-[#f4f3ef] px-3 py-2 text-[12.5px] leading-[1.6] text-zinc-900 dark:border-white/[0.08] dark:bg-white/[0.065] dark:text-zinc-100">
                     {messageText(m)}
                   </div>
                 </div>
@@ -733,10 +734,10 @@ export function AiNotificationThread({
                       key={`${inv.toolCallId}-confirm-${i}`}
                       role="group"
                       aria-label="Xác nhận thao tác"
-                      className="rounded-xl border border-amber-200/90 bg-amber-50/75 p-2.5 text-xs dark:border-amber-900/60 dark:bg-amber-950/35"
+                      className="rounded-lg border border-zinc-200/90 border-l-2 border-l-amber-500 bg-[#fafaf8] p-2.5 text-xs dark:border-white/[0.09] dark:border-l-amber-500 dark:bg-[#19191d]"
                     >
-                      <div className="flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-200">
-                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <div className="flex items-center gap-1.5 font-semibold text-zinc-900 dark:text-zinc-100">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                         <span>Cần xác nhận: {info.summary}</span>
                       </div>
                       {info.rows.length > 0 && (
@@ -755,7 +756,7 @@ export function AiNotificationThread({
                           onClick={() =>
                             sendNotificationPrompt(`Xác nhận thực hiện: ${info.summary}.`)
                           }
-                          className="rounded-lg bg-amber-500 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-amber-600 disabled:opacity-50"
+                          className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
                         >
                           Xác nhận
                         </button>
@@ -765,7 +766,7 @@ export function AiNotificationThread({
                           onClick={() =>
                             sendNotificationPrompt("Hủy bỏ, không thực hiện thao tác đó.")
                           }
-                          className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-transparent dark:text-zinc-300"
+                          className="rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-xs text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-transparent dark:text-zinc-300"
                         >
                           Hủy
                         </button>
@@ -838,7 +839,7 @@ export function AiNotificationThread({
                 {activity.finalTextParts.map((tp) => (
                   <div
                     key={tp.key}
-                    className="rounded-2xl rounded-tl-sm border border-zinc-200/75 bg-zinc-50/75 px-3 py-2 text-[12.5px] leading-relaxed text-zinc-800 dark:border-white/[0.07] dark:bg-white/[0.04] dark:text-zinc-100"
+                    className="text-[13px] leading-[1.68] text-zinc-800 dark:text-zinc-200"
                   >
                     <ChatMarkdown
                       text={tp.text}
@@ -858,8 +859,8 @@ export function AiNotificationThread({
 
           {busy && (
             <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-              <Sparkles className="h-3.5 w-3.5 animate-pulse text-indigo-500" />
-              <span>AI đang xử lý…</span>
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-500 dark:text-zinc-400" />
+              <span>Đang trả lời…</span>
             </div>
           )}
         </div>
@@ -867,9 +868,9 @@ export function AiNotificationThread({
 
       <form
         onSubmit={handleSubmit}
-        className="shrink-0 border-t border-zinc-200/70 bg-white/90 px-3 py-2.5 dark:border-white/[0.07] dark:bg-[#16161a]/90"
+        className="shrink-0 border-t border-[#eae9e5] bg-white px-3 py-2.5 dark:border-white/[0.08] dark:bg-[#141416]"
       >
-        <div className="flex items-end gap-2 rounded-xl border border-zinc-200/90 bg-zinc-50/80 px-2.5 py-1.5 focus-within:border-indigo-400 focus-within:bg-white dark:border-white/[0.1] dark:bg-white/[0.04] dark:focus-within:border-indigo-500/60">
+        <div className="flex items-end gap-2 rounded-xl border border-zinc-200/90 bg-[#fafaf8] px-2.5 py-1.5 transition focus-within:border-zinc-400 focus-within:bg-white dark:border-white/[0.1] dark:bg-[#19191d] dark:focus-within:border-white/[0.24]">
           <textarea
             ref={textareaRef}
             rows={1}
@@ -899,7 +900,7 @@ export function AiNotificationThread({
               onClick={() => useChatRuntime.getState().stopSession(AI_NOTIFICATION_SESSION_ID)}
               aria-label="Dừng trả lời"
               title="Dừng trả lời"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-white transition hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-zinc-200 text-zinc-800 transition hover:bg-zinc-300 dark:bg-white/[0.12] dark:text-zinc-100"
             >
               <Square className="h-3 w-3 fill-current" />
             </button>
@@ -909,7 +910,7 @@ export function AiNotificationThread({
               disabled={!input.trim() || hasKey === false}
               aria-label="Gửi tin nhắn"
               title="Gửi tin nhắn"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white transition hover:bg-indigo-700 disabled:bg-zinc-200 disabled:text-zinc-400 dark:disabled:bg-white/[0.08] dark:disabled:text-zinc-500"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-zinc-900 text-white transition hover:bg-zinc-800 disabled:bg-zinc-200 disabled:text-zinc-400 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white dark:disabled:bg-white/[0.08] dark:disabled:text-zinc-500"
             >
               <ArrowUp className="h-3.5 w-3.5" strokeWidth={2.2} />
             </button>
