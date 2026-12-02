@@ -326,7 +326,7 @@ impl TaskService {
         let fixed_offset = utc_offset_minutes
             .filter(|&m| (-840..=840).contains(&m))
             .and_then(|m| FixedOffset::east_opt(m * 60))
-            .unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
+            .unwrap_or_else(|| FixedOffset::east_opt(0).expect("utc offset 0"));
         let today =
             local_today.unwrap_or_else(|| now_utc.with_timezone(&fixed_offset).date_naive());
         let base_date = completed

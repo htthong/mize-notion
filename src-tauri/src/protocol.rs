@@ -28,7 +28,7 @@ fn not_found_response() -> Response<Vec<u8>> {
         .status(StatusCode::NOT_FOUND)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
         .body(b"media not found".to_vec())
-        .unwrap()
+        .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
 pub fn handle_mize_media(app: &MizeApp, req: Request<Vec<u8>>) -> Response<Vec<u8>> {
@@ -64,5 +64,5 @@ pub fn handle_mize_media(app: &MizeApp, req: Request<Vec<u8>>) -> Response<Vec<u
         .header(header::CONTENT_DISPOSITION, "inline")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(bytes)
-        .unwrap()
+        .unwrap_or_else(|_| Response::new(Vec::new()))
 }

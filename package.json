@@ -6,6 +6,7 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
+    "check:arch": "node scripts/check-arch-guardrails.mjs",
     "test": "vitest run",
     "vite:dev": "vite",
     "vite:build": "vite build",

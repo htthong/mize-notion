@@ -6,7 +6,7 @@ use mize_domain::{
     ReminderTargetKind,
 };
 
-use super::{db_err, SqliteIndexCache};
+use super::{db_err, lock_conn, SqliteIndexCache};
 
 const REMINDER_COLUMNS: &str =
     "id, source_key, title, body, fire_at, snoozed_from, status, popup_acked, target_kind, target_id, created_at, updated_at";
@@ -133,7 +133,7 @@ impl NotificationStore for SqliteIndexCache {
         let conn = self.conn.clone();
         let item = item.clone();
         tokio::task::spawn_blocking(move || {
-            let mut guard = conn.lock().unwrap();
+            let mut guard = lock_conn(&conn);
             let tx = guard.transaction().map_err(db_err)?;
             // If a different id previously claimed this source_key, replace it cleanly.
             if let Some(ref key) = item.source_key {
@@ -186,7 +186,7 @@ impl NotificationStore for SqliteIndexCache {
         let conn = self.conn.clone();
         let rid = id.to_string();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             let sql = format!("SELECT {REMINDER_COLUMNS} FROM reminders WHERE id = ?1");
             query_optional_reminder(&guard, &sql, params![rid])
         })
@@ -198,7 +198,7 @@ impl NotificationStore for SqliteIndexCache {
         let conn = self.conn.clone();
         let sk = key.to_string();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             let sql = format!("SELECT {REMINDER_COLUMNS} FROM reminders WHERE source_key = ?1");
             query_optional_reminder(&guard, &sql, params![sk])
         })
@@ -209,7 +209,7 @@ impl NotificationStore for SqliteIndexCache {
     async fn list_active(&self) -> Result<Vec<ReminderItem>, DomainError> {
         let conn = self.conn.clone();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             let sql = format!(
                 "SELECT {REMINDER_COLUMNS} FROM reminders WHERE status != 'dismissed' ORDER BY fire_at ASC, id ASC"
             );
@@ -226,7 +226,7 @@ impl NotificationStore for SqliteIndexCache {
         let conn = self.conn.clone();
         let cap = limit.min(i64::MAX as usize) as i64;
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             let sql = format!(
                 "SELECT {REMINDER_COLUMNS} FROM reminders
                  WHERE status = 'dismissed'
@@ -243,7 +243,7 @@ impl NotificationStore for SqliteIndexCache {
         let conn = self.conn.clone();
         let cutoff = canonicalize_utc_iso(now_iso)?;
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             let sql = format!(
                 "SELECT {REMINDER_COLUMNS} FROM reminders
                  WHERE status = 'scheduled' AND fire_at <= ?1
@@ -258,7 +258,7 @@ impl NotificationStore for SqliteIndexCache {
     async fn next_scheduled_fire_at(&self) -> Result<Option<String>, DomainError> {
         let conn = self.conn.clone();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             guard
                 .query_row(
                     "SELECT fire_at FROM reminders WHERE status = 'scheduled' ORDER BY fire_at ASC LIMIT 1",
@@ -276,7 +276,7 @@ impl NotificationStore for SqliteIndexCache {
         let conn = self.conn.clone();
         let rid = id.to_string();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             guard
                 .execute("DELETE FROM reminders WHERE id = ?1", params![rid])
                 .map_err(db_err)?;
@@ -290,7 +290,7 @@ impl NotificationStore for SqliteIndexCache {
         let conn = self.conn.clone();
         let sk = key.to_string();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             let deleted = guard
                 .execute("DELETE FROM reminders WHERE source_key = ?1", params![sk])
                 .map_err(db_err)?;
@@ -304,7 +304,7 @@ impl NotificationStore for SqliteIndexCache {
         let conn = self.conn.clone();
         let cutoff = canonicalize_utc_iso(cutoff_iso)?;
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             let deleted = guard
                 .execute(
                     "DELETE FROM reminders WHERE status = 'dismissed' AND updated_at < ?1",

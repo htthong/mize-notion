@@ -223,22 +223,22 @@ pub fn strip_markdown_for_search(body: &str) -> String {
     static RE_WS: OnceLock<Regex> = OnceLock::new();
 
     let s = RE_CARD
-        .get_or_init(|| Regex::new(r"\[\[page:[A-Za-z0-9]+\|([^\]]+)\]\]").unwrap())
+        .get_or_init(|| Regex::new(r"\[\[page:[A-Za-z0-9]+\|([^\]]+)\]\]").expect("valid page card regex"))
         .replace_all(body, "$1");
     let s = RE_IMG
-        .get_or_init(|| Regex::new(r"!\[([^\]]*)\]\([^)]+\)").unwrap())
+        .get_or_init(|| Regex::new(r"!\[([^\]]*)\]\([^)]+\)").expect("valid markdown image regex"))
         .replace_all(&s, "$1");
     let s = RE_LINK
-        .get_or_init(|| Regex::new(r"\[([^\]]+)\]\([^)]+\)").unwrap())
+        .get_or_init(|| Regex::new(r"\[([^\]]+)\]\([^)]+\)").expect("valid markdown link regex"))
         .replace_all(&s, "$1");
     let s = RE_HEADING
-        .get_or_init(|| Regex::new(r"(?m)^#{1,6}\s+").unwrap())
+        .get_or_init(|| Regex::new(r"(?m)^#{1,6}\s+").expect("valid heading regex"))
         .replace_all(&s, "");
     let s = RE_DECOR
-        .get_or_init(|| Regex::new(r"[`*_~>]").unwrap())
+        .get_or_init(|| Regex::new(r"[`*_~>]").expect("valid markdown decor regex"))
         .replace_all(&s, "");
     RE_WS
-        .get_or_init(|| Regex::new(r"\s+").unwrap())
+        .get_or_init(|| Regex::new(r"\s+").expect("valid whitespace regex"))
         .replace_all(&s, " ")
         .trim()
         .to_string()

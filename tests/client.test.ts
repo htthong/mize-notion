@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { applyAiStreamEvent, type AssistantDraft } from "../src/hooks/useMizeChat";
+import { applyAiStreamEvent, type AssistantDraft } from "../lib/ai/stream-events";
 import {
   createTauriClient,
   getMizeClient,

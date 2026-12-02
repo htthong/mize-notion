@@ -18,6 +18,7 @@ export function resetMizeClient(): void {
 }
 
 export { createTauriClient, isTauriRuntime };
+export { createTauriWindowActions, type WindowControlActions } from "./windowControls";
 export type {
   ActiveReminderContext,
   AiChatAttachmentInput,
