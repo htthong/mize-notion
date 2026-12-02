@@ -158,12 +158,12 @@ export function TaskDetailStrip({
   };
 
   const fieldCls =
-    "rounded-md border border-zinc-200/90 bg-white px-2 py-1 text-xs text-zinc-800 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/15 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-100 dark:focus:border-indigo-500/60";
+    "rounded-md border border-zinc-200/90 bg-white px-2 py-1 text-xs text-zinc-800 outline-none transition focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-100 dark:focus:border-white/30 dark:focus:ring-white/10";
 
   const presetCls = (active: boolean) =>
     `rounded-md border px-2 py-1 text-[11px] font-medium transition ${
       active
-        ? "border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-300"
+        ? "border-zinc-400 bg-zinc-200/70 text-zinc-900 dark:border-white/25 dark:bg-white/[0.12] dark:text-zinc-100"
         : "border-zinc-200/80 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
     }`;
 
@@ -171,7 +171,7 @@ export function TaskDetailStrip({
     <div
       role="region"
       aria-label={`Chi tiết việc: ${task.title}`}
-      className="mt-1.5 rounded-xl border border-zinc-200/90 bg-zinc-50/70 p-3 shadow-soft dark:border-white/[0.08] dark:bg-white/[0.03]"
+      className="mt-1.5 rounded-xl border border-zinc-200/90 bg-zinc-50/70 p-3 dark:border-white/[0.08] dark:bg-white/[0.03]"
     >
       <div className="flex items-center gap-2">
         <input
@@ -368,7 +368,7 @@ export function TaskDetailStrip({
             type="button"
             disabled={busy || !draft.title.trim()}
             onClick={() => void handleSave()}
-            className="rounded-md bg-zinc-900 px-3 py-1 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-40 dark:bg-indigo-500 dark:hover:bg-indigo-400"
+            className="rounded-md bg-zinc-900 px-3 py-1 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
           >
             Lưu
           </button>
