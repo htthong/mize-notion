@@ -20,7 +20,6 @@ import {
 import { formatSelectionPrompt } from "@/lib/ai/capture";
 import type { PreparedAttachment } from "@/lib/ai/client-files";
 import type { PageMeta } from "@/lib/pages/types";
-import { writeUiStorage } from "@/lib/ui-storage";
 import { useAiCapture } from "@/store/useAiCapture";
 import type { RevertBackup } from "@/store/useChatRuntime";
 import type { WorkspaceViewKind } from "@/store/useWorkspaceView";
@@ -388,10 +387,7 @@ export function ChatComposer({
                 type="button"
                 aria-pressed={reviewEdits}
                 title="Duyệt diff trước khi AI sửa nội dung trang"
-                onClick={() => {
-                  writeUiStorage("mize:reviewEdits", !reviewEdits ? "1" : "0");
-                  onToggleReviewEdits();
-                }}
+                onClick={onToggleReviewEdits}
                 className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-medium transition ${
                   reviewEdits
                     ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-300/70 dark:bg-indigo-500/20 dark:text-indigo-200 dark:ring-indigo-400/40"

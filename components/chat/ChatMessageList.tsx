@@ -99,6 +99,8 @@ export function ChatMessageList({
   onOpError: (msg: string) => void;
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
+  const currentIdRef = useRef(currentId);
+  currentIdRef.current = currentId;
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [expandedDiffs, setExpandedDiffs] = useState<Set<string>>(new Set());
   const [expandedActivities, setExpandedActivities] = useState<Set<string>>(new Set());
@@ -136,7 +138,7 @@ export function ChatMessageList({
   async function undoUpdate(pageId: string, prevBody: string, toolCallId: string) {
     try {
       await getMizeClient().updatePage(pageId, { body: prevBody });
-      if (pageId === currentId) {
+      if (pageId === currentIdRef.current) {
         editorRemote.setBody?.(prevBody, { force: true });
       }
       useChatRuntime.getState().markToolsUndone([toolCallId]);

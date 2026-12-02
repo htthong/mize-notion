@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   LEGACY_HOTSPOT_CEILINGS,
   checkFileContent,
+  findStoreImportCycles,
   runArchGuardrails,
   stripRustTestSection,
 } from "../scripts/check-arch-guardrails.mjs";
@@ -188,6 +189,76 @@ describe("check-arch-guardrails", () => {
     expect(checkFileContent("lib/sample.ts", goodLibTypesOnly)).toEqual([]);
 
     expect(checkFileContent("lib/ai/chat-history.ts", badLibRuntime)).toEqual([]);
+
+    const crossStatement = [
+      "export type { LocalOnly };",
+      'import { getMizeClient } from "@/src/client";',
+      "export const x = getMizeClient();",
+    ].join("\n");
+    expect(checkFileContent("lib/cross.ts", crossStatement).map((v) => v.rule)).toEqual([
+      "fe-lib-runtime-purity",
+    ]);
+
+    const starReexport = 'export * from "@/src/client";\n';
+    expect(checkFileContent("lib/star.ts", starReexport).map((v) => v.rule)).toEqual([
+      "fe-lib-runtime-purity",
+    ]);
+
+    const typeDollar = [
+      'import { type$foo } from "@/src/client";',
+      "export const v = type$foo;",
+    ].join("\n");
+    expect(checkFileContent("lib/dollar.ts", typeDollar).map((v) => v.rule)).toEqual([
+      "fe-lib-runtime-purity",
+    ]);
+  });
+
+  it("handles inline #[cfg(test)], escaped char quotes, multiline boundaries, and store cycles", () => {
+    const inlineCfgTest = [
+      "#[cfg(test)] mod tests { fn helper() { let _ = Some(1).unwrap(); } }",
+      "pub fn prod_after_inline_cfg(opt: Option<i32>) -> i32 {",
+      "    opt.unwrap()",
+      "}",
+    ].join("\n");
+    expect(
+      checkFileContent("crates/mize-domain/src/inline.rs", inlineCfgTest).map((v) => v.rule)
+    ).toEqual(["rust-no-unwrap"]);
+
+    const singleLineCfgStart = [
+      "#[cfg(test)] mod tests {",
+      "    fn t() { let _ = Some(1).unwrap(); }",
+      "}",
+      "pub fn ok_after() -> i32 { 42 }",
+    ].join("\n");
+    expect(checkFileContent("crates/mize-domain/src/ok.rs", singleLineCfgStart)).toEqual([]);
+
+    const escapedQuoteChar = [
+      "pub fn quote_char() -> char {",
+      "    let _q = '\\'';",
+      "    'x'",
+      "}",
+      "pub fn bad(opt: Option<i32>) -> i32 { opt.unwrap() }",
+    ].join("\n");
+    expect(
+      checkFileContent("crates/mize-domain/src/quote.rs", escapedQuoteChar).map((v) => v.rule)
+    ).toEqual(["rust-no-unwrap"]);
+
+    const multilineTauri = 'import { invoke } from\n  "@tauri-apps/api/core";\n';
+    expect(
+      checkFileContent("components/Multi.tsx", multilineTauri).map((v) => v.rule)
+    ).toContain("frontend-ipc-boundary");
+
+    const dotRelativeStoreUpward = 'import { Chat } from\n  "./../components/Chat";\n';
+    expect(
+      checkFileContent("store/useSub.ts", dotRelativeStoreUpward).map((v) => v.rule)
+    ).toEqual(["fe-store-no-upward"]);
+
+    expect(
+      findStoreImportCycles({
+        "store/a.ts": 'import { b } from "./b"; export const a = b;',
+        "store/b.ts": 'import { a } from "./a"; export const b = a;',
+      }).map((v) => v.rule)
+    ).toEqual(["no-store-import-cycles"]);
   });
 
   it("passes on the real repository with zero violations", () => {

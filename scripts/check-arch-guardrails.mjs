@@ -40,7 +40,7 @@ function scanRustCharLiteralEnd(line, idx) {
   if (line[idx] !== "'") return -1;
   if (idx + 1 >= line.length) return -1;
   if (line[idx + 1] === "\\") {
-    let j = idx + 2;
+    let j = idx + 3;
     while (j < line.length && line[j] !== "'") {
       if (j - idx > 12) return -1;
       j += 1;
@@ -193,59 +193,55 @@ export function stripRustTestSection(source) {
   for (let i = 0; i < lines.length; i += 1) {
     const raw = lines[i];
     const code = codeOnlyLines[i];
+    let scanSlice = code;
 
-    if (!skippingTest && /^\s*#\[cfg\(\s*test\s*\)\]/.test(code)) {
+    if (!skippingTest) {
+      const cfgMatch = code.match(/^\s*#\[cfg\(\s*test\s*\)\]/);
+      if (!cfgMatch) {
+        prodLines.push(raw);
+        prodLoc += 1;
+        continue;
+      }
       skippingTest = true;
       sawBrace = false;
       braceDepth = 0;
-      prodLines.push(null);
-      continue;
+      scanSlice = code.slice(cfgMatch[0].length);
     }
 
-    if (skippingTest) {
-      prodLines.push(null);
-      let done = false;
-      for (const ch of code) {
-        if (ch === "{") {
-          sawBrace = true;
-          braceDepth += 1;
-        } else if (ch === "}") {
-          braceDepth = Math.max(0, braceDepth - 1);
-          if (sawBrace && braceDepth === 0) {
-            done = true;
-          }
-        } else if (ch === ";" && !sawBrace) {
+    prodLines.push(null);
+    let done = false;
+    for (const ch of scanSlice) {
+      if (ch === "{") {
+        sawBrace = true;
+        braceDepth += 1;
+      } else if (ch === "}") {
+        braceDepth = Math.max(0, braceDepth - 1);
+        if (sawBrace && braceDepth === 0) {
           done = true;
         }
+      } else if (ch === ";" && !sawBrace) {
+        done = true;
       }
-      if (done) {
-        skippingTest = false;
-        sawBrace = false;
-        braceDepth = 0;
-      }
-      continue;
     }
-
-    prodLines.push(raw);
-    prodLoc += 1;
+    if (done) {
+      skippingTest = false;
+      sawBrace = false;
+      braceDepth = 0;
+    }
   }
 
   return { prodLines, prodLoc };
 }
 
-function extractModuleSpecifiers(commentFreeLine) {
-  const specs = [];
-  const patterns = [
-    /(?:^|[\s;}])from\s+["']([^"']+)["']/g,
-    /\bimport\s*(?:\(\s*)?["']([^"']+)["']/g,
-    /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
-  ];
-  for (const re of patterns) {
-    for (const match of commentFreeLine.matchAll(re)) {
-      if (match[1]) specs.push(match[1]);
-    }
+function resolveInternalImport(normFile, spec) {
+  if (spec.startsWith("@/")) {
+    return toPosix(spec.slice(2));
   }
-  return specs;
+  if (spec.startsWith("./") || spec.startsWith("../")) {
+    const dir = path.posix.dirname(normFile);
+    return path.posix.normalize(dir === "." ? spec : path.posix.join(dir, spec));
+  }
+  return null;
 }
 
 function lineNumberAt(text, index) {
@@ -258,8 +254,8 @@ function lineNumberAt(text, index) {
 
 function isTypeOnlyImportClause(clause) {
   const trimmed = clause.trim();
-  if (/^type\b/.test(trimmed)) return true;
-  if (/^\{[\s\S]*\}$/.test(trimmed)) {
+  if (/^type(?=\s|\{|$)/.test(trimmed)) return true;
+  if (/^\{[^;{}]*\}$/.test(trimmed)) {
     const inner = trimmed.slice(1, -1).trim();
     if (!inner) return true;
     const items = inner
@@ -271,21 +267,24 @@ function isTypeOnlyImportClause(clause) {
   return false;
 }
 
-export function extractRuntimeModuleSpecifiers(commentFreeLines, codeOnlyLines) {
+export function extractDeclaredModuleSpecifiers(commentFreeLines, codeOnlyLines) {
   const joinedCommentFree = commentFreeLines.join("\n");
   const joinedCodeOnly = codeOnlyLines.join("\n");
   const results = [];
 
   const staticRe =
-    /(?:^|[;\n])\s*(?:import|export)\s+(type\b(?:\s*\{[\s\S]*?\}|\s+[A-Za-z0-9_$*]+(?:\s+as\s+[A-Za-z0-9_$]+)?)|\{[\s\S]*?\}|[A-Za-z0-9_$]+(?:\s*,\s*(?:\{[\s\S]*?\}|\*\s+as\s+[A-Za-z0-9_$]+))?|\*\s+as\s+[A-Za-z0-9_$]+)\s+from\s+["']([^"']+)["']/g;
+    /(?:^|[;\n])\s*(?:import|export)\s+(type(?:\s*\{[^;{}]*\}|\s+[A-Za-z0-9_$]+(?:\s+as\s+[A-Za-z0-9_$]+)?|\s+\*\s+as\s+[A-Za-z0-9_$]+)|\{[^;{}]*\}|[A-Za-z0-9_$]+(?:\s*,\s*(?:\{[^;{}]*\}|\*(?:\s+as\s+[A-Za-z0-9_$]+)?))?|\*(?:\s+as\s+[A-Za-z0-9_$]+)?)\s+from\s+["']([^"']+)["']/g;
   for (const m of joinedCommentFree.matchAll(staticRe)) {
     const idx = m.index ?? 0;
     const relKw = m[0].search(/\b(?:import|export)\b/);
     const kwIdx = idx + (relKw >= 0 ? relKw : 0);
     if (!/^(?:import|export)\b/.test(joinedCodeOnly.slice(kwIdx))) continue;
-    if (isTypeOnlyImportClause(m[1])) continue;
     if (m[2]) {
-      results.push({ spec: m[2], line: lineNumberAt(joinedCommentFree, kwIdx) });
+      results.push({
+        spec: m[2],
+        line: lineNumberAt(joinedCommentFree, kwIdx),
+        runtime: !isTypeOnlyImportClause(m[1]),
+      });
     }
   }
 
@@ -296,7 +295,7 @@ export function extractRuntimeModuleSpecifiers(commentFreeLines, codeOnlyLines) 
     const kwIdx = idx + (relKw >= 0 ? relKw : 0);
     if (!/^import\b/.test(joinedCodeOnly.slice(kwIdx))) continue;
     if (m[1]) {
-      results.push({ spec: m[1], line: lineNumberAt(joinedCommentFree, kwIdx) });
+      results.push({ spec: m[1], line: lineNumberAt(joinedCommentFree, kwIdx), runtime: true });
     }
   }
 
@@ -305,11 +304,17 @@ export function extractRuntimeModuleSpecifiers(commentFreeLines, codeOnlyLines) 
     const kwIdx = m.index ?? 0;
     if (!/^(?:import|require)\b/.test(joinedCodeOnly.slice(kwIdx))) continue;
     if (m[1]) {
-      results.push({ spec: m[1], line: lineNumberAt(joinedCommentFree, kwIdx) });
+      results.push({ spec: m[1], line: lineNumberAt(joinedCommentFree, kwIdx), runtime: true });
     }
   }
 
   return results;
+}
+
+export function extractRuntimeModuleSpecifiers(commentFreeLines, codeOnlyLines) {
+  return extractDeclaredModuleSpecifiers(commentFreeLines, codeOnlyLines)
+    .filter((entry) => entry.runtime)
+    .map(({ spec, line }) => ({ spec, line }));
 }
 
 export function checkFileContent(relPath, content, options = {}) {
@@ -329,32 +334,38 @@ export function checkFileContent(relPath, content, options = {}) {
   if (isTs) {
     const rawLines = content.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
     const { commentFreeLines, codeOnlyLines } = scanLinesPreservingStrings(rawLines, false);
+    const declaredSpecs = extractDeclaredModuleSpecifiers(commentFreeLines, codeOnlyLines);
 
     if (normPath.startsWith("components/")) {
-      for (let i = 0; i < rawLines.length; i += 1) {
-        const specs = extractModuleSpecifiers(commentFreeLines[i]);
-        for (const spec of specs) {
-          if (/^@tauri-apps\//.test(spec)) {
-            violations.push({
-              rule: "frontend-ipc-boundary",
-              file: normPath,
-              line: i + 1,
-              message: `UI component imports forbidden Tauri package '${spec}' — route through src/client/`,
-            });
-          }
-          if (
-            /^(?:@\/|\.\.?\/).*src\/client\/(?:tauriClient|windowControls)(?:\.[cm]?tsx?)?$/.test(
-              spec
-            )
-          ) {
-            violations.push({
-              rule: "fe-client-public-entry",
-              file: normPath,
-              line: i + 1,
-              message: `Deep import '${spec}' bypasses '@/src/client' public entrypoint`,
-            });
-          }
+      const internalRuntimeDeps = new Set();
+
+      for (const { spec, line, runtime } of declaredSpecs) {
+        if (/^@tauri-apps\//.test(spec)) {
+          violations.push({
+            rule: "frontend-ipc-boundary",
+            file: normPath,
+            line,
+            message: `UI component imports forbidden Tauri package '${spec}' — route through src/client/`,
+          });
         }
+        const resolved = resolveInternalImport(normPath, spec);
+        if (
+          resolved &&
+          /^src\/client\/(?:tauriClient|windowControls)(?:\.[cm]?tsx?)?$/.test(resolved)
+        ) {
+          violations.push({
+            rule: "fe-client-public-entry",
+            file: normPath,
+            line,
+            message: `Deep import '${spec}' bypasses '@/src/client' public entrypoint`,
+          });
+        }
+        if (runtime && resolved !== null) {
+          internalRuntimeDeps.add(resolved.replace(/\.(?:[cm]?tsx?)$/, ""));
+        }
+      }
+
+      for (let i = 0; i < rawLines.length; i += 1) {
         if (/\blocalStorage\b/.test(codeOnlyLines[i])) {
           violations.push({
             rule: "ui-no-browser-side-effects",
@@ -365,12 +376,6 @@ export function checkFileContent(relPath, content, options = {}) {
         }
       }
 
-      const internalRuntimeDeps = new Set();
-      for (const { spec } of extractRuntimeModuleSpecifiers(commentFreeLines, codeOnlyLines)) {
-        if (/^(?:@\/|\.\.?\/)/.test(spec)) {
-          internalRuntimeDeps.add(spec);
-        }
-      }
       if (internalRuntimeDeps.size > maxUiFanOut) {
         violations.push({
           rule: "coupling-fan-out-budget",
@@ -382,8 +387,10 @@ export function checkFileContent(relPath, content, options = {}) {
     }
 
     if (normPath.startsWith("lib/") && !libRuntimeAllowlist.has(normPath)) {
-      for (const { spec, line } of extractRuntimeModuleSpecifiers(commentFreeLines, codeOnlyLines)) {
-        if (/^(?:@\/|\.\.?\/).*src\/client(?:\/|$)/.test(spec)) {
+      for (const { spec, line, runtime } of declaredSpecs) {
+        if (!runtime) continue;
+        const resolved = resolveInternalImport(normPath, spec);
+        if (resolved && /^src\/client(?:\/|$)/.test(resolved)) {
           violations.push({
             rule: "fe-lib-runtime-purity",
             file: normPath,
@@ -395,17 +402,18 @@ export function checkFileContent(relPath, content, options = {}) {
     }
 
     if (normPath.startsWith("store/")) {
-      for (let i = 0; i < rawLines.length; i += 1) {
-        const specs = extractModuleSpecifiers(commentFreeLines[i]);
-        for (const spec of specs) {
-          if (/^(?:@\/|(?:\.\.\/)+)(?:components\/|src\/hooks\/|src\/main(?:\.[cm]?tsx?)?$)/.test(spec)) {
-            violations.push({
-              rule: "fe-store-no-upward",
-              file: normPath,
-              line: i + 1,
-              message: `Store module imports upward from '${spec}' — move shared pure logic into lib/`,
-            });
-          }
+      for (const { spec, line } of declaredSpecs) {
+        const resolved = resolveInternalImport(normPath, spec);
+        if (
+          resolved &&
+          /^(?:components\/|src\/hooks\/|src\/main(?:\.[cm]?tsx?)?$)/.test(resolved)
+        ) {
+          violations.push({
+            rule: "fe-store-no-upward",
+            file: normPath,
+            line,
+            message: `Store module imports upward from '${spec}' — move shared pure logic into lib/`,
+          });
         }
       }
     }
@@ -505,13 +513,90 @@ function collectSourceFiles(rootDir) {
   return out;
 }
 
+export function findStoreImportCycles(storeFilesByPath) {
+  const stemToFile = new Map();
+  for (const rawPath of Object.keys(storeFilesByPath)) {
+    const norm = toPosix(rawPath);
+    if (!norm.startsWith("store/")) continue;
+    const stem = norm.replace(/\.(?:[cm]?tsx?)$/, "");
+    stemToFile.set(norm, norm);
+    stemToFile.set(stem, norm);
+    if (path.posix.basename(stem) === "index") {
+      stemToFile.set(path.posix.dirname(stem), norm);
+    }
+  }
+
+  const adj = new Map();
+  for (const [rawPath, content] of Object.entries(storeFilesByPath)) {
+    const normPath = toPosix(rawPath);
+    if (!normPath.startsWith("store/")) continue;
+    const rawLines = content.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+    const { commentFreeLines, codeOnlyLines } = scanLinesPreservingStrings(rawLines, false);
+    const deps = new Set();
+    for (const { spec, runtime } of extractDeclaredModuleSpecifiers(
+      commentFreeLines,
+      codeOnlyLines
+    )) {
+      if (!runtime) continue;
+      const resolved = resolveInternalImport(normPath, spec);
+      if (!resolved) continue;
+      const target =
+        stemToFile.get(resolved) ?? stemToFile.get(resolved.replace(/\.(?:[cm]?tsx?)$/, ""));
+      if (target && target !== normPath) {
+        deps.add(target);
+      }
+    }
+    adj.set(normPath, [...deps].sort());
+  }
+
+  const state = new Map();
+  const stack = [];
+  const reportedCycles = new Set();
+  const violations = [];
+
+  const dfs = (node) => {
+    state.set(node, 1);
+    stack.push(node);
+    for (const next of adj.get(node) ?? []) {
+      const nextState = state.get(next);
+      if (nextState === 1) {
+        const cycleStart = stack.indexOf(next);
+        const cyclePath = [...stack.slice(cycleStart), next].join(" -> ");
+        if (!reportedCycles.has(cyclePath)) {
+          reportedCycles.add(cyclePath);
+          violations.push({
+            rule: "no-store-import-cycles",
+            file: node,
+            line: 1,
+            message: `Circular runtime import in store/: ${cyclePath}`,
+          });
+        }
+      } else if (!nextState) {
+        dfs(next);
+      }
+    }
+    stack.pop();
+    state.set(node, 2);
+  };
+
+  for (const node of [...adj.keys()].sort()) {
+    if (!state.get(node)) dfs(node);
+  }
+  return violations;
+}
+
 export function runArchGuardrails(rootDir, options = {}) {
   const files = collectSourceFiles(rootDir);
   const violations = [];
+  const storeFilesByPath = {};
   for (const relPath of files) {
     const content = fs.readFileSync(path.join(rootDir, relPath), "utf8");
+    if (relPath.startsWith("store/")) {
+      storeFilesByPath[relPath] = content;
+    }
     violations.push(...checkFileContent(relPath, content, options));
   }
+  violations.push(...findStoreImportCycles(storeFilesByPath));
   return { checkedFiles: files.length, violations };
 }
 

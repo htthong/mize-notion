@@ -16,7 +16,7 @@ import {
 import { MAX_ATTACHMENTS_PER_MESSAGE } from "@/lib/ai/attachments";
 import type { PreparedAttachment } from "@/lib/ai/client-files";
 import { formatUnreadBadgeCount } from "@/lib/notifications/format";
-import { readUiStorage } from "@/lib/ui-storage";
+import { readUiStorage, writeUiStorage } from "@/lib/ui-storage";
 import { useNotifications } from "@/store/useNotifications";
 import { usePages } from "@/store/usePages";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
@@ -311,7 +311,13 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
             onSetSessionInput={session.setSessionInput}
             onSubmit={session.submitMessage}
             onSelectPage={select}
-            onToggleReviewEdits={() => setReviewEdits((prev) => !prev)}
+            onToggleReviewEdits={() =>
+              setReviewEdits((prev) => {
+                const next = !prev;
+                writeUiStorage("mize:reviewEdits", next ? "1" : "0");
+                return next;
+              })
+            }
             onStopSession={session.stopActiveSession}
           />
         </>
