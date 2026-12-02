@@ -10,7 +10,6 @@ export const LEGACY_HOTSPOT_CEILINGS = {
   "components/Editor.tsx": 2000,
   "components/Shell.tsx": 1320,
   "components/Tree.tsx": 1280,
-  "store/useChatRuntime.ts": 1230,
 };
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".rs"]);
