@@ -7,7 +7,6 @@ export const MAX_PROD_LOC = 1000;
 // Ratchet ceilings for existing legacy hotspots until BL-37 splits each under MAX_PROD_LOC.
 export const LEGACY_HOTSPOT_CEILINGS = {
   "components/Chat.tsx": 2450,
-  "components/Editor.tsx": 2000,
 };
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".rs"]);
