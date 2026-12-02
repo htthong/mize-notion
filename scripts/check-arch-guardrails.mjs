@@ -11,7 +11,6 @@ export const LEGACY_HOTSPOT_CEILINGS = {
   "components/Shell.tsx": 1320,
   "components/Tree.tsx": 1280,
   "store/useChatRuntime.ts": 1230,
-  "crates/mize-ai/src/extract.rs": 1680,
   "crates/mize-ai/src/chat.rs": 1400,
 };
 
