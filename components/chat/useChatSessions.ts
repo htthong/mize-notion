@@ -12,9 +12,7 @@ import {
   shouldMintFreshSessionOnSend,
   shouldSkipSessionReload,
 } from "@/lib/ai/chat-history";
-import { computeRevertPlan, type RevertPlan } from "@/lib/ai/chat-revert";
 import { prepareChatFileBundle, type PreparedAttachment } from "@/lib/ai/client-files";
-import { editorRemote } from "@/lib/editor/editorRemote";
 import type { PageMeta } from "@/lib/pages/types";
 import { getMizeClient, type ChatSessionSummary } from "@/src/client";
 import { useAiCapture } from "@/store/useAiCapture";
@@ -25,7 +23,8 @@ import {
   AI_NOTIFICATION_SESSION_ID,
   filterRegularChatSessions,
 } from "../AiNotificationThread";
-import { EMPTY_MESSAGES, revertRestoreSignature } from "./chatConstants";
+import { EMPTY_MESSAGES } from "./chatConstants";
+import { useChatRevert } from "./useChatRevert";
 
 function applySummaryChangesAfter(
   baseList: ChatSessionSummary[],
@@ -83,17 +82,44 @@ export function useChatSessions({
 
   const currentIdRef = useRef(currentId);
   currentIdRef.current = currentId;
-  const pagesRef = useRef(pages);
-  pagesRef.current = pages;
+  const hadPagesRef = useRef(false);
+  if (Object.keys(pages).length > 0) {
+    hadPagesRef.current = true;
+  }
 
   const threadKey = currentId ?? "__none__";
+  const contextMode = useChatRuntime((s) => s.contextMode);
+  const setContextMode = useChatRuntime((s) => s.setContextMode);
+
+  useEffect(() => {
+    if (
+      contextMode !== "follow" &&
+      contextMode !== "workspace" &&
+      (hadPagesRef.current || Object.keys(pages).length > 0) &&
+      !pages[contextMode]
+    ) {
+      setContextMode("follow");
+    }
+  }, [contextMode, pages, setContextMode]);
+
+  const effectivePageId: string | null =
+    contextMode === "follow"
+      ? currentId
+      : contextMode === "workspace"
+        ? null
+        : pages[contextMode]
+          ? contextMode
+          : currentId;
+  const effectivePageIdRef = useRef<string | null>(effectivePageId);
+  effectivePageIdRef.current = effectivePageId;
+
   const [activeSessionId, setActiveSessionId] = useState<string>(() => {
-    const remembered = useChatRuntime.getState().getActiveSessionForThread(threadKey);
+    const remembered = useChatRuntime.getState().activeSession;
     return remembered?.sessionId ?? createSessionId(threadKey);
   });
   const activeSessionIdRef = useRef(activeSessionId);
   const activeSessionContextRef = useRef<string>(
-    useChatRuntime.getState().getActiveSessionForThread(threadKey)?.contextKey ?? threadKey
+    useChatRuntime.getState().activeSession?.contextKey ?? threadKey
   );
   const loadSeqRef = useRef(0);
   const refreshSeqRef = useRef(0);
@@ -105,10 +131,6 @@ export function useChatSessions({
     messageCount: number;
     message: string;
   } | null>(null);
-  const [pendingRevert, setPendingRevert] = useState<{ messageId: string; plan: RevertPlan } | null>(
-    null
-  );
-  const [revertingPages, setRevertingPages] = useState(false);
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyScope, setHistoryScope] = useState<"page" | "all">("page");
@@ -134,12 +156,32 @@ export function useChatSessions({
 
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
-  const curKeyRef = useRef<string | null>(null);
-  const pendingSelectSessionRef = useRef<{
-    sessionId: string;
-    contextKey: string;
-    messageCount: number;
-  } | null>(null);
+  const curKeyRef = useRef<string>(threadKey);
+  curKeyRef.current = threadKey;
+
+  const {
+    pendingRevert,
+    setPendingRevert,
+    revertingPages,
+    executeRevert,
+    handleRequestRevert,
+    undoChatRevert,
+  } = useChatRevert({
+    activeSessionIdRef,
+    activeSessionContextRef,
+    effectivePageIdRef,
+    messagesRef,
+    messages,
+    undone,
+    proposalDecisions,
+    revertBackup,
+    refresh,
+    select,
+    textareaRef,
+    setOpError,
+    setPendingQuote,
+    setSessions,
+  });
 
   function refreshHasKey() {
     getMizeClient()
@@ -148,19 +190,17 @@ export function useChatSessions({
       .catch(() => setHasKey(false));
   }
 
-  const setActiveSession = (id: string, ctxKey: string, rememberForThread = true) => {
+  const setActiveSession = (id: string, ctxKey: string, rememberGlobal = true) => {
     activeSessionIdRef.current = id;
     activeSessionContextRef.current = ctxKey;
     setActiveSessionId(id);
-    if (rememberForThread) {
-      useChatRuntime
-        .getState()
-        .setActiveSessionForThread(curKeyRef.current ?? threadKey, id, ctxKey);
+    if (rememberGlobal) {
+      useChatRuntime.getState().setActiveSession(id, ctxKey);
     }
   };
 
   const chatBody = () => ({
-    pageId: currentIdRef.current,
+    pageId: effectivePageIdRef.current,
     includeTree: true,
     includePageImages: true,
     sessionId: activeSessionIdRef.current,
@@ -244,58 +284,44 @@ export function useChatSessions({
   };
 
   useEffect(() => {
-    const prev = curKeyRef.current;
-    if (prev !== null && prev !== threadKey) {
-      setPendingFiles([]);
-      setPendingQuote(null);
-      setPendingRevert(null);
-    }
-    curKeyRef.current = threadKey;
-    if (textareaRef.current) textareaRef.current.style.height = "";
-
-    const pending = pendingSelectSessionRef.current;
-    if (pending && pending.contextKey === threadKey) {
-      pendingSelectSessionRef.current = null;
-      void loadSessionById(pending.sessionId, pending.contextKey, pending.messageCount);
-      return () => {
-        loadSeqRef.current += 1;
-      };
-    }
-
     const runtime = useChatRuntime.getState();
-    const remembered = runtime.getActiveSessionForThread(threadKey);
+    const remembered = runtime.activeSession;
     const rememberedState = remembered ? runtime.sessions[remembered.sessionId] : undefined;
-    if (remembered && rememberedState && (rememberedState.hydrated || isSessionBusy(rememberedState))) {
-      loadSeqRef.current += 1;
-      isLoadingSessionRef.current = false;
-      setLoadingSession(false);
-      setLoadErrorSession(null);
-      setActiveSession(remembered.sessionId, remembered.contextKey, true);
+    if (remembered) {
+      if (rememberedState && (rememberedState.hydrated || isSessionBusy(rememberedState))) {
+        isLoadingSessionRef.current = false;
+        setLoadingSession(false);
+        setLoadErrorSession(null);
+        setActiveSession(remembered.sessionId, remembered.contextKey, true);
+        return () => {
+          loadSeqRef.current += 1;
+        };
+      }
+      void loadSessionById(remembered.sessionId, remembered.contextKey, 1);
       return () => {
         loadSeqRef.current += 1;
       };
     }
 
     const seq = ++loadSeqRef.current;
+    const initContextKey = effectivePageIdRef.current ?? "__none__";
     isLoadingSessionRef.current = true;
     setLoadingSession(true);
     setLoadErrorSession(null);
-    setActiveSession(createSessionId(threadKey), threadKey, false);
 
-    void listSessions(threadKey)
+    void listSessions(null)
       .then(async (rawList) => {
-        if (loadSeqRef.current !== seq || curKeyRef.current !== threadKey) return;
+        if (loadSeqRef.current !== seq) return;
         const list = filterRegularChatSessions(rawList);
-        if (historyScopeRef.current === "page") setSessions(list);
         const latest = list[0];
         if (!latest) {
-          const freshId = createSessionId(threadKey);
-          useChatRuntime.getState().ensureSession(freshId, threadKey, {
+          const freshId = activeSessionIdRef.current || createSessionId(initContextKey);
+          useChatRuntime.getState().ensureSession(freshId, initContextKey, {
             hydrated: true,
             messages: [],
             input: "",
           });
-          setActiveSession(freshId, threadKey, true);
+          setActiveSession(freshId, initContextKey, true);
           isLoadingSessionRef.current = false;
           setLoadingSession(false);
           return;
@@ -304,13 +330,13 @@ export function useChatSessions({
       })
       .catch((e) => {
         if (loadSeqRef.current !== seq) return;
-        const freshId = createSessionId(threadKey);
-        useChatRuntime.getState().ensureSession(freshId, threadKey, {
+        const freshId = activeSessionIdRef.current || createSessionId(initContextKey);
+        useChatRuntime.getState().ensureSession(freshId, initContextKey, {
           hydrated: true,
           messages: [],
           input: "",
         });
-        setActiveSession(freshId, threadKey, true);
+        setActiveSession(freshId, initContextKey, true);
         isLoadingSessionRef.current = false;
         setLoadingSession(false);
         setOpError(e instanceof Error ? e.message : "Không thể tải danh sách lịch sử.");
@@ -320,7 +346,7 @@ export function useChatSessions({
       loadSeqRef.current += 1;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threadKey]);
+  }, []);
 
   useEffect(() => {
     if (summaryRevision <= seenSummaryRevRef.current) return;
@@ -356,22 +382,28 @@ export function useChatSessions({
 
   function ensureWritableSession() {
     const prevId = activeSessionIdRef.current;
-    const prevCtx = activeSessionContextRef.current || threadKey;
+    const prevCtx = activeSessionContextRef.current || effectivePageIdRef.current || "__none__";
     const rt = useChatRuntime.getState().sessions[prevId];
     const ownerId = rt?.hydrated ? rt.sessionId : null;
     if (shouldMintFreshSessionOnSend(prevId, ownerId)) {
-      const activeThread = curKeyRef.current ?? threadKey;
-      const freshId = createSessionId(activeThread);
+      const activeCtx = effectivePageIdRef.current ?? "__none__";
+      const freshId = createSessionId(activeCtx);
       if (rt?.input) {
         useChatRuntime.getState().setSessionInput(prevId, prevCtx, "");
       }
-      useChatRuntime.getState().ensureSession(freshId, activeThread, {
+      useChatRuntime.getState().ensureSession(freshId, activeCtx, {
         hydrated: true,
         messages: [],
         input: "",
       });
-      setActiveSession(freshId, activeThread, true);
+      setActiveSession(freshId, activeCtx, true);
       setLoadErrorSession(null);
+    } else if ((rt?.messages.length ?? 0) === 0) {
+      const nextCtx = effectivePageIdRef.current ?? "__none__";
+      if (activeSessionContextRef.current !== nextCtx || rt?.contextKey !== nextCtx) {
+        useChatRuntime.getState().syncEmptySessionContext(prevId, nextCtx);
+        setActiveSession(prevId, nextCtx, true);
+      }
     }
     setPendingRevert(null);
     useChatRuntime.getState().clearRevertBackup(activeSessionIdRef.current);
@@ -448,18 +480,18 @@ export function useChatSessions({
 
   const startNewChat = () => {
     loadSeqRef.current += 1;
-    pendingSelectSessionRef.current = null;
     isLoadingSessionRef.current = false;
     setLoadingSession(false);
     setLoadErrorSession(null);
     setPendingRevert(null);
-    const freshId = createSessionId(threadKey);
-    useChatRuntime.getState().ensureSession(freshId, threadKey, {
+    const activeCtx = effectivePageIdRef.current ?? "__none__";
+    const freshId = createSessionId(activeCtx);
+    useChatRuntime.getState().ensureSession(freshId, activeCtx, {
       hydrated: true,
       messages: [],
       input: "",
     });
-    setActiveSession(freshId, threadKey, true);
+    setActiveSession(freshId, activeCtx, true);
     setPendingFiles([]);
     setPendingQuote(null);
     setHistoryOpen(false);
@@ -467,28 +499,9 @@ export function useChatSessions({
   };
 
   const selectHistorySession = async (summary: ChatSessionSummary) => {
-    const seq = ++loadSeqRef.current;
     setHistoryOpen(false);
     setLoadErrorSession(null);
     setPendingRevert(null);
-
-    if (loadSeqRef.current !== seq) return;
-    const activeThreadKey = curKeyRef.current ?? "__none__";
-    if (summary.contextKey !== activeThreadKey) {
-      const canSwitchContext =
-        summary.contextKey === "__none__" || Boolean(pagesRef.current[summary.contextKey]);
-      if (canSwitchContext) {
-        pendingSelectSessionRef.current = {
-          sessionId: summary.id,
-          contextKey: summary.contextKey,
-          messageCount: summary.messageCount,
-        };
-        select(summary.contextKey === "__none__" ? null : summary.contextKey);
-        return;
-      }
-      await loadSessionById(summary.id, summary.contextKey, summary.messageCount);
-      return;
-    }
 
     const rt = useChatRuntime.getState().sessions[summary.id];
     if (
@@ -517,18 +530,18 @@ export function useChatSessions({
     setSessions((prev) => prev.filter((s) => s.id !== sessionId));
     if (sessionId === activeSessionIdRef.current) {
       loadSeqRef.current += 1;
-      pendingSelectSessionRef.current = null;
       isLoadingSessionRef.current = false;
       setLoadingSession(false);
       setLoadErrorSession(null);
       setPendingRevert(null);
-      const freshId = createSessionId(threadKey);
-      useChatRuntime.getState().ensureSession(freshId, threadKey, {
+      const activeCtx = effectivePageIdRef.current ?? "__none__";
+      const freshId = createSessionId(activeCtx);
+      useChatRuntime.getState().ensureSession(freshId, activeCtx, {
         hydrated: true,
         messages: [],
         input: "",
       });
-      setActiveSession(freshId, threadKey, true);
+      setActiveSession(freshId, activeCtx, true);
       setPendingFiles([]);
       setPendingQuote(null);
     }
@@ -602,165 +615,11 @@ export function useChatSessions({
     });
   }
 
-  async function executeRevert(
-    targetMessageId: string,
-    restorePages: boolean,
-    confirmedSignature?: string
-  ) {
-    const sid = activeSessionIdRef.current;
-    const ctx = activeSessionContextRef.current || threadKey;
-    const runtime = useChatRuntime.getState();
-    if (isSessionBusy(runtime.sessions[sid])) {
-      runtime.stopSession(sid);
-    }
-    await runtime.waitForSessionEffects(sid);
-
-    const latestMsgs = useChatRuntime.getState().sessions[sid]?.messages ?? messagesRef.current;
-    const targetIdx = latestMsgs.findIndex((m) => m.id === targetMessageId);
-    if (targetIdx < 0) {
-      setPendingRevert(null);
-      return;
-    }
-    const latestUndone = new Set(Object.keys(useChatRuntime.getState().undoneToolCallIds));
-    const freshPlan = computeRevertPlan(
-      latestMsgs,
-      targetIdx,
-      latestUndone,
-      useChatRuntime.getState().proposalDecisions
-    );
-    if (!freshPlan) {
-      setPendingRevert(null);
-      return;
-    }
-    const freshSignature = revertRestoreSignature(freshPlan);
-    if (
-      (!restorePages && confirmedSignature === undefined && freshPlan.pageRestores.length > 0) ||
-      (restorePages && confirmedSignature !== undefined && freshSignature !== confirmedSignature)
-    ) {
-      setPendingRevert({ messageId: targetMessageId, plan: freshPlan });
-      return;
-    }
-
-    const previousMessages = [...latestMsgs];
-    const pageForwardSnapshots: { pageId: string; afterBody: string; toolCallIds: string[] }[] = [];
-
-    if (restorePages && freshPlan.pageRestores.length > 0) {
-      setRevertingPages(true);
-      try {
-        for (const r of freshPlan.pageRestores) {
-          const curPage = await getMizeClient().getPage(r.pageId);
-          pageForwardSnapshots.push({
-            pageId: r.pageId,
-            afterBody: curPage.body,
-            toolCallIds: r.toolCallIds,
-          });
-        }
-        for (const r of freshPlan.pageRestores) {
-          await getMizeClient().updatePage(r.pageId, { body: r.prevBody });
-          if (r.pageId === currentIdRef.current) {
-            editorRemote.setBody?.(r.prevBody, { force: true });
-          }
-        }
-        useChatRuntime
-          .getState()
-          .markToolsUndone(freshPlan.pageRestores.flatMap((r) => r.toolCallIds));
-        await refresh();
-      } catch (e) {
-        setOpError(e instanceof Error ? e.message : "Không thể hoàn tác thay đổi trên trang.");
-        setRevertingPages(false);
-        return;
-      }
-      setRevertingPages(false);
-    }
-
-    setPendingRevert(null);
-    if (!useChatRuntime.getState().sessions[sid]) {
-      return;
-    }
-    if (activeSessionIdRef.current === sid) {
-      setPendingQuote(null);
-    }
-    const summary = await useChatRuntime
-      .getState()
-      .revertSession(sid, ctx, freshPlan.keptMessages, freshPlan.restoredInput);
-
-    if (!summary && freshPlan.keptMessages.length === 0) {
-      setSessions((prev) => prev.filter((s) => s.id !== sid));
-    }
-    useChatRuntime.getState().setRevertBackup({
-      sessionId: sid,
-      contextKey: ctx,
-      previousMessages,
-      ...(pageForwardSnapshots.length > 0 ? { pageRestores: pageForwardSnapshots } : {}),
-    });
-
-    if (activeSessionIdRef.current === sid) {
-      window.setTimeout(() => {
-        const el = textareaRef.current;
-        if (el) {
-          el.focus();
-          el.style.height = "auto";
-          el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
-        }
-      }, 20);
-    }
-  }
-
-  function handleRequestRevert(targetIndex: number) {
-    const target = messages[targetIndex];
-    if (!target) return;
-    const plan = computeRevertPlan(messages, targetIndex, undone, proposalDecisions);
-    if (!plan) return;
-    if (plan.pageRestores.length > 0) {
-      setPendingRevert({ messageId: target.id, plan });
-      return;
-    }
-    void executeRevert(target.id, false);
-  }
-
-  async function undoChatRevert() {
-    const backup = revertBackup;
-    if (!backup) return;
-    if (backup.pageRestores && backup.pageRestores.length > 0) {
-      setRevertingPages(true);
-      try {
-        const updatedByToolId = new Map<string, string>();
-        for (const r of backup.pageRestores) {
-          const saved = await getMizeClient().updatePage(r.pageId, { body: r.afterBody });
-          if (typeof saved?.updated === "string" && saved.updated) {
-            for (const tcId of r.toolCallIds) {
-              updatedByToolId.set(tcId, saved.updated);
-            }
-          }
-          if (r.pageId === currentIdRef.current) {
-            editorRemote.setBody?.(r.afterBody, { force: true });
-          }
-        }
-        const rt = useChatRuntime.getState();
-        rt.unmarkToolsUndone(backup.pageRestores.flatMap((r) => r.toolCallIds));
-        updatedByToolId.forEach((appliedUpdated, tcId) => {
-          const prev = rt.proposalDecisions[tcId];
-          if (prev?.status === "accepted" && prev.appliedUpdated !== undefined) {
-            rt.setProposalDecision(tcId, { ...prev, appliedUpdated });
-          }
-        });
-        await refresh();
-      } catch (e) {
-        setOpError(e instanceof Error ? e.message : "Không thể khôi phục trang.");
-        setRevertingPages(false);
-        return;
-      }
-      setRevertingPages(false);
-    }
-    await useChatRuntime
-      .getState()
-      .revertSession(backup.sessionId, backup.contextKey, backup.previousMessages, "");
-    useChatRuntime.getState().clearRevertBackup(backup.sessionId);
-    if (textareaRef.current) textareaRef.current.style.height = "";
-  }
-
   return {
     threadKey,
+    contextMode,
+    setContextMode,
+    effectivePageId,
     hasKey,
     opError,
     setOpError,

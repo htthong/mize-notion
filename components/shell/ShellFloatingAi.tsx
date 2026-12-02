@@ -45,12 +45,12 @@ export function ShellFloatingAi({
     return (
       <div className="fixed bottom-5 right-6 z-20 flex items-center gap-2">
         {aiLauncherPreview.showBubble && aiLauncherPreview.latest && (
-          <div className="flex max-w-[260px] items-center gap-1.5 rounded-full border border-red-200/90 bg-white/95 py-1.5 pl-2.5 pr-1.5 text-xs shadow-[0_10px_30px_-8px_rgba(239,68,68,0.35)] backdrop-blur-md dark:border-red-500/35 dark:bg-[#1c1c21]/95">
+          <div className="flex max-w-[260px] items-center gap-1.5 rounded-full border border-zinc-200/90 bg-white py-1.5 pl-2.5 pr-1.5 text-xs shadow-[0_6px_20px_-6px_rgba(0,0,0,0.14)] dark:border-white/[0.12] dark:bg-[#19191d] dark:shadow-[0_10px_28px_-8px_rgba(0,0,0,0.55)]">
             <button
               type="button"
               onClick={onOpenAiToNotifications}
               title={previewText}
-              className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium text-zinc-800 transition hover:text-red-600 dark:text-zinc-100 dark:hover:text-red-300"
+              className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium text-zinc-800 transition hover:text-zinc-950 dark:text-zinc-100 dark:hover:text-white"
             >
               <span className="h-2 w-2 shrink-0 rounded-full bg-red-500" />
               <span className="truncate">{previewText}</span>
@@ -95,9 +95,9 @@ export function ShellFloatingAi({
                 ? "Mize AI đang trả lời… (Ctrl/Cmd+J)"
                 : "Trợ lý AI (Ctrl/Cmd+J)"
           }
-          className="group relative flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 via-violet-500 to-purple-600 text-white shadow-[0_8px_24px_-4px_rgba(99,102,241,0.5)] ring-1 ring-white/25 transition-all duration-200 hover:scale-105 hover:shadow-[0_12px_28px_-4px_rgba(99,102,241,0.65)] active:scale-95 dark:ring-white/15"
+          className="group relative flex h-10 w-10 items-center justify-center rounded-full border border-zinc-900/10 bg-zinc-900 text-white shadow-[0_4px_14px_-2px_rgba(0,0,0,0.22)] transition-colors duration-150 hover:bg-zinc-800 active:scale-95 dark:border-white/[0.14] dark:bg-zinc-100 dark:text-zinc-900 dark:shadow-[0_6px_20px_-4px_rgba(0,0,0,0.6)] dark:hover:bg-white"
         >
-          <Sparkles className="h-5 w-5" strokeWidth={1.85} />
+          <Sparkles className="h-4 w-4" strokeWidth={1.85} />
           {unreadBadge ? (
             <span
               data-testid="ai-unread-badge"
@@ -109,15 +109,15 @@ export function ShellFloatingAi({
             aiBackgroundBusy && (
               <span
                 aria-hidden="true"
-                className="absolute right-0.5 top-0.5 flex h-3 w-3 items-center justify-center"
+                className="absolute right-0.5 top-0.5 flex h-2.5 w-2.5 items-center justify-center"
               >
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-300 opacity-75" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-white dark:ring-[#16161a]" />
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#141416]" />
               </span>
             )
           )}
           {!aiLauncherPreview.showBubble && (
-            <span className="pointer-events-none absolute right-14 whitespace-nowrap rounded-lg border border-zinc-200/80 bg-white/95 px-2.5 py-1 text-[11.5px] font-medium text-zinc-700 opacity-0 shadow-soft backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100 dark:border-white/[0.1] dark:bg-[#1c1c21]/95 dark:text-zinc-200">
+            <span className="pointer-events-none absolute right-12 whitespace-nowrap rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 opacity-0 shadow-sm transition-opacity duration-150 group-hover:opacity-100 dark:border-white/[0.12] dark:bg-[#19191d] dark:text-zinc-200">
               {unreadBadge
                 ? `${aiLauncherPreview.unreadCount} nhắc hẹn mới`
                 : aiBackgroundBusy
@@ -135,7 +135,7 @@ export function ShellFloatingAi({
     <section
       aria-label="Trợ lý AI"
       aria-hidden={captureOverlayActive}
-      className={`fixed bottom-5 right-6 z-20 flex animate-pop-in flex-col overflow-hidden rounded-2xl border border-zinc-200/90 bg-white/95 shadow-[0_20px_60px_-12px_rgba(0,0,0,0.22)] backdrop-blur-xl transition-[width] duration-200 dark:border-white/[0.1] dark:bg-[#16161a]/95 dark:shadow-[0_24px_64px_-12px_rgba(0,0,0,0.65)] ${
+      className={`fixed bottom-5 right-6 z-20 flex animate-pop-in flex-col overflow-hidden rounded-xl border border-[#e5e4e0] bg-white shadow-[0_12px_36px_-8px_rgba(0,0,0,0.14)] transition-[width] duration-200 dark:border-white/[0.1] dark:bg-[#141416] dark:shadow-[0_16px_44px_-8px_rgba(0,0,0,0.6)] ${
         aiExpanded
           ? "h-[min(740px,calc(100vh-4.5rem))] w-[560px] max-w-[calc(100vw-2rem)]"
           : "h-[min(600px,calc(100vh-5rem))] w-[410px] max-w-[calc(100vw-2rem)]"

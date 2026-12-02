@@ -9,7 +9,6 @@ import {
   Maximize2,
   Minimize2,
   Plus,
-  Sparkles,
   Upload,
   X,
 } from "lucide-react";
@@ -67,8 +66,11 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
     );
   }
 
-  const sortedPages = Object.values(pages).sort((a, b) => a.title.localeCompare(b.title, "vi"));
+  const sortedPages = Object.values(pages)
+    .filter((p) => !p.isTemplate)
+    .sort((a, b) => a.title.localeCompare(b.title, "vi"));
   const current = currentId ? pages[currentId] : undefined;
+  const effectivePage = session.effectivePageId ? pages[session.effectivePageId] : undefined;
   const unreadBadge = formatUnreadBadgeCount(unreadReminders.length);
 
   const contextLabel = (contextKey: string) => {
@@ -105,24 +107,21 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
       }}
     >
       {draggingOver && (
-        <div className="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-indigo-400 bg-indigo-50/95 text-xs font-medium text-indigo-700 backdrop-blur-sm dark:border-indigo-500 dark:bg-indigo-950/85 dark:text-indigo-200">
+        <div className="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-400 bg-white/95 text-xs font-medium text-zinc-700 dark:border-white/30 dark:bg-[#141416]/95 dark:text-zinc-200">
           <Upload className="h-5 w-5" strokeWidth={1.75} />
           <span>Thả tệp hoặc ảnh để đính kèm</span>
         </div>
       )}
 
       {/* Integrated Assistant Header */}
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-200/70 bg-zinc-50/60 px-3.5 py-2.5 dark:border-white/[0.07] dark:bg-white/[0.02]">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 via-violet-500 to-purple-600 text-white shadow-sm">
-            <Sparkles className="h-3.5 w-3.5" strokeWidth={2} />
-          </div>
+      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[#eae9e5] bg-white px-3.5 dark:border-white/[0.08] dark:bg-[#141416]">
+        <div className="flex min-w-0 items-center gap-2">
           <div className="min-w-0">
             <div className="text-[13px] font-semibold leading-tight text-zinc-900 dark:text-zinc-100">
               Mize AI
             </div>
             <div className="truncate text-[11px] leading-tight text-zinc-500 dark:text-zinc-400">
-              {current ? current.title : "Không gian ghi chú"}
+              {effectivePage ? effectivePage.title : "Toàn workspace"}
             </div>
           </div>
         </div>
@@ -136,10 +135,10 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
                 ? `Thông báo nhắc hẹn (${unreadReminders.length} chưa đọc)`
                 : "Thông báo nhắc hẹn"
             }
-            className={`relative flex h-7 items-center justify-center gap-1 rounded-lg transition ${
+            className={`relative flex h-7 items-center justify-center gap-1 rounded-md transition ${
               unreadBadge
                 ? "bg-red-50 px-1.5 text-red-600 ring-1 ring-red-500/30 hover:bg-red-100 dark:bg-red-500/15 dark:text-red-300 dark:hover:bg-red-500/25"
-                : "w-7 text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+                : "w-7 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
             }`}
           >
             <Bell className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
@@ -155,10 +154,10 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
             aria-pressed={session.historyOpen}
             title="Lịch sử chat"
             aria-label="Lịch sử chat"
-            className={`flex h-7 w-7 items-center justify-center rounded-lg transition ${
+            className={`flex h-7 w-7 items-center justify-center rounded-md transition ${
               session.historyOpen
-                ? "bg-indigo-50 text-indigo-600 ring-1 ring-indigo-500/25 dark:bg-indigo-500/15 dark:text-indigo-300"
-                : "text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+                ? "bg-zinc-100 text-zinc-900 dark:bg-white/[0.1] dark:text-zinc-100"
+                : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
             }`}
           >
             <History className="h-3.5 w-3.5" strokeWidth={1.85} />
@@ -169,7 +168,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
               onClick={session.startNewChat}
               title="Cuộc trò chuyện mới"
               aria-label="Cuộc trò chuyện mới"
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={1.9} />
             </button>
@@ -180,7 +179,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
               onClick={onToggleExpand}
               title={expanded ? "Thu nhỏ khung" : "Mở rộng khung"}
               aria-label={expanded ? "Thu nhỏ khung" : "Mở rộng khung"}
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
             >
               {expanded ? (
                 <Minimize2 className="h-3.5 w-3.5" strokeWidth={1.85} />
@@ -195,7 +194,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
               onClick={onClose}
               title="Thu gọn (Esc / Ctrl+J)"
               aria-label="Thu gọn Trợ lý AI"
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
             >
               <X className="h-4 w-4" strokeWidth={1.85} />
             </button>
@@ -206,7 +205,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
       {session.hasKey === false && (
         <div
           role="alert"
-          className="mx-3 mt-2.5 rounded-xl border border-amber-200/90 bg-amber-50/80 p-2.5 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/35 dark:text-amber-200"
+          className="mx-3 mt-2.5 rounded-lg border border-zinc-200/90 border-l-2 border-l-amber-500 bg-[#fafaf8] p-2.5 text-xs text-zinc-800 dark:border-white/[0.09] dark:border-l-amber-500 dark:bg-[#19191d] dark:text-zinc-200"
         >
           <div className="flex items-start gap-2">
             <KeyRound
@@ -218,7 +217,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
               <button
                 type="button"
                 onClick={() => window.dispatchEvent(new Event("mize:open-settings"))}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-300/80 bg-white px-2 py-1 text-[11px] font-medium text-amber-900 transition hover:bg-amber-100 dark:border-amber-700/60 dark:bg-white/[0.06] dark:text-amber-200 dark:hover:bg-amber-900/40"
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-800 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:bg-white/[0.06] dark:text-zinc-200 dark:hover:bg-white/[0.1]"
               >
                 Cài đặt AI
                 <ArrowUpRight className="h-3 w-3" />
@@ -266,7 +265,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
             loadingSession={session.loadingSession}
             loadErrorSession={session.loadErrorSession}
             workspaceView={workspaceView}
-            current={current}
+            effectivePage={effectivePage}
             pages={pages}
             currentId={currentId}
             undone={session.undone}
@@ -298,6 +297,8 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
             pendingQuote={session.pendingQuote}
             workspaceView={workspaceView}
             currentId={currentId}
+            currentPage={current}
+            contextMode={session.contextMode}
             sortedPages={sortedPages}
             reviewEdits={reviewEdits}
             onUndoChatRevert={() => void session.undoChatRevert()}
@@ -310,7 +311,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
             onAddFiles={(files) => void session.addFiles(files)}
             onSetSessionInput={session.setSessionInput}
             onSubmit={session.submitMessage}
-            onSelectPage={select}
+            onChangeContextMode={session.setContextMode}
             onToggleReviewEdits={() =>
               setReviewEdits((prev) => {
                 const next = !prev;

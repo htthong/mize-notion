@@ -10,6 +10,20 @@ use crate::prompt::ResolvedTimeContext;
 
 use super::{err_json, req_str};
 
+fn with_json_object_fields(
+    serialized: Result<Value, serde_json::Error>,
+    enrich: impl FnOnce(&mut serde_json::Map<String, Value>),
+) -> Value {
+    match serialized {
+        Ok(Value::Object(mut obj)) => {
+            enrich(&mut obj);
+            Value::Object(obj)
+        }
+        Ok(other) => other,
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
 fn can_reparent(pages: &HashMap<String, PageMeta>, id: &str, target_parent_id: &str) -> bool {
     let Some(page) = pages.get(id) else {
         return false;
@@ -212,7 +226,14 @@ pub(super) async fn exec_rename_page(app: &dyn AiWorkspacePort, args: &Value) ->
     }
 
     match app.rename_page(id, title, rename_folder).await {
-        Ok(updated) => serde_json::to_value(updated).unwrap_or_else(|e| err_json(e.to_string())),
+        Ok(updated) => {
+            let folder_changed = rename_folder && updated.folder != meta.folder;
+            with_json_object_fields(serde_json::to_value(&updated), |obj| {
+                obj.insert("prevTitle".to_string(), Value::String(meta.title));
+                obj.insert("prevFolder".to_string(), Value::String(meta.folder));
+                obj.insert("renameFolder".to_string(), Value::Bool(folder_changed));
+            })
+        }
         Err(e) => err_json(e.to_string()),
     }
 }
@@ -241,6 +262,7 @@ pub(super) async fn exec_move_page(app: &dyn AiWorkspacePort, args: &Value) -> V
     let Some(meta) = map.get(id) else {
         return err_json(format!("page not found: {id}"));
     };
+    let prev_parent_id = meta.parent_id.clone();
     if new_parent_id != "root" && !map.contains_key(new_parent_id) {
         return err_json(format!("parent not found: {new_parent_id}"));
     }
@@ -269,7 +291,9 @@ pub(super) async fn exec_move_page(app: &dyn AiWorkspacePort, args: &Value) -> V
     }
 
     match app.reparent(id, new_parent_id).await {
-        Ok(updated) => serde_json::to_value(updated).unwrap_or_else(|e| err_json(e.to_string())),
+        Ok(updated) => with_json_object_fields(serde_json::to_value(&updated), |obj| {
+            obj.insert("prevParentId".to_string(), Value::String(prev_parent_id));
+        }),
         Err(e) => err_json(e.to_string()),
     }
 }

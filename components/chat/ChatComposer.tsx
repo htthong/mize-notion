@@ -8,7 +8,6 @@ import {
   FileText,
   Loader2,
   Paperclip,
-  Sparkles,
   Square,
   X,
 } from "lucide-react";
@@ -23,6 +22,7 @@ import type { PageMeta } from "@/lib/pages/types";
 import { useAiCapture } from "@/store/useAiCapture";
 import type { RevertBackup } from "@/store/useChatRuntime";
 import type { WorkspaceViewKind } from "@/store/useWorkspaceView";
+import { ContextPagePicker } from "../ContextPagePicker";
 import { Tooltip } from "../Tooltip";
 import { AttachmentIcon, SELECTION_QUOTE_ACTIONS } from "./chatConstants";
 
@@ -41,6 +41,8 @@ export function ChatComposer({
   pendingQuote,
   workspaceView,
   currentId,
+  currentPage,
+  contextMode,
   sortedPages,
   reviewEdits,
   onUndoChatRevert,
@@ -53,7 +55,7 @@ export function ChatComposer({
   onAddFiles,
   onSetSessionInput,
   onSubmit,
-  onSelectPage,
+  onChangeContextMode,
   onToggleReviewEdits,
   onStopSession,
 }: {
@@ -71,6 +73,8 @@ export function ChatComposer({
   pendingQuote: string | null;
   workspaceView: WorkspaceViewKind;
   currentId: string | null;
+  currentPage: PageMeta | undefined;
+  contextMode: "follow" | "workspace" | string;
   sortedPages: PageMeta[];
   reviewEdits: boolean;
   onUndoChatRevert: () => void;
@@ -83,7 +87,7 @@ export function ChatComposer({
   onAddFiles: (fileList: FileList | File[]) => void;
   onSetSessionInput: (value: string) => void;
   onSubmit: (e?: React.SyntheticEvent) => void;
-  onSelectPage: (id: string | null) => void;
+  onChangeContextMode: (mode: "follow" | "workspace" | string) => void;
   onToggleReviewEdits: () => void;
   onStopSession: () => void;
 }) {
@@ -101,19 +105,27 @@ export function ChatComposer({
   }, [activeSessionId, input, historyOpen, textareaRef]);
 
   return (
-    <div className="shrink-0 space-y-2 border-t border-zinc-200/70 bg-zinc-50/50 px-3 pb-3 pt-2.5 dark:border-white/[0.06] dark:bg-white/[0.015]">
+    <div className="shrink-0 space-y-2 border-t border-[#eae9e5] bg-white px-3 pb-3 pt-2.5 dark:border-white/[0.08] dark:bg-[#141416]">
       {revertBackup && revertBackup.sessionId === activeSessionId && (
         <div
           role="status"
-          className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 text-xs text-zinc-700 shadow-soft dark:border-white/[0.1] dark:bg-white/[0.05] dark:text-zinc-200"
+          className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/90 bg-[#fafaf8] px-2.5 py-1.5 text-xs text-zinc-700 dark:border-white/[0.1] dark:bg-[#19191d] dark:text-zinc-200"
         >
-          <span className="min-w-0 truncate">Đã quay lại trước tin nhắn đó.</span>
+          <div className="min-w-0 flex-1">
+            <p className="truncate">Đã quay lại trước tin nhắn đó.</p>
+            {(revertBackup.warnings?.[0] || (revertBackup.cleanedAssetsCount ?? 0) > 0) && (
+              <p className="truncate text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                {revertBackup.warnings?.[0] ??
+                  `Đã dọn ${revertBackup.cleanedAssetsCount} ảnh tài liệu thừa.`}
+              </p>
+            )}
+          </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               disabled={revertingPages}
               onClick={onUndoChatRevert}
-              className="font-medium text-indigo-600 hover:underline disabled:opacity-50 dark:text-indigo-400"
+              className="font-medium text-zinc-900 hover:underline disabled:opacity-50 dark:text-zinc-100"
             >
               Khôi phục
             </button>
@@ -147,14 +159,14 @@ export function ChatComposer({
             item.previewUrl ? (
               <div
                 key={item.id}
-                className="group relative flex items-center gap-1.5 rounded-xl border border-zinc-200/90 bg-white p-1 pr-6 shadow-soft dark:border-white/[0.1] dark:bg-white/[0.04]"
+                className="group relative flex items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-[#fafaf8] p-1 pr-6 dark:border-white/[0.1] dark:bg-[#19191d]"
               >
                 <button
                   type="button"
                   onClick={() => onCropFile(item)}
                   title="Bấm để xem lớn hoặc cắt vùng gửi AI"
                   aria-label={`Xem và cắt ảnh ${item.name}`}
-                  className="relative h-8 w-8 shrink-0 overflow-hidden rounded-lg"
+                  className="relative h-8 w-8 shrink-0 overflow-hidden rounded-md"
                 >
                   <img src={item.previewUrl} alt={item.name} className="h-full w-full object-cover" />
                   <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-white opacity-0 transition group-hover:opacity-100">
@@ -181,11 +193,11 @@ export function ChatComposer({
             ) : (
               <div
                 key={item.id}
-                className="flex max-w-full items-center gap-1.5 rounded-xl border border-zinc-200/90 bg-white px-2.5 py-1 text-[11px] shadow-soft dark:border-white/[0.1] dark:bg-white/[0.04]"
+                className="flex max-w-full items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-[#fafaf8] px-2.5 py-1 text-[11px] dark:border-white/[0.1] dark:bg-[#19191d]"
               >
                 <AttachmentIcon
                   kind={item.kind}
-                  className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400"
+                  className="h-3.5 w-3.5 shrink-0 text-zinc-600 dark:text-zinc-300"
                 />
                 <span className="max-w-[140px] truncate font-medium text-zinc-800 dark:text-zinc-200">
                   {item.name}
@@ -206,7 +218,7 @@ export function ChatComposer({
             )
           )}
           {processingFiles > 0 && (
-            <div className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200/80 bg-white px-2.5 py-1 text-[11px] text-zinc-500 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-400">
+            <div className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/80 bg-[#fafaf8] px-2.5 py-1 text-[11px] text-zinc-500 dark:border-white/[0.08] dark:bg-[#19191d] dark:text-zinc-400">
               <Loader2 className="h-3 w-3 animate-spin" />
               <span>Đang xử lý {processingFiles} tệp…</span>
             </div>
@@ -216,19 +228,19 @@ export function ChatComposer({
 
       {pendingQuote && (
         <div
-          className="rounded-xl border border-indigo-200/90 bg-indigo-50/70 px-2.5 py-2 dark:border-indigo-500/30 dark:bg-indigo-500/10"
+          className="rounded-lg border border-zinc-200/90 border-l-2 border-l-zinc-400 bg-[#fafaf8] px-2.5 py-2 dark:border-white/[0.1] dark:border-l-zinc-500 dark:bg-[#19191d]"
           aria-label="Đoạn văn bản đã chọn"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
-              <Sparkles className="h-3 w-3" strokeWidth={2} />
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-700 dark:text-zinc-200">
+              <FileText className="h-3 w-3" strokeWidth={1.85} />
               Đoạn đã chọn
             </span>
             <button
               type="button"
               onClick={onClearPendingQuote}
               aria-label="Bỏ đoạn đã chọn"
-              className="flex h-4 w-4 items-center justify-center rounded-full text-indigo-500 transition hover:bg-indigo-200/60 hover:text-indigo-800 dark:text-indigo-300 dark:hover:bg-white/[0.12]"
+              className="flex h-4 w-4 items-center justify-center rounded-full text-zinc-400 transition hover:bg-zinc-200/70 hover:text-zinc-700 dark:text-zinc-400 dark:hover:bg-white/[0.12] dark:hover:text-zinc-200"
             >
               <X className="h-2.5 w-2.5" strokeWidth={2} />
             </button>
@@ -247,7 +259,7 @@ export function ChatComposer({
                   onClearPendingQuote();
                   onAppendUserMessage(formatSelectionPrompt(q, act.prompt));
                 }}
-                className="rounded-md border border-indigo-200/80 bg-white/90 px-2 py-0.5 text-[10.5px] font-medium text-indigo-700 transition hover:bg-indigo-100/80 disabled:opacity-50 dark:border-indigo-400/25 dark:bg-white/[0.06] dark:text-indigo-200 dark:hover:bg-indigo-500/20"
+                className="rounded border border-zinc-200/90 bg-white px-2 py-0.5 text-[10.5px] font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-50 dark:border-white/[0.1] dark:bg-white/[0.05] dark:text-zinc-200 dark:hover:bg-white/[0.1]"
               >
                 {act.label}
               </button>
@@ -261,7 +273,7 @@ export function ChatComposer({
           e.preventDefault();
           onSubmit(e);
         }}
-        className="rounded-2xl border border-zinc-200/90 bg-white p-2 shadow-soft transition focus-within:border-indigo-400/80 focus-within:ring-2 focus-within:ring-indigo-500/15 dark:border-white/[0.1] dark:bg-[#1d1d22] dark:focus-within:border-indigo-500/60"
+        className="rounded-xl border border-zinc-200/90 bg-[#fafaf8] p-2 transition focus-within:border-zinc-400 focus-within:bg-white dark:border-white/[0.1] dark:bg-[#19191d] dark:focus-within:border-white/[0.24]"
       >
         <input
           ref={fileInputRef}
@@ -351,33 +363,13 @@ export function ChatComposer({
               </button>
             </Tooltip>
 
-            <Tooltip
-              label="Trang ngữ cảnh hiện tại"
-              description={
-                currentId
-                  ? "AI đọc nội dung trang này để trả lời và chỉnh sửa đúng chỗ. Bấm để đổi trang khác."
-                  : "Đang chat ở phạm vi toàn workspace (chưa ghim trang cụ thể)."
-              }
-            >
-              <div className="flex min-w-0 items-center rounded-lg bg-zinc-100/90 px-2 py-1 dark:bg-white/[0.06]">
-                <FileText className="mr-1 h-3 w-3 shrink-0 text-zinc-400" strokeWidth={1.75} />
-                <select
-                  value={currentId ?? ""}
-                  onChange={(e) => onSelectPage(e.target.value || null)}
-                  aria-label="Trang ngữ cảnh"
-                  className="max-w-[130px] truncate bg-transparent text-[11px] font-medium text-zinc-700 outline-none dark:text-zinc-200"
-                >
-                  <option value="" className="dark:bg-zinc-900">
-                    Toàn workspace
-                  </option>
-                  {sortedPages.map((p) => (
-                    <option key={p.id} value={p.id} className="dark:bg-zinc-900">
-                      {p.title}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </Tooltip>
+            <ContextPagePicker
+              value={contextMode}
+              currentPage={currentPage}
+              pages={sortedPages}
+              onChange={onChangeContextMode}
+              disabled={busy}
+            />
 
             <Tooltip
               label="Duyệt sửa trước khi lưu"
@@ -388,9 +380,9 @@ export function ChatComposer({
                 aria-pressed={reviewEdits}
                 title="Duyệt diff trước khi AI sửa nội dung trang"
                 onClick={onToggleReviewEdits}
-                className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-medium transition ${
+                className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition ${
                   reviewEdits
-                    ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-300/70 dark:bg-indigo-500/20 dark:text-indigo-200 dark:ring-indigo-400/40"
+                    ? "border border-zinc-300/90 bg-zinc-200/80 text-zinc-900 dark:border-white/[0.18] dark:bg-white/[0.12] dark:text-zinc-100"
                     : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
                 }`}
               >
@@ -406,7 +398,7 @@ export function ChatComposer({
                 type="button"
                 onClick={onStopSession}
                 aria-label="Dừng"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-zinc-200 text-zinc-800 transition hover:bg-zinc-300 dark:bg-white/[0.12] dark:text-zinc-100"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-zinc-200 text-zinc-800 transition hover:bg-zinc-300 dark:bg-white/[0.12] dark:text-zinc-100"
               >
                 <Square className="h-3 w-3 fill-current" />
               </button>
@@ -425,7 +417,7 @@ export function ChatComposer({
                   (!input.trim() && !pendingQuote && pendingFiles.length === 0)
                 }
                 aria-label="Gửi"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-zinc-900 text-white transition hover:bg-zinc-800 active:scale-95 disabled:opacity-30 dark:bg-indigo-500 dark:hover:bg-indigo-400"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-zinc-900 text-white transition hover:bg-zinc-800 active:scale-95 disabled:opacity-30 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
               >
                 <ArrowUp className="h-3.5 w-3.5" strokeWidth={2.25} />
               </button>

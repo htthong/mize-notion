@@ -52,6 +52,8 @@ let runtimeErrorCounter = 0;
 
 interface ChatRuntimeState {
   sessions: Record<string, SessionRuntime>;
+  activeSession: { sessionId: string; contextKey: string } | null;
+  contextMode: "follow" | "workspace" | string;
   activeSessionByThread: Record<string, { sessionId: string; contextKey: string }>;
   undoneToolCallIds: Record<string, true>;
   proposalDecisions: Record<string, ProposalDecision>;
@@ -60,6 +62,9 @@ interface ChatRuntimeState {
   summaryChanges: Record<string, SummaryChangeEntry>;
   lastRuntimeError: ChatRuntimeError | null;
 
+  setActiveSession: (sessionId: string, contextKey: string) => void;
+  setContextMode: (mode: "follow" | "workspace" | string) => void;
+  syncEmptySessionContext: (sessionId: string, contextKey: string) => void;
   setActiveSessionForThread: (threadKey: string, sessionId: string, contextKey: string) => void;
   getActiveSessionForThread: (
     threadKey: string
@@ -171,6 +176,8 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
 
   return {
     sessions: {},
+    activeSession: null,
+    contextMode: "follow",
     activeSessionByThread: {},
     undoneToolCallIds: initialToolDecisions.undoneToolCallIds,
     proposalDecisions: initialToolDecisions.proposalDecisions,
@@ -178,6 +185,42 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
     summaryRevision: 0,
     summaryChanges: {},
     lastRuntimeError: null,
+
+    setActiveSession: (sessionId, contextKey) => {
+      set({ activeSession: { sessionId, contextKey } });
+    },
+
+    setContextMode: (mode) => {
+      set({ contextMode: mode });
+    },
+
+    syncEmptySessionContext: (sessionId, contextKey) => {
+      set((state) => {
+        const cur = state.sessions[sessionId];
+        const updateSession =
+          cur && cur.messages.length === 0 && cur.contextKey !== contextKey;
+        const updateActive =
+          state.activeSession?.sessionId === sessionId &&
+          state.activeSession.contextKey !== contextKey &&
+          (!cur || cur.messages.length === 0);
+        if (!updateSession && !updateActive) return state;
+        return {
+          ...(updateSession && cur
+            ? {
+                sessions: {
+                  ...state.sessions,
+                  [sessionId]: { ...cur, contextKey },
+                },
+              }
+            : {}),
+          ...(updateActive && state.activeSession
+            ? {
+                activeSession: { sessionId, contextKey },
+              }
+            : {}),
+        };
+      });
+    },
 
     setActiveSessionForThread: (threadKey, sessionId, contextKey) => {
       set((state) => ({
@@ -212,7 +255,8 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
         return {
           sessions: pruneIdleSessions(
             { ...state.sessions, [sessionId]: nextSession },
-            state.activeSessionByThread
+            state.activeSessionByThread,
+            state.activeSession
           ),
         };
       });
@@ -275,7 +319,8 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
         return {
           sessions: pruneIdleSessions(
             { ...state.sessions, [sessionId]: nextSession },
-            state.activeSessionByThread
+            state.activeSessionByThread,
+            state.activeSession
           ),
           revertBackups: nextBackups,
         };
@@ -491,6 +536,8 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
       resetRuntimeSingletons();
       set({
         sessions: {},
+        activeSession: null,
+        contextMode: "follow",
         activeSessionByThread: {},
         undoneToolCallIds: {},
         proposalDecisions: {},

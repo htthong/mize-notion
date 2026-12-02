@@ -10,10 +10,9 @@ import {
   FileText,
   Loader2,
   RotateCcw,
-  Sparkles,
 } from "lucide-react";
 import { analyzeAssistantMessage, formatConfirmCard } from "@/lib/ai/chat-activity";
-import type { RevertPlan } from "@/lib/ai/chat-revert";
+import { revertPlanSignature, summarizeRevertPlan } from "@/lib/ai/chat-revert";
 import { editorRemote } from "@/lib/editor/editorRemote";
 import { computeLineDiff, diffStats } from "@/lib/pages/diff";
 import type { PageMeta } from "@/lib/pages/types";
@@ -38,9 +37,9 @@ import {
   asResult,
   messageText,
   QUICK_PROMPTS,
-  revertRestoreSignature,
   TASK_QUICK_PROMPTS,
 } from "./chatConstants";
+import type { PendingRevertState } from "./useChatRevert";
 
 export function ChatMessageList({
   messages,
@@ -49,7 +48,7 @@ export function ChatMessageList({
   loadingSession,
   loadErrorSession,
   workspaceView,
-  current,
+  effectivePage,
   pages,
   currentId,
   undone,
@@ -77,12 +76,12 @@ export function ChatMessageList({
     message: string;
   } | null;
   workspaceView: WorkspaceViewKind;
-  current: PageMeta | undefined;
+  effectivePage: PageMeta | undefined;
   pages: Record<string, PageMeta>;
   currentId: string | null;
   undone: Set<string>;
   proposalDecisions: Record<string, ProposalDecision>;
-  pendingRevert: { messageId: string; plan: RevertPlan } | null;
+  pendingRevert: PendingRevertState | null;
   revertingPages: boolean;
   onRetryLoad: (sessionId: string, contextKey: string, messageCount: number) => void;
   onStartNewChat: () => void;
@@ -210,80 +209,57 @@ export function ChatMessageList({
                   loadErrorSession.messageCount
                 )
               }
-              className="rounded-lg bg-zinc-900 px-3 py-1 text-[11px] font-medium text-white transition hover:bg-zinc-800 dark:bg-indigo-500 dark:hover:bg-indigo-400"
+              className="rounded-md bg-zinc-900 px-3 py-1 text-[11px] font-medium text-white transition hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
             >
               Thử tải lại
             </button>
             <button
               type="button"
               onClick={onStartNewChat}
-              className="rounded-lg border border-zinc-200 bg-white px-3 py-1 text-[11px] font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200"
+              className="rounded-md border border-zinc-200 bg-white px-3 py-1 text-[11px] font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200"
             >
               Chat mới
             </button>
           </div>
         </div>
       ) : messages.length === 0 ? (
-        <div className="flex flex-col items-center px-1 pb-2 pt-5 text-center">
-          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500/15 via-violet-500/10 to-purple-500/15 text-indigo-600 ring-1 ring-indigo-500/20 dark:text-indigo-400">
-            <Sparkles className="h-5 w-5" strokeWidth={1.75} />
-          </div>
-          <h3 className="mt-3 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+        <div className="flex flex-col px-1 pb-2 pt-6">
+          <h3 className="text-[14px] font-semibold text-zinc-900 dark:text-zinc-100">
             Mình có thể giúp gì?
           </h3>
-          <p className="mt-1 max-w-[290px] text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+          <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
             {workspaceView === "today" || workspaceView === "calendar"
               ? "Nhắn AI để sắp xếp lịch, dời việc tồn hoặc thêm nhắc hẹn mới."
-              : current
-                ? `Đang đọc ngữ cảnh “${current.title}”. Hỏi hoặc chọn nhanh gợi ý bên dưới.`
+              : effectivePage
+                ? `Đang đọc ngữ cảnh “${effectivePage.title}”. Hỏi hoặc chọn nhanh gợi ý bên dưới.`
                 : "Chọn một trang ở cột bên trái hoặc hỏi về toàn bộ workspace."}
           </p>
-          {workspaceView === "today" || workspaceView === "calendar" ? (
-            <div className="mt-4 grid w-full grid-cols-2 gap-2 text-left">
-              {TASK_QUICK_PROMPTS.map(({ label, hint, prompt, Icon, tint }) => (
+          {(workspaceView === "today" || workspaceView === "calendar" || effectivePage) && (
+            <div className="mt-4 w-full space-y-1 text-left">
+              {(workspaceView === "today" || workspaceView === "calendar"
+                ? TASK_QUICK_PROMPTS
+                : QUICK_PROMPTS
+              ).map(({ label, hint, prompt, Icon }) => (
                 <button
                   key={label}
                   type="button"
                   disabled={busy || loadingSession}
                   onClick={() => onAppendUserMessage(prompt)}
-                  className="group flex flex-col gap-1.5 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-2.5 transition hover:border-indigo-300/80 hover:bg-white hover:shadow-sm active:scale-[0.99] disabled:opacity-50 dark:border-white/[0.08] dark:bg-white/[0.03] dark:hover:border-indigo-500/40 dark:hover:bg-white/[0.06]"
+                  className="group flex w-full items-center gap-2.5 rounded-lg border border-[#eae9e5] bg-[#fafaf8] px-3 py-2 text-left transition hover:border-zinc-300 hover:bg-white active:scale-[0.995] disabled:opacity-50 dark:border-white/[0.08] dark:bg-[#19191d] dark:hover:border-white/[0.2] dark:hover:bg-white/[0.06]"
                 >
-                  <div className={`flex h-6 w-6 items-center justify-center rounded-md ${tint}`}>
-                    <Icon className="h-3.5 w-3.5" strokeWidth={1.85} />
-                  </div>
-                  <div>
-                    <div className="text-[12px] font-medium text-zinc-800 group-hover:text-zinc-950 dark:text-zinc-200 dark:group-hover:text-white">
-                      {label}
-                    </div>
-                    <div className="text-[10.5px] text-zinc-500 dark:text-zinc-400">{hint}</div>
-                  </div>
+                  <Icon
+                    className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-colors group-hover:text-zinc-800 dark:text-zinc-400 dark:group-hover:text-zinc-100"
+                    strokeWidth={1.75}
+                  />
+                  <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-800 group-hover:text-zinc-950 dark:text-zinc-200 dark:group-hover:text-white">
+                    {label}
+                  </span>
+                  <span className="shrink-0 text-[10.5px] text-zinc-400 dark:text-zinc-500">
+                    {hint}
+                  </span>
                 </button>
               ))}
             </div>
-          ) : (
-            current && (
-              <div className="mt-4 grid w-full grid-cols-2 gap-2 text-left">
-                {QUICK_PROMPTS.map(({ label, hint, prompt, Icon, tint }) => (
-                  <button
-                    key={label}
-                    type="button"
-                    disabled={busy || loadingSession}
-                    onClick={() => onAppendUserMessage(prompt)}
-                    className="group flex flex-col gap-1.5 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-2.5 transition hover:border-indigo-300/80 hover:bg-white hover:shadow-sm active:scale-[0.99] disabled:opacity-50 dark:border-white/[0.08] dark:bg-white/[0.03] dark:hover:border-indigo-500/40 dark:hover:bg-white/[0.06]"
-                  >
-                    <div className={`flex h-6 w-6 items-center justify-center rounded-md ${tint}`}>
-                      <Icon className="h-3.5 w-3.5" strokeWidth={1.85} />
-                    </div>
-                    <div>
-                      <div className="text-[12px] font-medium text-zinc-800 group-hover:text-zinc-950 dark:text-zinc-200 dark:group-hover:text-white">
-                        {label}
-                      </div>
-                      <div className="text-[10.5px] text-zinc-500 dark:text-zinc-400">{hint}</div>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )
           )}
         </div>
       ) : null}
@@ -307,7 +283,7 @@ export function ChatMessageList({
                     <RotateCcw className="h-3 w-3" strokeWidth={1.85} />
                   </button>
                 </Tooltip>
-                <div className="flex max-w-[86%] flex-col gap-1.5 rounded-2xl rounded-br-sm bg-zinc-900 px-3.5 py-2.5 text-[13px] leading-relaxed text-white shadow-sm dark:bg-indigo-600">
+                <div className="flex max-w-[86%] flex-col gap-1.5 rounded-xl border border-[#e6e5e0] bg-[#f4f3ef] px-3.5 py-2 text-[13px] leading-[1.6] text-zinc-900 dark:border-white/[0.08] dark:bg-white/[0.065] dark:text-zinc-100">
                   {Array.isArray(m.experimental_attachments) &&
                     m.experimental_attachments.length > 0 && (
                       <div className="flex flex-wrap gap-1.5">
@@ -321,7 +297,7 @@ export function ChatMessageList({
                             return (
                               <div
                                 key={`${att.name ?? "img"}-${attIdx}`}
-                                className="overflow-hidden rounded-lg border border-white/15 bg-black/20"
+                                className="overflow-hidden rounded-lg border border-zinc-200/90 bg-white dark:border-white/[0.1] dark:bg-black/30"
                               >
                                 <img
                                   src={att.url}
@@ -329,7 +305,7 @@ export function ChatMessageList({
                                   className="max-h-40 max-w-full object-contain"
                                 />
                                 {att.name && (
-                                  <p className="truncate px-1.5 py-0.5 text-[10px] text-white/80">
+                                  <p className="truncate px-1.5 py-0.5 text-[10px] text-zinc-600 dark:text-zinc-300">
                                     {att.name}
                                   </p>
                                 )}
@@ -339,7 +315,7 @@ export function ChatMessageList({
                           return (
                             <span
                               key={`${att.name ?? "file"}-${attIdx}`}
-                              className="inline-flex max-w-full items-center gap-1 rounded-md bg-white/15 px-2 py-0.5 text-[11px] text-white/95"
+                              className="inline-flex max-w-full items-center gap-1 rounded border border-zinc-200/80 bg-white px-2 py-0.5 text-[11px] text-zinc-700 dark:border-white/[0.1] dark:bg-white/[0.08] dark:text-zinc-200"
                             >
                               <FileText className="h-3 w-3 shrink-0" strokeWidth={1.75} />
                               <span className="truncate">{att.name ?? "Tệp đính kèm"}</span>
@@ -351,59 +327,67 @@ export function ChatMessageList({
                   {messageText(m) && <p className="whitespace-pre-wrap">{messageText(m)}</p>}
                 </div>
               </div>
-              {pendingRevert?.messageId === m.id && (
-                <div
-                  role="group"
-                  aria-label="Xác nhận quay lại tin nhắn"
-                  className="w-full max-w-[94%] rounded-xl border border-amber-200/90 bg-amber-50/85 p-2.5 text-xs text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-100"
-                >
-                  <p className="font-medium leading-snug">
-                    Sau tin nhắn này AI đã sửa {pendingRevert.plan.pageRestores.length} trang (
-                    {pendingRevert.plan.pageRestores
-                      .map((r) => r.pageTitle ?? pages[r.pageId]?.title ?? r.pageId)
-                      .join(", ")}
-                    ). Bạn muốn xử lý thế nào?
-                  </p>
-                  <div className="mt-2 flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      disabled={revertingPages}
-                      onClick={() =>
-                        onExecuteRevert(
-                          pendingRevert.messageId,
-                          true,
-                          revertRestoreSignature(pendingRevert.plan)
-                        )
-                      }
-                      className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-amber-700 disabled:opacity-50"
-                    >
-                      {revertingPages ? "Đang hoàn tác…" : "Hoàn tác cả trang & chat"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={revertingPages}
-                      onClick={() =>
-                        onExecuteRevert(
-                          pendingRevert.messageId,
-                          false,
-                          revertRestoreSignature(pendingRevert.plan)
-                        )
-                      }
-                      className="rounded-lg border border-amber-300/90 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-amber-900 transition hover:bg-white disabled:opacity-50 dark:border-amber-700/60 dark:bg-white/[0.06] dark:text-amber-100"
-                    >
-                      Chỉ quay lại chat
-                    </button>
-                    <button
-                      type="button"
-                      disabled={revertingPages}
-                      onClick={onCancelRevert}
-                      className="rounded-lg px-2 py-1 text-[11px] text-zinc-600 transition hover:bg-black/5 dark:text-zinc-300 dark:hover:bg-white/[0.06]"
-                    >
-                      Hủy
-                    </button>
+              {pendingRevert?.messageId === m.id && (() => {
+                const summaryGroups = summarizeRevertPlan(pendingRevert.plan, pages);
+                const sig = revertPlanSignature(pendingRevert.plan);
+                return (
+                  <div
+                    role="group"
+                    aria-label="Xác nhận quay lại tin nhắn"
+                    className="w-full max-w-[94%] rounded-lg border border-zinc-200/90 border-l-2 border-l-amber-500 bg-[#fafaf8] p-2.5 text-xs text-zinc-900 dark:border-white/[0.09] dark:border-l-amber-500 dark:bg-[#19191d] dark:text-zinc-100"
+                  >
+                    <p className="font-medium leading-snug">
+                      Sau tin nhắn này AI đã thực hiện các thay đổi sau:
+                    </p>
+                    <ul className="mt-1.5 space-y-0.5 text-[11px] text-zinc-600 dark:text-zinc-300">
+                      {summaryGroups.map((group) => (
+                        <li key={group.key}>
+                          <span className="font-semibold text-zinc-800 dark:text-zinc-100">
+                            {group.label}:
+                          </span>{" "}
+                          <span>{group.items.slice(0, 3).join(", ")}</span>
+                          {group.items.length > 3 ? ` (+${group.items.length - 3})` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                    {pendingRevert.manuallyEditedPages.length > 0 && (
+                      <p className="mt-1.5 rounded border border-amber-300/70 bg-amber-50/80 px-2 py-1 text-[11px] font-medium text-amber-900 dark:border-amber-700/50 dark:bg-amber-950/40 dark:text-amber-200">
+                        Lưu ý: {pendingRevert.manuallyEditedPages.join(", ")} có chỉnh sửa thủ công sau phản hồi AI (bấm Khôi phục nếu cần).
+                      </p>
+                    )}
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        disabled={revertingPages}
+                        onClick={() =>
+                          onExecuteRevert(pendingRevert.messageId, true, sig)
+                        }
+                        className="rounded-md bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
+                      >
+                        {revertingPages ? "Đang hoàn tác…" : "Hoàn tác tất cả thay đổi & chat"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={revertingPages}
+                        onClick={() =>
+                          onExecuteRevert(pendingRevert.messageId, false, sig)
+                        }
+                        className="rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-transparent dark:text-zinc-300 dark:hover:bg-white/[0.06]"
+                      >
+                        Chỉ quay lại chat
+                      </button>
+                      <button
+                        type="button"
+                        disabled={revertingPages}
+                        onClick={onCancelRevert}
+                        className="rounded-md px-2 py-1 text-[11px] text-zinc-600 transition hover:bg-black/5 dark:text-zinc-300 dark:hover:bg-white/[0.06]"
+                      >
+                        Hủy
+                      </button>
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
           ) : (
             (() => {
@@ -412,64 +396,60 @@ export function ChatMessageList({
               const isActivityExpanded = expandedActivities.has(m.id);
 
               return (
-                <div key={m.id} className="flex animate-fade-in items-start gap-2.5">
-                  <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500/15 to-violet-500/20 text-indigo-600 ring-1 ring-indigo-500/20 dark:text-indigo-400">
-                    <Sparkles className="h-3 w-3" strokeWidth={2} />
-                  </div>
-                  <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                    {activity.hasActivity && (
-                      <div>
-                        <button
-                          type="button"
-                          onClick={() => toggleActivity(m.id)}
-                          aria-expanded={isActivityExpanded}
-                          aria-label="Chi tiết các bước thực hiện của AI"
-                          className={`flex w-full items-center gap-2 rounded-xl border px-2.5 py-1.5 text-left text-xs transition ${
-                            activity.isActivityRunning
-                              ? "border-indigo-200/90 bg-indigo-50/75 text-indigo-800 hover:bg-indigo-100/70 dark:border-indigo-500/35 dark:bg-indigo-500/10 dark:text-indigo-200 dark:hover:bg-indigo-500/15"
-                              : activity.errorCount > 0 || activity.hasInterrupted
-                                ? "border-amber-200/90 bg-amber-50/60 text-amber-900 hover:bg-amber-100/60 dark:border-amber-800/50 dark:bg-amber-950/30 dark:text-amber-200 dark:hover:bg-amber-950/45"
-                                : "border-zinc-200/80 bg-zinc-50/80 text-zinc-600 hover:bg-zinc-100/80 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-300 dark:hover:bg-white/[0.06]"
-                          }`}
-                        >
-                          {activity.isActivityRunning ? (
-                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-indigo-600 dark:text-indigo-400" />
-                          ) : activity.errorCount > 0 || activity.hasInterrupted ? (
-                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                          ) : (
-                            <Check
-                              className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
-                              strokeWidth={2.2}
-                            />
-                          )}
-                          <span className="min-w-0 flex-1 truncate font-medium">
-                            {activity.latestActionLabel}
-                          </span>
-                          <span className="shrink-0 rounded-full bg-black/[0.06] px-1.5 py-0.5 text-[10px] font-medium dark:bg-white/[0.08]">
-                            {activity.groups.length} bước
-                          </span>
-                          {isActivityExpanded ? (
-                            <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-65" />
-                          ) : (
-                            <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-65" />
-                          )}
-                        </button>
+                <div key={m.id} className="flex animate-fade-in flex-col gap-2">
+                  {activity.hasActivity && (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => toggleActivity(m.id)}
+                        aria-expanded={isActivityExpanded}
+                        aria-label="Chi tiết các bước thực hiện của AI"
+                        className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition ${
+                          activity.isActivityRunning
+                            ? "border-zinc-300/90 bg-[#f7f7f5] text-zinc-800 hover:bg-zinc-100 dark:border-white/[0.14] dark:bg-white/[0.06] dark:text-zinc-100 dark:hover:bg-white/[0.09]"
+                            : activity.errorCount > 0 || activity.hasInterrupted
+                              ? "border-zinc-200/90 border-l-2 border-l-amber-500 bg-[#fafaf8] text-amber-900 hover:bg-zinc-100/70 dark:border-white/[0.08] dark:border-l-amber-500 dark:bg-[#19191d] dark:text-amber-200"
+                              : "border-zinc-200/80 bg-[#fafaf8] text-zinc-600 hover:bg-zinc-100/80 dark:border-white/[0.08] dark:bg-[#19191d] dark:text-zinc-300 dark:hover:bg-white/[0.06]"
+                        }`}
+                      >
+                        {activity.isActivityRunning ? (
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-zinc-600 dark:text-zinc-300" />
+                        ) : activity.errorCount > 0 || activity.hasInterrupted ? (
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                        ) : (
+                          <Check
+                            className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                            strokeWidth={2.2}
+                          />
+                        )}
+                        <span className="min-w-0 flex-1 truncate font-medium">
+                          {activity.latestActionLabel}
+                        </span>
+                        <span className="shrink-0 rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] font-medium dark:bg-white/[0.08]">
+                          {activity.groups.length} bước
+                        </span>
+                        {isActivityExpanded ? (
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-65" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-65" />
+                        )}
+                      </button>
 
-                        {isActivityExpanded && (
-                          <div className="mt-1.5 max-h-72 space-y-2.5 overflow-y-auto rounded-xl border border-zinc-200/80 bg-white/85 p-2.5 text-xs shadow-soft dark:border-white/[0.08] dark:bg-white/[0.03]">
-                            {activity.groups.map((group) => (
-                              <div key={group.key} className="space-y-1">
-                                <div className="flex items-center gap-1.5 font-medium text-zinc-800 dark:text-zinc-200">
-                                  {group.hasRunning ? (
-                                    <Loader2 className="h-3 w-3 shrink-0 animate-spin text-indigo-500" />
-                                  ) : group.errorCount > 0 || group.hasInterrupted ? (
-                                    <AlertTriangle className="h-3 w-3 shrink-0 text-amber-500" />
-                                  ) : (
-                                    <Check
-                                      className="h-3 w-3 shrink-0 text-emerald-500"
-                                      strokeWidth={2.2}
-                                    />
-                                  )}
+                      {isActivityExpanded && (
+                        <div className="mt-1.5 max-h-72 space-y-2.5 overflow-y-auto rounded-lg border border-zinc-200/90 bg-[#fafaf8] p-2.5 text-xs dark:border-white/[0.08] dark:bg-[#19191d]">
+                          {activity.groups.map((group) => (
+                            <div key={group.key} className="space-y-1">
+                              <div className="flex items-center gap-1.5 font-medium text-zinc-800 dark:text-zinc-200">
+                                {group.hasRunning ? (
+                                  <Loader2 className="h-3 w-3 shrink-0 animate-spin text-zinc-500 dark:text-zinc-400" />
+                                ) : group.errorCount > 0 || group.hasInterrupted ? (
+                                  <AlertTriangle className="h-3 w-3 shrink-0 text-amber-500" />
+                                ) : (
+                                  <Check
+                                    className="h-3 w-3 shrink-0 text-emerald-500"
+                                    strokeWidth={2.2}
+                                  />
+                                )}
                                   <span className="min-w-0 flex-1 truncate">
                                     {group.hasRunning ? group.activeTitle : group.title}
                                   </span>
@@ -558,12 +538,12 @@ export function ChatMessageList({
                       return (
                         <div
                           key={`${inv.toolCallId}-confirm-${i}`}
-                          className="rounded-xl border border-amber-200/90 bg-amber-50/75 p-3 text-xs dark:border-amber-900/60 dark:bg-amber-950/35"
+                          className="rounded-lg border border-zinc-200/90 border-l-2 border-l-amber-500 bg-[#fafaf8] p-3 text-xs dark:border-white/[0.09] dark:border-l-amber-500 dark:bg-[#19191d]"
                           role="group"
                           aria-label="Xác nhận thao tác"
                         >
-                          <div className="flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-200">
-                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                          <div className="flex items-center gap-1.5 font-semibold text-zinc-900 dark:text-zinc-100">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" strokeWidth={1.75} />
                             <span>Cần xác nhận: {confirmInfo.summary}</span>
                           </div>
                           {confirmInfo.rows.length > 0 && (
@@ -582,7 +562,7 @@ export function ChatMessageList({
                               onClick={() =>
                                 onAppendUserMessage(`Xác nhận thực hiện: ${confirmInfo.summary}.`)
                               }
-                              className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-medium text-white transition hover:bg-amber-600 disabled:opacity-50"
+                              className="rounded-md bg-zinc-900 px-3 py-1 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
                             >
                               Xác nhận
                             </button>
@@ -592,7 +572,7 @@ export function ChatMessageList({
                               onClick={() =>
                                 onAppendUserMessage("Hủy bỏ, không thực hiện thao tác đó.")
                               }
-                              className="rounded-lg border border-zinc-200 bg-white/80 px-3 py-1 text-xs text-zinc-700 transition hover:bg-white disabled:opacity-50 dark:border-white/[0.1] dark:bg-transparent dark:text-zinc-300"
+                              className="rounded-md border border-zinc-200 bg-white px-3 py-1 text-xs text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-transparent dark:text-zinc-300"
                             >
                               Hủy
                             </button>
@@ -633,7 +613,7 @@ export function ChatMessageList({
                       return (
                         <div
                           key={`${inv.toolCallId}-mut-${i}`}
-                          className="rounded-xl border border-zinc-200/80 bg-white px-3 py-2 text-xs shadow-soft dark:border-white/[0.08] dark:bg-white/[0.04]"
+                          className="rounded-lg border border-zinc-200/90 bg-[#fafaf8] px-3 py-2 text-xs dark:border-white/[0.09] dark:bg-[#19191d]"
                           role="group"
                           aria-label={isDocSave ? "Kết quả lưu ảnh tài liệu" : "Kết quả cập nhật"}
                         >
@@ -667,7 +647,7 @@ export function ChatMessageList({
                               <button
                                 type="button"
                                 onClick={() => toggleDiff(undoneKey)}
-                                className="font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                                className="font-medium text-zinc-600 hover:text-zinc-900 hover:underline dark:text-zinc-300 dark:hover:text-white"
                               >
                                 {showDiff ? "Ẩn diff" : "Xem diff"}
                               </button>
@@ -683,7 +663,7 @@ export function ChatMessageList({
                             )}
                           </div>
                           {showDiff && (
-                            <div className="mt-2 max-h-48 overflow-auto rounded-lg border border-zinc-200/80 bg-zinc-50 p-1.5 font-mono text-[11px] leading-relaxed dark:border-white/[0.08] dark:bg-[#0c0c0e]">
+                            <div className="mt-2 max-h-48 overflow-auto rounded-md border border-zinc-200/80 bg-white p-1.5 font-mono text-[11px] leading-relaxed dark:border-white/[0.08] dark:bg-[#101013]">
                               {diffLines
                                 .filter((l) => l.kind !== "same")
                                 .map((l, diffIdx) => (
@@ -766,28 +746,34 @@ export function ChatMessageList({
                     {activity.finalTextParts.map((tp) => {
                       const isCopied = copiedKey === tp.key;
                       return (
-                        <div
-                          key={tp.key}
-                          className="group relative rounded-2xl rounded-tl-sm border border-zinc-200/75 bg-zinc-50/75 px-3.5 py-2.5 pr-8 text-[13px] leading-[1.6] text-zinc-800 dark:border-white/[0.07] dark:bg-white/[0.04] dark:text-zinc-100"
-                        >
-                          <ChatMarkdown text={tp.text} onOpenPage={openPageFromChat} />
-                          <button
-                            type="button"
-                            onClick={() => copyPartText(tp.key, tp.text)}
-                            aria-label="Sao chép"
-                            title="Sao chép"
-                            className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 opacity-0 transition hover:bg-zinc-200/70 hover:text-zinc-700 group-hover:opacity-100 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200"
-                          >
-                            {isCopied ? (
-                              <Check className="h-3 w-3 text-emerald-500" strokeWidth={2.25} />
-                            ) : (
-                              <Copy className="h-3 w-3" strokeWidth={1.85} />
-                            )}
-                          </button>
+                        <div key={tp.key} className="group space-y-1">
+                          <div className="text-[13.5px] leading-[1.68] text-zinc-800 dark:text-zinc-200">
+                            <ChatMarkdown text={tp.text} onOpenPage={openPageFromChat} />
+                          </div>
+                          <div className="flex items-center gap-1 pt-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+                            <button
+                              type="button"
+                              onClick={() => copyPartText(tp.key, tp.text)}
+                              aria-label="Sao chép"
+                              title="Sao chép"
+                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:text-zinc-500 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200"
+                            >
+                              {isCopied ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" strokeWidth={2.25} />
+                                  <span>Đã chép</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" strokeWidth={1.85} />
+                                  <span>Sao chép</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
                         </div>
                       );
                     })}
-                  </div>
                 </div>
               );
             })()
@@ -802,11 +788,9 @@ export function ChatMessageList({
             analyzeAssistantMessage(lastMsg, true).isActivityRunning;
           if (lastActivitySpinning) return null;
           return (
-            <div className="flex items-center gap-2.5 text-xs text-zinc-500 dark:text-zinc-400">
-              <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500/15 to-violet-500/20 text-indigo-600 ring-1 ring-indigo-500/20 dark:text-indigo-400">
-                <Sparkles className="h-3 w-3 animate-pulse" strokeWidth={2} />
-              </div>
-              <span>AI đang xử lý phản hồi…</span>
+            <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-500 dark:text-zinc-400" />
+              <span>Đang trả lời…</span>
             </div>
           );
         })()}

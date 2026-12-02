@@ -124,7 +124,7 @@ export function ShellMobileLayout({
             aria-current={mobileTab === tab.id ? "page" : undefined}
             className={`min-h-[44px] py-2 font-medium transition ${
               mobileTab === tab.id
-                ? "text-indigo-600 dark:text-indigo-400"
+                ? "font-semibold text-zinc-900 dark:text-zinc-100"
                 : "text-zinc-500 dark:text-zinc-400"
             }`}
           >

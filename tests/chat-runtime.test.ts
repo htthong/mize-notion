@@ -976,6 +976,8 @@ describe("computeRevertPlan pure revert helper", () => {
       removedMessages: msgs.slice(0, 2),
       restoredInput: "Hỏi ban đầu",
       pageRestores: [],
+      actions: [],
+      hasMutations: false,
     });
 
     const planWithEdits = computeRevertPlan(msgs, 2);
@@ -1199,5 +1201,60 @@ describe("computeRevertPlan pure revert helper", () => {
     expect(Object.keys(restored.proposalDecisions)).toHaveLength(100);
     expect(restored.proposalDecisions["d_0"]).toBeUndefined();
     expect(restored.proposalDecisions["d_104"]).toEqual({ status: "accepted", appliedCount: 104 });
+  });
+
+  it("pins global activeSession against idle eviction and clears it when session is deleted", async () => {
+    createFakeChatBackend();
+    const runtime = useChatRuntime.getState();
+
+    runtime.ensureSession("global-active", "__none__", { hydrated: true });
+    runtime.setActiveSession("global-active", "__none__");
+    expect(useChatRuntime.getState().activeSession).toEqual({
+      sessionId: "global-active",
+      contextKey: "__none__",
+    });
+
+    let tick = 2000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => ++tick);
+    try {
+      for (let i = 0; i < MAX_CACHED_IDLE_SESSIONS + 5; i++) {
+        useChatRuntime.getState().ensureSession(`other-${i}`, `p-${i}`, { hydrated: true });
+      }
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    expect(useChatRuntime.getState().sessions["global-active"]).toBeDefined();
+
+    await useChatRuntime.getState().deleteSessionRuntime("global-active");
+    expect(useChatRuntime.getState().activeSession).toBeNull();
+  });
+
+  it("persists contextMode across remounts and syncs empty session contextKey before first send", () => {
+    createFakeChatBackend();
+    const runtime = useChatRuntime.getState();
+
+    expect(useChatRuntime.getState().contextMode).toBe("follow");
+    runtime.setContextMode("workspace");
+    expect(useChatRuntime.getState().contextMode).toBe("workspace");
+
+    runtime.ensureSession("empty-sess", "page-a", { hydrated: true, messages: [] });
+    runtime.setActiveSession("empty-sess", "page-a");
+    runtime.syncEmptySessionContext("empty-sess", "page-b");
+
+    expect(useChatRuntime.getState().sessions["empty-sess"]?.contextKey).toBe("page-b");
+    expect(useChatRuntime.getState().activeSession).toEqual({
+      sessionId: "empty-sess",
+      contextKey: "page-b",
+    });
+
+    // Non-empty session must keep its original contextKey when syncEmptySessionContext is called
+    runtime.ensureSession("non-empty-sess", "page-a", {
+      hydrated: true,
+      force: true,
+      messages: [{ id: "u1", role: "user", content: "Đã gửi" }],
+    });
+    runtime.syncEmptySessionContext("non-empty-sess", "page-c");
+    expect(useChatRuntime.getState().sessions["non-empty-sess"]?.contextKey).toBe("page-a");
   });
 });

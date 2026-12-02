@@ -243,23 +243,23 @@ export function ContentDiffProposalCard({
     <div
       role="group"
       aria-label="Đề xuất chỉnh sửa trang"
-      className="rounded-xl border border-indigo-200/80 bg-white p-3 text-xs shadow-soft dark:border-indigo-500/30 dark:bg-white/[0.04]"
+      className="rounded-lg border border-zinc-200/90 bg-[#fafaf8] p-3 text-xs dark:border-white/[0.09] dark:bg-[#19191d]"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10.5px] font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
-            <FileText className="h-3 w-3" strokeWidth={1.75} />
+          <span className="inline-flex shrink-0 items-center gap-1 rounded border border-zinc-200/80 bg-white px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-700 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-zinc-200">
+            <FileText className="h-3 w-3 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />
             <span>Đề xuất sửa trang</span>
           </span>
           {proposal.allowDropCards === true && (
-            <span className="shrink-0 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+            <span className="shrink-0 rounded border border-amber-300/80 bg-amber-50/90 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200">
               Có gỡ thẻ trang con
             </span>
           )}
           <button
             type="button"
             onClick={() => onOpenPage(proposal.pageId)}
-            className="inline-flex min-w-0 items-center gap-0.5 truncate font-semibold text-zinc-900 hover:text-indigo-600 hover:underline dark:text-zinc-100 dark:hover:text-indigo-400"
+            className="inline-flex min-w-0 items-center gap-0.5 truncate font-semibold text-zinc-900 hover:text-zinc-950 hover:underline dark:text-zinc-100 dark:hover:text-white"
           >
             <span className="truncate">{title}</span>
             <ArrowUpRight className="h-3 w-3 shrink-0 opacity-60" />
@@ -275,7 +275,7 @@ export function ContentDiffProposalCard({
             <button
               type="button"
               onClick={() => setExpandedDiff((v) => !v)}
-              className="font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+              className="font-medium text-zinc-600 hover:text-zinc-900 hover:underline dark:text-zinc-300 dark:hover:text-white"
             >
               {expandedDiff ? "Ẩn diff" : "Xem diff"}
             </button>
@@ -286,11 +286,11 @@ export function ContentDiffProposalCard({
       {expandedDiff && (
         <div className="mt-2">
           {changedLines.length === 0 ? (
-            <p className="rounded-lg border border-zinc-200/70 bg-zinc-50 px-2 py-1.5 text-[11px] text-zinc-500 dark:border-white/[0.08] dark:bg-[#0c0c0e] dark:text-zinc-400">
+            <p className="rounded-md border border-zinc-200/70 bg-white px-2 py-1.5 text-[11px] text-zinc-500 dark:border-white/[0.08] dark:bg-[#101013] dark:text-zinc-400">
               Không có dòng nội dung thay đổi.
             </p>
           ) : (
-            <div className="max-h-56 overflow-auto rounded-lg border border-zinc-200/80 bg-zinc-50 p-1.5 font-mono text-[11px] leading-relaxed dark:border-white/[0.08] dark:bg-[#0c0c0e]">
+            <div className="max-h-56 overflow-auto rounded-md border border-zinc-200/80 bg-white p-1.5 font-mono text-[11px] leading-relaxed dark:border-white/[0.08] dark:bg-[#101013]">
               {visibleChangedLines.map((l, idx) => (
                 <div
                   key={idx}
@@ -311,7 +311,7 @@ export function ContentDiffProposalCard({
             <button
               type="button"
               onClick={() => setShowFullDiff((v) => !v)}
-              className="mt-1 text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+              className="mt-1 text-[11px] font-medium text-zinc-600 hover:text-zinc-900 hover:underline dark:text-zinc-300 dark:hover:text-white"
             >
               {showFullDiff
                 ? `Thu gọn (${PREVIEW_CHANGED_LINE_LIMIT} dòng đầu)`
@@ -327,14 +327,14 @@ export function ContentDiffProposalCard({
         </p>
       )}
 
-      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 pt-2 dark:border-white/[0.07]">
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200/70 pt-2 dark:border-white/[0.07]">
         {isPending && (
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               disabled={busy || inFlight}
               onClick={() => void handleAccept()}
-              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-indigo-700 disabled:opacity-45"
+              className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-3 py-1 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-45 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
             >
               <Check className="h-3 w-3" strokeWidth={2} />
               <span>{inFlight ? "Đang áp dụng…" : "Chấp nhận"}</span>
@@ -343,7 +343,7 @@ export function ContentDiffProposalCard({
               type="button"
               disabled={busy || inFlight}
               onClick={onReject}
-              className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-45 dark:border-white/[0.1] dark:bg-transparent dark:text-zinc-300 dark:hover:bg-white/[0.06]"
+              className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-xs text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-45 dark:border-white/[0.1] dark:bg-transparent dark:text-zinc-300 dark:hover:bg-white/[0.06]"
             >
               <X className="h-3 w-3" strokeWidth={2} />
               <span>Từ chối</span>

@@ -4,6 +4,7 @@ import {
 } from "@/src/client";
 import type { TaskItem } from "@/src/client/MizeClient";
 import { deleteSession, saveSessionMessages } from "@/lib/ai/chat-history";
+import type { RedoRevertStep } from "@/lib/ai/chat-revert";
 
 export type ChatRunStatus = "ready" | "submitted" | "streaming" | "error";
 
@@ -44,7 +45,11 @@ export interface RevertBackup {
   sessionId: string;
   contextKey: string;
   previousMessages: ChatUiMessage[];
-  pageRestores?: { pageId: string; afterBody: string; toolCallIds: string[] }[];
+  redoSteps?: RedoRevertStep[];
+  revertedToolCallIds?: string[];
+  prevProposalDecisions?: Record<string, ProposalDecision>;
+  warnings?: string[];
+  cleanedAssetsCount?: number;
 }
 
 export interface SummaryChangeEntry {
@@ -246,9 +251,13 @@ export function hasActiveAiStreams(sessions: Record<string, SessionRuntime>): bo
 
 export function pruneIdleSessions(
   sessions: Record<string, SessionRuntime>,
-  activeByThread: Record<string, { sessionId: string; contextKey: string }>
+  activeByThread: Record<string, { sessionId: string; contextKey: string }>,
+  activeSession: { sessionId: string; contextKey: string } | null = null
 ): Record<string, SessionRuntime> {
   const pinnedIds = new Set(Object.values(activeByThread).map((v) => v.sessionId));
+  if (activeSession?.sessionId) {
+    pinnedIds.add(activeSession.sessionId);
+  }
   const evictable = Object.values(sessions)
     .filter((s) => !isRunningStatus(s.status) && !pinnedIds.has(s.sessionId))
     .sort((a, b) => a.lastTouchedAt - b.lastTouchedAt);
@@ -291,6 +300,7 @@ export function recordSummaryChange(
 export function stripSessionFromState(
   state: {
     sessions: Record<string, SessionRuntime>;
+    activeSession: { sessionId: string; contextKey: string } | null;
     activeSessionByThread: Record<string, { sessionId: string; contextKey: string }>;
     revertBackups: Record<string, RevertBackup>;
   },
@@ -298,6 +308,8 @@ export function stripSessionFromState(
 ) {
   const nextSessions = { ...state.sessions };
   delete nextSessions[sessionId];
+  const nextActiveSession =
+    state.activeSession?.sessionId === sessionId ? null : state.activeSession;
   const nextActiveByThread: Record<string, { sessionId: string; contextKey: string }> = {};
   for (const [k, v] of Object.entries(state.activeSessionByThread)) {
     if (v.sessionId !== sessionId) {
@@ -308,6 +320,7 @@ export function stripSessionFromState(
   delete nextRevertBackups[sessionId];
   return {
     sessions: nextSessions,
+    activeSession: nextActiveSession,
     activeSessionByThread: nextActiveByThread,
     revertBackups: nextRevertBackups,
   };

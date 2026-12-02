@@ -30,22 +30,24 @@ function HistorySessionRow({
       <button
         type="button"
         onClick={() => onSelect(summary)}
-        className={`flex w-full flex-col gap-1 rounded-xl border px-3 py-2 pr-8 text-left transition ${
+        className={`flex w-full flex-col gap-1 rounded-lg border px-3 py-2 pr-8 text-left transition ${
           isActive
-            ? "border-indigo-300/90 bg-indigo-50/70 dark:border-indigo-500/40 dark:bg-indigo-500/12"
+            ? "border-zinc-300/90 bg-[#f7f7f5] dark:border-white/[0.14] dark:bg-white/[0.06]"
             : "border-transparent hover:border-zinc-200/80 hover:bg-zinc-50 dark:hover:border-white/[0.07] dark:hover:bg-white/[0.04]"
         }`}
       >
         <div className="flex items-center gap-1.5">
           <span
             className={`min-w-0 truncate text-[12.5px] font-medium ${
-              isActive ? "text-indigo-900 dark:text-indigo-200" : "text-zinc-800 dark:text-zinc-200"
+              isActive
+                ? "font-semibold text-zinc-950 dark:text-white"
+                : "text-zinc-800 dark:text-zinc-200"
             }`}
           >
             {summary.title}
           </span>
           {rowStreaming && (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-zinc-200/80 px-1.5 py-0.5 text-[10px] font-medium text-zinc-700 dark:bg-white/[0.1] dark:text-zinc-200">
               <Loader2 className="h-2.5 w-2.5 animate-spin" />
               Đang trả lời
             </span>
@@ -114,13 +116,13 @@ export function ChatHistoryDrawer({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" aria-label="Lịch sử trò chuyện">
-      <div className="shrink-0 space-y-2 border-b border-zinc-200/70 bg-zinc-50/40 px-3 py-2.5 dark:border-white/[0.06] dark:bg-white/[0.015]">
+      <div className="shrink-0 space-y-2 border-b border-[#eae9e5] bg-[#fafaf8] px-3 py-2.5 dark:border-white/[0.08] dark:bg-[#19191d]">
         <div className="flex items-center justify-between gap-2">
-          <div className="inline-flex rounded-lg bg-zinc-200/70 p-0.5 dark:bg-white/[0.06]">
+          <div className="inline-flex rounded-md bg-zinc-200/70 p-0.5 dark:bg-white/[0.06]">
             <button
               type="button"
               onClick={() => onChangeScope("page")}
-              className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+              className={`rounded px-2.5 py-1 text-[11px] font-medium transition ${
                 historyScope === "page"
                   ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-100"
                   : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
@@ -131,7 +133,7 @@ export function ChatHistoryDrawer({
             <button
               type="button"
               onClick={() => onChangeScope("all")}
-              className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+              className={`rounded px-2.5 py-1 text-[11px] font-medium transition ${
                 historyScope === "all"
                   ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-100"
                   : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
@@ -143,7 +145,7 @@ export function ChatHistoryDrawer({
           <button
             type="button"
             onClick={onStartNewChat}
-            className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-zinc-800 dark:bg-indigo-500 dark:hover:bg-indigo-400"
+            className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
           >
             <Plus className="h-3 w-3" strokeWidth={2} />
             Chat mới
@@ -161,7 +163,7 @@ export function ChatHistoryDrawer({
             onChange={(e) => setHistoryQuery(e.target.value)}
             placeholder="Tìm cuộc trò chuyện…"
             aria-label="Tìm cuộc trò chuyện"
-            className="w-full rounded-lg border border-zinc-200/90 bg-white py-1.5 pl-8 pr-2.5 text-xs text-zinc-800 outline-none transition placeholder:text-zinc-400 focus:border-indigo-400 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-100 dark:placeholder:text-zinc-500"
+            className="w-full rounded-md border border-zinc-200/90 bg-white py-1.5 pl-8 pr-2.5 text-xs text-zinc-800 outline-none transition placeholder:text-zinc-400 focus:border-zinc-400 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-white/[0.24]"
           />
         </div>
       </div>

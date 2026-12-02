@@ -730,6 +730,9 @@ async fn ai_tools_enforce_guards_and_full_lifecycle() {
     .await;
     assert_eq!(r_title["title"], "Marketing V2");
     assert_eq!(r_title["folder"], child.folder);
+    assert_eq!(r_title["prevTitle"], "Marketing");
+    assert_eq!(r_title["prevFolder"], child.folder);
+    assert_eq!(r_title["renameFolder"], false);
 
     let r_preview = execute_tool(
         &ws,
@@ -738,6 +741,18 @@ async fn ai_tools_enforce_guards_and_full_lifecycle() {
     )
     .await;
     assert_eq!(r_preview["needsConfirm"], true);
+
+    let r_folder = execute_tool(
+        &ws,
+        "renamePage",
+        json!({ "id": child.id, "title": "Marketing Moi", "renameFolder": true, "confirm": true }),
+    )
+    .await;
+    assert_eq!(r_folder["title"], "Marketing Moi");
+    assert_eq!(r_folder["prevTitle"], "Marketing V2");
+    assert_eq!(r_folder["prevFolder"], child.folder);
+    assert_eq!(r_folder["renameFolder"], true);
+    assert_ne!(r_folder["folder"], child.folder);
 
     // movePage requires confirm and rejects cycles
     let move_cycle = execute_tool(
@@ -763,6 +778,7 @@ async fn ai_tools_enforce_guards_and_full_lifecycle() {
     )
     .await;
     assert_eq!(moved["parentId"], "root");
+    assert_eq!(moved["prevParentId"], parent.id);
 
     // moveToTrash needs confirm, then restorePage runs immediately
     let trash_preview = execute_tool(&ws, "moveToTrash", json!({ "id": child.id })).await;
