@@ -8,7 +8,6 @@ export const MAX_PROD_LOC = 1000;
 export const LEGACY_HOTSPOT_CEILINGS = {
   "components/Chat.tsx": 2450,
   "components/Editor.tsx": 2000,
-  "components/Shell.tsx": 1320,
 };
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".rs"]);
