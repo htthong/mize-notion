@@ -1,6 +1,7 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  LEGACY_HOTSPOT_CEILINGS,
   checkFileContent,
   runArchGuardrails,
   stripRustTestSection,
@@ -146,6 +147,47 @@ describe("check-arch-guardrails", () => {
       "\n"
     );
     expect(checkFileContent("components/Small.tsx", okFile)).toEqual([]);
+  });
+
+  it("keeps LEGACY_HOTSPOT_CEILINGS empty and enforces fan-out & lib purity", () => {
+    expect(LEGACY_HOTSPOT_CEILINGS).toEqual({});
+
+    const sixteenImports = [
+      ...Array.from({ length: 16 }, (_, idx) => `import { fn${idx} } from "@/lib/mod${idx}";`),
+      'import type { OnlyType } from "@/lib/onlyType";',
+      'import { externalOnly } from "lucide-react";',
+      "export function HeavyComponent() { return null; }",
+    ].join("\n");
+    expect(checkFileContent("components/Heavy.tsx", sixteenImports).map((v) => v.rule)).toContain(
+      "coupling-fan-out-budget"
+    );
+
+    const fifteenWithDuplicatesAndTypes = [
+      ...Array.from({ length: 15 }, (_, idx) => `import { fn${idx} } from "@/lib/mod${idx}";`),
+      'import { extra } from "@/lib/mod0";',
+      'import type { TypeA } from "@/lib/typeA";',
+      "import {\n  type TypeB,\n  type TypeC,\n} from \"@/lib/typeB\";",
+      'import { Sparkles } from "lucide-react";',
+      "export function CleanComponent() { return null; }",
+    ].join("\n");
+    expect(checkFileContent("components/Clean.tsx", fifteenWithDuplicatesAndTypes)).toEqual([]);
+
+    const badLibRuntime = [
+      'import { getMizeClient } from "@/src/client";',
+      "export function callClient() { return getMizeClient(); }",
+    ].join("\n");
+    expect(checkFileContent("lib/sample.ts", badLibRuntime).map((v) => v.rule)).toEqual([
+      "fe-lib-runtime-purity",
+    ]);
+
+    const goodLibTypesOnly = [
+      'import type { PageMeta } from "@/src/client";',
+      "import {\n  type ChatUiMessage,\n  type TaskItem,\n} from \"@/src/client/MizeClient\";",
+      "export function pureHelper(p: PageMeta) { return p; }",
+    ].join("\n");
+    expect(checkFileContent("lib/sample.ts", goodLibTypesOnly)).toEqual([]);
+
+    expect(checkFileContent("lib/ai/chat-history.ts", badLibRuntime)).toEqual([]);
   });
 
   it("passes on the real repository with zero violations", () => {

@@ -3,11 +3,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const MAX_PROD_LOC = 1000;
+export const MAX_UI_FAN_OUT = 15;
+
+// Existing runtime bridge files in lib/ai/ allowed until moved to a dedicated service layer.
+export const LEGACY_LIB_RUNTIME_ALLOWLIST = new Set([
+  "lib/ai/chat-history.ts",
+  "lib/ai/client-files.ts",
+  "lib/ai/pdf-renderer.ts",
+]);
 
 // Ratchet ceilings for existing legacy hotspots until BL-37 splits each under MAX_PROD_LOC.
-export const LEGACY_HOTSPOT_CEILINGS = {
-  "components/Chat.tsx": 2450,
-};
+export const LEGACY_HOTSPOT_CEILINGS = {};
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".rs"]);
 const IGNORED_DIRS = new Set(["node_modules", "target", "dist", "dist-linux", ".git", "tests"]);
@@ -242,10 +248,76 @@ function extractModuleSpecifiers(commentFreeLine) {
   return specs;
 }
 
+function lineNumberAt(text, index) {
+  let line = 1;
+  for (let i = 0; i < index; i += 1) {
+    if (text[i] === "\n") line += 1;
+  }
+  return line;
+}
+
+function isTypeOnlyImportClause(clause) {
+  const trimmed = clause.trim();
+  if (/^type\b/.test(trimmed)) return true;
+  if (/^\{[\s\S]*\}$/.test(trimmed)) {
+    const inner = trimmed.slice(1, -1).trim();
+    if (!inner) return true;
+    const items = inner
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return items.length > 0 && items.every((item) => /^type\s+/.test(item));
+  }
+  return false;
+}
+
+export function extractRuntimeModuleSpecifiers(commentFreeLines, codeOnlyLines) {
+  const joinedCommentFree = commentFreeLines.join("\n");
+  const joinedCodeOnly = codeOnlyLines.join("\n");
+  const results = [];
+
+  const staticRe =
+    /(?:^|[;\n])\s*(?:import|export)\s+(type\b(?:\s*\{[\s\S]*?\}|\s+[A-Za-z0-9_$*]+(?:\s+as\s+[A-Za-z0-9_$]+)?)|\{[\s\S]*?\}|[A-Za-z0-9_$]+(?:\s*,\s*(?:\{[\s\S]*?\}|\*\s+as\s+[A-Za-z0-9_$]+))?|\*\s+as\s+[A-Za-z0-9_$]+)\s+from\s+["']([^"']+)["']/g;
+  for (const m of joinedCommentFree.matchAll(staticRe)) {
+    const idx = m.index ?? 0;
+    const relKw = m[0].search(/\b(?:import|export)\b/);
+    const kwIdx = idx + (relKw >= 0 ? relKw : 0);
+    if (!/^(?:import|export)\b/.test(joinedCodeOnly.slice(kwIdx))) continue;
+    if (isTypeOnlyImportClause(m[1])) continue;
+    if (m[2]) {
+      results.push({ spec: m[2], line: lineNumberAt(joinedCommentFree, kwIdx) });
+    }
+  }
+
+  const sideEffectRe = /(?:^|[;\n])\s*import\s+["']([^"']+)["']/g;
+  for (const m of joinedCommentFree.matchAll(sideEffectRe)) {
+    const idx = m.index ?? 0;
+    const relKw = m[0].search(/\bimport\b/);
+    const kwIdx = idx + (relKw >= 0 ? relKw : 0);
+    if (!/^import\b/.test(joinedCodeOnly.slice(kwIdx))) continue;
+    if (m[1]) {
+      results.push({ spec: m[1], line: lineNumberAt(joinedCommentFree, kwIdx) });
+    }
+  }
+
+  const dynRe = /\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)/g;
+  for (const m of joinedCommentFree.matchAll(dynRe)) {
+    const kwIdx = m.index ?? 0;
+    if (!/^(?:import|require)\b/.test(joinedCodeOnly.slice(kwIdx))) continue;
+    if (m[1]) {
+      results.push({ spec: m[1], line: lineNumberAt(joinedCommentFree, kwIdx) });
+    }
+  }
+
+  return results;
+}
+
 export function checkFileContent(relPath, content, options = {}) {
   const normPath = toPosix(relPath);
   const maxProdLoc = options.maxProdLoc ?? MAX_PROD_LOC;
+  const maxUiFanOut = options.maxUiFanOut ?? MAX_UI_FAN_OUT;
   const legacyCeilings = options.legacyCeilings ?? LEGACY_HOTSPOT_CEILINGS;
+  const libRuntimeAllowlist = options.libRuntimeAllowlist ?? LEGACY_LIB_RUNTIME_ALLOWLIST;
   const violations = [];
   const isRust = normPath.endsWith(".rs");
   const isTs = normPath.endsWith(".ts") || normPath.endsWith(".tsx");
@@ -289,6 +361,34 @@ export function checkFileContent(relPath, content, options = {}) {
             file: normPath,
             line: i + 1,
             message: "Direct localStorage access in UI component — use readUiStorage/writeUiStorage from lib/ui-storage.ts",
+          });
+        }
+      }
+
+      const internalRuntimeDeps = new Set();
+      for (const { spec } of extractRuntimeModuleSpecifiers(commentFreeLines, codeOnlyLines)) {
+        if (/^(?:@\/|\.\.?\/)/.test(spec)) {
+          internalRuntimeDeps.add(spec);
+        }
+      }
+      if (internalRuntimeDeps.size > maxUiFanOut) {
+        violations.push({
+          rule: "coupling-fan-out-budget",
+          file: normPath,
+          line: 1,
+          message: `UI component has ${internalRuntimeDeps.size} unique internal runtime imports, exceeding budget of ${maxUiFanOut}`,
+        });
+      }
+    }
+
+    if (normPath.startsWith("lib/") && !libRuntimeAllowlist.has(normPath)) {
+      for (const { spec, line } of extractRuntimeModuleSpecifiers(commentFreeLines, codeOnlyLines)) {
+        if (/^(?:@\/|\.\.?\/).*src\/client(?:\/|$)/.test(spec)) {
+          violations.push({
+            rule: "fe-lib-runtime-purity",
+            file: normPath,
+            line,
+            message: `Pure helper in lib/ has runtime import '${spec}' — use type-only imports (import type) in lib/`,
           });
         }
       }
