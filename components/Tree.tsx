@@ -1,26 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowRight,
-  Bookmark,
-  CalendarDays,
-  ChevronRight,
-  Cloud,
-  CloudOff,
-  Copy,
-  FolderInput,
-  FolderPen,
-  LayoutTemplate,
-  MoreHorizontal,
-  Pencil,
-  Plus,
-  RotateCcw,
-  Search,
-  Sun,
-  Trash2,
-  X,
-} from "lucide-react";
+import { Plus, Search, X } from "lucide-react";
 import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
 import { useTasks } from "@/store/useTasks";
@@ -29,23 +10,29 @@ import { getMizeClient } from "@/src/client";
 import {
   canReparent,
   orphanRegularPages,
-  recentPageContextLabel,
   recentPages,
   regularTreeChildren,
   templatePages,
   validParentCandidates,
 } from "@/lib/pages/selectors";
 import { countTodayBadge, todayYmd } from "@/lib/tasks/selectors";
-import {
-  MIZE_PAGE_DND_MIME,
-  canDropPageOnRoot,
-  canDropPageOnRow,
-  extractDraggedPageId,
-} from "@/lib/drag-drop";
+import { canDropPageOnRoot, extractDraggedPageId } from "@/lib/drag-drop";
 import type { IndexShape, PageMeta, TrashEntry } from "@/lib/pages/types";
 import { readUiStorage, writeUiStorage } from "@/lib/ui-storage";
-import { PageIcon } from "./PageIcon";
 import type { TemplatePickerRequest } from "./TemplatePickerModal";
+import {
+  countAffected,
+  EmptyConfirm,
+  MovePageModal,
+  SoftDeleteConfirm,
+} from "./tree/TreeModals";
+import { TreePageRow } from "./tree/TreePageRow";
+import {
+  TreeRecentSection,
+  TreeTasksSection,
+  TreeTemplatesSection,
+  TreeTrashSection,
+} from "./tree/TreeAuxSections";
 
 const TREE_RECENT_OPEN_KEY = "mize:treeRecentOpen";
 const TREE_RECENT_LIMIT = 5;
@@ -360,311 +347,54 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
     }
   };
 
-  const renderRow = (page: PageMeta, depth: number) => {
-    // R-T9-t5minors: search-mode rows are leaves — no re-expand of kids.
-    const kids = searching || page.isTemplate ? [] : regularTreeChildren(idx, page.id);
-    const isCollapsed = collapsed.has(page.id);
-    const selected = workspaceView === "page" && currentId === page.id;
-    return (
-      <div key={page.id} className="relative">
-        <div
-          data-tree-row
-          tabIndex={0}
-          role="treeitem"
-          aria-selected={selected}
-          aria-expanded={kids.length > 0 ? !isCollapsed : undefined}
-          draggable={!searching && !page.isTemplate && q.trim().length === 0 && renaming !== page.id}
-          onDragStart={(e) => {
-            e.stopPropagation();
-            draggingIdRef.current = page.id;
-            e.dataTransfer.effectAllowed = "move";
-            e.dataTransfer.setData(MIZE_PAGE_DND_MIME, page.id);
-            if (dragRafRef.current !== null) cancelAnimationFrame(dragRafRef.current);
-            dragRafRef.current = requestAnimationFrame(() => {
-              dragRafRef.current = null;
-              setDraggingId(page.id);
-            });
-          }}
-          onDragEnd={clearDragState}
-          onDragOver={(e) => {
-            const src = draggingIdRef.current || draggingId;
-            if (!canDropPageOnRow(pages, src, page.id)) {
-              return;
-            }
-            e.preventDefault();
-            e.dataTransfer.dropEffect = "move";
-            setDragOverId((cur) => (cur === page.id ? cur : page.id));
-          }}
-          onDragLeave={(e) => {
-            if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-            setDragOverId((cur) => (cur === page.id ? null : cur));
-          }}
-          onDrop={(e) => {
-            const src = extractDraggedPageId(draggingIdRef.current || draggingId, e.dataTransfer);
-            if (!src) return;
-            e.preventDefault();
-            e.stopPropagation();
-            clearDragState();
-            if (canDropPageOnRow(pages, src, page.id)) void movePageTo(src, page.id);
-          }}
-          onClick={() => pick(page.id)}
-          onKeyDown={(e) => rowKey(e.currentTarget, e, page, kids.length > 0)}
-          className={`group flex h-[30px] w-full cursor-pointer items-center gap-1 rounded-md pr-1 text-[13px] outline-none transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-indigo-400/50 ${
-            draggingId === page.id ? "opacity-50 " : ""
-          }${
-            dragOverId === page.id
-              ? "bg-indigo-500/15 ring-1 ring-indigo-500"
-              : selected
-                ? "bg-black/[0.06] font-medium text-zinc-900 dark:bg-white/[0.08] dark:text-zinc-50"
-                : "text-zinc-600 hover:bg-black/[0.04] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.05] dark:hover:text-zinc-100"
-          }`}
-          style={{ paddingLeft: `${depth * 14 + 6}px` }}
-        >
-          <button
-            type="button"
-            aria-label={isCollapsed ? "Mở rộng" : "Thu gọn"}
-            onClick={(e) => {
-              e.stopPropagation();
-              toggle(page.id);
-            }}
-            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded text-zinc-400 transition-transform duration-150 hover:text-zinc-700 dark:hover:text-zinc-200 ${
-              kids.length === 0 ? "invisible" : ""
-            } ${isCollapsed ? "" : "rotate-90"}`}
-          >
-            <ChevronRight className="h-3 w-3" strokeWidth={2} />
-          </button>
-          <span aria-hidden className="flex w-4 shrink-0 items-center justify-center">
-            <PageIcon
-              icon={page.icon}
-              className={`h-3.5 w-3.5 ${selected ? "text-zinc-700 dark:text-zinc-200" : "text-zinc-400 dark:text-zinc-500"}`}
-            />
-          </span>
-          {renaming === page.id ? (
-            <input
-              autoFocus
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onClick={(e) => e.stopPropagation()}
-              onKeyDown={(e) => {
-                e.stopPropagation();
-                if (e.key === "Enter") void commitRename(page.id);
-                else if (e.key === "Escape") {
-                  setRenaming(null);
-                  setRenameFolder(false);
-                }
-              }}
-              onBlur={() => void commitRename(page.id)}
-              className="min-w-0 flex-1 rounded border border-indigo-400 bg-white px-1.5 py-0.5 text-[13px] text-zinc-900 outline-none dark:bg-zinc-900 dark:text-zinc-100"
-            />
-          ) : (
-            <span className="min-w-0 flex-1 truncate" title={page.title}>
-              {page.title}
-            </span>
-          )}
-          {searching && page.isTemplate && (
-            <span className="shrink-0 rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 dark:bg-white/[0.07] dark:text-zinc-400">
-              Mẫu
-            </span>
-          )}
-          {page.noSync && (
-            <span
-              title="Trang này không sync lên GitHub (chỉ lưu máy)"
-              aria-label="Không sync lên GitHub"
-              className="flex shrink-0 items-center text-amber-500/85 dark:text-amber-400/85"
-            >
-              <CloudOff className="h-3 w-3" strokeWidth={1.85} />
-            </span>
-          )}
-          <div
-            className={`flex shrink-0 items-center gap-0.5 transition-opacity duration-100 ${
-              menuOpen === page.id
-                ? "opacity-100"
-                : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
-            }`}
-          >
-            {!page.isTemplate && (
-              <button
-                type="button"
-                aria-label={`Tạo trang con của ${page.title}`}
-                title="Tạo trang con"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void createChild(page.id);
-                }}
-                className="flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.06] hover:text-zinc-800 dark:hover:bg-white/[0.1] dark:hover:text-zinc-100"
-              >
-                <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label={`Tùy chọn cho ${page.title}`}
-              aria-haspopup="menu"
-              aria-expanded={menuOpen === page.id}
-              title="Tùy chọn"
-              onClick={(e) => {
-                e.stopPropagation();
-                setMenuOpen((m) => (m === page.id ? null : page.id));
-              }}
-              className="flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.06] hover:text-zinc-800 dark:hover:bg-white/[0.1] dark:hover:text-zinc-100"
-            >
-              <MoreHorizontal className="h-3.5 w-3.5" strokeWidth={1.75} />
-            </button>
-          </div>
-        </div>
-        {menuOpen === page.id && (
-          <>
-            <div className="fixed inset-0 z-10" onClick={() => setMenuOpen(null)} />
-            <div
-              role="menu"
-              className="absolute right-2 z-20 mt-1 w-52 animate-pop-in overflow-hidden rounded-xl border border-zinc-200/90 bg-white p-1 shadow-popover dark:border-white/[0.1] dark:bg-[#1b1b1f]"
-            >
-              {page.isTemplate ? (
-                onOpenTemplatePicker && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(null);
-                      onOpenTemplatePicker({
-                        initialSelectedKey: `custom:${page.id}`,
-                        targetParentId: "root",
-                      });
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
-                  >
-                    <ArrowRight className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
-                    Dùng mẫu này
-                  </button>
-                )
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => void createChild(page.id)}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
-                  >
-                    <Plus className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
-                    Tạo trang con
-                  </button>
-                  {onOpenTemplatePicker && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMenuOpen(null);
-                        onOpenTemplatePicker({ targetParentId: page.id });
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
-                    >
-                      <LayoutTemplate className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
-                      Tạo trang con từ mẫu…
-                    </button>
-                  )}
-                </>
-              )}
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(null);
-                  setRenameFolder(false);
-                  setDraft(page.title);
-                  setRenaming(page.id);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
-              >
-                <Pencil className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
-                Đổi tên
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(null);
-                  setRenameFolder(true);
-                  setDraft(page.title);
-                  setRenaming(page.id);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
-              >
-                <FolderPen className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
-                Đổi tên kèm folder
-              </button>
-              {!page.isTemplate && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(null);
-                    setMoveTarget(page);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
-                >
-                  <FolderInput className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
-                  Di chuyển tới…
-                </button>
-              )}
-              {!page.isTemplate && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => void saveAsTemplate(page)}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
-                >
-                  <Bookmark className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
-                  <span>Lưu thành mẫu</span>
-                </button>
-              )}
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => void toggleNoSync(page)}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
-              >
-                {page.noSync ? (
-                  <>
-                    <Cloud className="h-3.5 w-3.5 text-emerald-500" strokeWidth={1.75} />
-                    <span>Bật sync GitHub</span>
-                  </>
-                ) : (
-                  <>
-                    <CloudOff className="h-3.5 w-3.5 text-amber-500" strokeWidth={1.75} />
-                    <span>Không sync GitHub</span>
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => void copyId(page)}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
-              >
-                <Copy className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
-                <span>Copy ID</span>
-                <span className="ml-auto font-mono text-[10px] text-zinc-400">{page.id}</span>
-              </button>
-              <div className="my-1 border-t border-zinc-100 dark:border-white/[0.06]" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(null);
-                  setSoftDeleteTarget(page);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-red-600 transition-colors hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
-              >
-                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                Xóa
-              </button>
-            </div>
-          </>
-        )}
-        {!isCollapsed && kids.map((k) => renderRow(k, depth + 1))}
-      </div>
-    );
-  };
+  const renderRow = (page: PageMeta, depth: number) => (
+    <TreePageRow
+      key={page.id}
+      page={page}
+      depth={depth}
+      idx={idx}
+      pages={pages}
+      searching={searching}
+      queryText={q}
+      collapsed={collapsed}
+      workspaceView={workspaceView}
+      currentId={currentId}
+      menuOpen={menuOpen}
+      renaming={renaming}
+      draft={draft}
+      draggingId={draggingId}
+      dragOverId={dragOverId}
+      draggingIdRef={draggingIdRef}
+      dragRafRef={dragRafRef}
+      onOpenTemplatePicker={onOpenTemplatePicker}
+      onSetDraggingId={setDraggingId}
+      onSetDragOverId={setDragOverId}
+      onClearDragState={clearDragState}
+      onMovePageTo={(id, targetParentId) => void movePageTo(id, targetParentId)}
+      onPick={pick}
+      onRowKeyDown={rowKey}
+      onToggleCollapse={toggle}
+      onSetDraft={setDraft}
+      onCommitRename={(id) => void commitRename(id)}
+      onCancelRename={() => {
+        setRenaming(null);
+        setRenameFolder(false);
+      }}
+      onStartRename={(target, withFolder) => {
+        setMenuOpen(null);
+        setRenameFolder(withFolder);
+        setDraft(target.title);
+        setRenaming(target.id);
+      }}
+      onSetMenuOpen={setMenuOpen}
+      onCreateChild={(parentId) => void createChild(parentId)}
+      onSetMoveTarget={setMoveTarget}
+      onSaveAsTemplate={(target) => void saveAsTemplate(target)}
+      onToggleNoSync={(target) => void toggleNoSync(target)}
+      onCopyId={(target) => void copyId(target)}
+      onSetSoftDeleteTarget={setSoftDeleteTarget}
+    />
+  );
 
   const banner = error ?? opError;
 
@@ -782,59 +512,15 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
           )
         ) : (
           <>
-            {recent.length > 0 && (
-              <div
-                data-testid="tree-recent"
-                className="mb-2.5 border-b border-zinc-200/70 pb-2 dark:border-white/[0.06]"
-              >
-                <button
-                  type="button"
-                  onClick={toggleRecentOpen}
-                  aria-expanded={recentOpen}
-                  className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[10px] font-semibold uppercase tracking-wider text-zinc-400 transition hover:text-zinc-700 dark:hover:text-zinc-200"
-                >
-                  <ChevronRight
-                    className={`h-3 w-3 shrink-0 transition-transform duration-150 ${recentOpen ? "rotate-90" : ""}`}
-                    strokeWidth={2}
-                  />
-                  <span>Gần đây</span>
-                </button>
-                {recentOpen && (
-                  <div className="mt-0.5 space-y-0.5">
-                    {recent.map((p) => {
-                      const selected = workspaceView === "page" && currentId === p.id;
-                      return (
-                        <button
-                          key={p.id}
-                          type="button"
-                          data-testid="tree-recent-item"
-                          aria-current={selected ? "page" : undefined}
-                          title={`${p.title} · ${recentPageContextLabel(p, pages)}`}
-                          onClick={() => pick(p.id)}
-                          className={`flex h-[30px] w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors ${
-                            selected
-                              ? "bg-black/[0.06] font-medium text-zinc-900 dark:bg-white/[0.08] dark:text-zinc-50"
-                              : "text-zinc-600 hover:bg-black/[0.04] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.05] dark:hover:text-zinc-100"
-                          }`}
-                        >
-                          <span aria-hidden className="flex w-4 shrink-0 items-center justify-center">
-                            <PageIcon
-                              icon={p.icon}
-                              className={`h-3.5 w-3.5 ${
-                                selected
-                                  ? "text-zinc-700 dark:text-zinc-200"
-                                  : "text-zinc-400 dark:text-zinc-500"
-                              }`}
-                            />
-                          </span>
-                          <span className="min-w-0 flex-1 truncate">{p.title}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
+            <TreeRecentSection
+              recent={recent}
+              pages={pages}
+              recentOpen={recentOpen}
+              workspaceView={workspaceView}
+              currentId={currentId}
+              onToggleOpen={toggleRecentOpen}
+              onPick={pick}
+            />
             <div className="space-y-0.5">
               <div className="flex items-center justify-between px-2 pb-1">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
@@ -876,148 +562,39 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
             </div>
           </>
         )}
-        {!searching && customTemplates.length > 0 && (
-          <div className="mt-3 border-t border-zinc-200/70 pt-2 dark:border-white/[0.06]">
-            <button
-              type="button"
-              onClick={() => setTemplatesOpen((v) => !v)}
-              aria-expanded={templatesOpen}
-              className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[10px] font-semibold uppercase tracking-wider text-zinc-400 transition hover:text-zinc-700 dark:hover:text-zinc-200"
-            >
-              <ChevronRight
-                className={`h-3 w-3 shrink-0 transition-transform duration-150 ${templatesOpen ? "rotate-90" : ""}`}
-                strokeWidth={2}
-              />
-              <span>Mẫu của tôi ({customTemplates.length})</span>
-            </button>
-            {templatesOpen && (
-              <div className="mt-0.5 space-y-0.5">
-                {customTemplates.map((t) => renderRow(t, 0))}
-              </div>
-            )}
-          </div>
-        )}
         {!searching && (
-          <div className="mt-3 border-t border-zinc-200/70 pt-2 dark:border-white/[0.06]">
-            <button
-              type="button"
-              onClick={() => setTasksSectionOpen((v) => !v)}
-              aria-expanded={tasksSectionOpen}
-              className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[10px] font-semibold uppercase tracking-wider text-zinc-400 transition hover:text-zinc-700 dark:hover:text-zinc-200"
-            >
-              <ChevronRight
-                className={`h-3 w-3 shrink-0 transition-transform duration-150 ${tasksSectionOpen ? "rotate-90" : ""}`}
-                strokeWidth={2}
-              />
-              <span>Lịch &amp; Việc</span>
-            </button>
-            {tasksSectionOpen && (
-              <div className="mt-0.5 space-y-0.5">
-                <button
-                  type="button"
-                  aria-current={workspaceView === "today" ? "page" : undefined}
-                  onClick={() => {
-                    useWorkspaceView.getState().openToday();
-                    setMenuOpen(null);
-                    onNavigateView?.();
-                  }}
-                  className={`flex h-[30px] w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors ${
-                    workspaceView === "today"
-                      ? "bg-black/[0.06] font-medium text-zinc-900 dark:bg-white/[0.08] dark:text-zinc-50"
-                      : "text-zinc-600 hover:bg-black/[0.04] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.05] dark:hover:text-zinc-100"
-                  }`}
-                >
-                  <Sun className="h-3.5 w-3.5 shrink-0 text-amber-500" strokeWidth={1.75} />
-                  <span className="min-w-0 flex-1 truncate">Hôm nay</span>
-                  {todayCount > 0 && (
-                    <span
-                      data-testid="tree-today-badge"
-                      className="rounded-full bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-700 dark:bg-amber-500/20 dark:text-amber-300"
-                    >
-                      {todayCount}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  aria-current={workspaceView === "calendar" ? "page" : undefined}
-                  onClick={() => {
-                    useWorkspaceView.getState().openCalendar();
-                    setMenuOpen(null);
-                    onNavigateView?.();
-                  }}
-                  className={`flex h-[30px] w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors ${
-                    workspaceView === "calendar"
-                      ? "bg-black/[0.06] font-medium text-zinc-900 dark:bg-white/[0.08] dark:text-zinc-50"
-                      : "text-zinc-600 hover:bg-black/[0.04] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.05] dark:hover:text-zinc-100"
-                  }`}
-                >
-                  <CalendarDays className="h-3.5 w-3.5 shrink-0 text-indigo-500" strokeWidth={1.75} />
-                  <span className="min-w-0 flex-1 truncate">Lịch</span>
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-        {!searching && (
-          <div className="mt-3 border-t border-zinc-200/70 pt-2 dark:border-white/[0.06]">
-            <button
-              type="button"
-              onClick={() => setTrashOpen((v) => !v)}
-              aria-expanded={trashOpen}
-              className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[12.5px] text-zinc-500 transition hover:bg-black/[0.04] hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.05] dark:hover:text-zinc-200"
-            >
-              <ChevronRight
-                className={`h-3 w-3 shrink-0 transition-transform duration-150 ${trashOpen ? "rotate-90" : ""}`}
-                strokeWidth={2}
-              />
-              <Trash2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-              <span className="flex-1">Thùng rác</span>
-              <span className="rounded bg-black/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 dark:bg-white/[0.07] dark:text-zinc-400">
-                {trash.length}
-              </span>
-            </button>
-            {trashOpen &&
-              (trash.length === 0 ? (
-                <p className="px-7 py-1.5 text-xs text-zinc-400">Thùng rác trống.</p>
-              ) : (
-                <div className="mt-1 space-y-0.5">
-                  {trash.map((t) => {
-                    const title = t.title || t.id;
-                    const from =
-                      t.deletedFrom === "root" ? "gốc" : pages[t.deletedFrom]?.title ?? t.deletedFrom;
-                    return (
-                      <div
-                        key={t.id}
-                        className="group flex items-center gap-1 rounded-md py-1 pl-7 pr-1.5 text-xs text-zinc-500 hover:bg-black/[0.03] dark:text-zinc-400 dark:hover:bg-white/[0.04]"
-                      >
-                        <span className="min-w-0 flex-1 truncate" title={`${title} (từ ${from})`}>
-                          {title} <span className="text-zinc-400 dark:text-zinc-500">· {from}</span>
-                        </span>
-                        <button
-                          type="button"
-                          aria-label={`Khôi phục ${title}`}
-                          title="Khôi phục"
-                          onClick={() => void restoreEntry(t.id)}
-                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-zinc-500 transition hover:bg-black/[0.06] hover:text-zinc-900 dark:hover:bg-white/[0.1] dark:hover:text-zinc-100"
-                        >
-                          <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Xóa hẳn ${title}`}
-                          title="Xóa hẳn khỏi đĩa"
-                          onClick={() => openEmpty(t)}
-                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-red-500 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/60"
-                        >
-                          <Trash2 className="h-3 w-3" strokeWidth={1.75} />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              ))}
-          </div>
+          <>
+            <TreeTemplatesSection
+              customTemplates={customTemplates}
+              templatesOpen={templatesOpen}
+              onToggleOpen={() => setTemplatesOpen((v) => !v)}
+              renderTemplateRow={(t) => renderRow(t, 0)}
+            />
+            <TreeTasksSection
+              tasksSectionOpen={tasksSectionOpen}
+              workspaceView={workspaceView}
+              todayCount={todayCount}
+              onToggleOpen={() => setTasksSectionOpen((v) => !v)}
+              onOpenToday={() => {
+                useWorkspaceView.getState().openToday();
+                setMenuOpen(null);
+                onNavigateView?.();
+              }}
+              onOpenCalendar={() => {
+                useWorkspaceView.getState().openCalendar();
+                setMenuOpen(null);
+                onNavigateView?.();
+              }}
+            />
+            <TreeTrashSection
+              trash={trash}
+              pages={pages}
+              trashOpen={trashOpen}
+              onToggleOpen={() => setTrashOpen((v) => !v)}
+              onRestore={(id) => void restoreEntry(id)}
+              onOpenEmpty={openEmpty}
+            />
+          </>
         )}
       </div>
       {moveTarget && (
@@ -1050,210 +627,6 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
           onConfirm={() => void confirmEmpty()}
         />
       )}
-    </div>
-  );
-}
-
-// Number of live pages transitively parented under a trashed id (they stay
-// as orphans at root when the entry is emptied).
-function countAffected(pages: Record<string, PageMeta>, id: string): number {
-  let n = 0;
-  const stack = Object.values(pages).filter((p) => p.parentId === id);
-  while (stack.length > 0) {
-    const p = stack.pop()!;
-    n++;
-    for (const c of Object.values(pages)) if (c.parentId === p.id) stack.push(c);
-  }
-  return n;
-}
-
-function MovePageModal({
-  page,
-  candidates,
-  onCancel,
-  onSelect,
-}: {
-  page: PageMeta;
-  candidates: PageMeta[];
-  onCancel: () => void;
-  onSelect: (newParentId: string) => void;
-}) {
-  return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px]" onClick={onCancel}>
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Di chuyển ${page.title}`}
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") onCancel();
-        }}
-        className="mx-4 flex max-h-[70vh] w-full max-w-sm animate-pop-in flex-col rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#1a1a1e]"
-      >
-        <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Di chuyển “{page.title}” tới:</p>
-        <div className="mt-3 min-h-0 flex-1 space-y-1 overflow-y-auto pr-1 text-[13px]">
-          <button
-            type="button"
-            disabled={page.parentId === "root"}
-            onClick={() => onSelect("root")}
-            className="flex w-full items-center gap-2 rounded-lg border border-zinc-200/80 px-3 py-2 text-left transition hover:bg-zinc-100 disabled:opacity-40 dark:border-white/[0.08] dark:hover:bg-white/[0.06]"
-          >
-            <FolderInput className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
-            <span className="flex-1 truncate font-medium">Gốc (Root)</span>
-            {page.parentId === "root" && <span className="text-[11px] text-zinc-400">Hiện tại</span>}
-          </button>
-          {candidates.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              disabled={page.parentId === c.id}
-              onClick={() => onSelect(c.id)}
-              className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left transition hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-white/[0.06]"
-            >
-              <PageIcon
-                icon={c.icon}
-                className="h-3.5 w-3.5 text-zinc-400"
-                emojiClassName="text-sm leading-none"
-              />
-              <span className="min-w-0 flex-1 truncate">{c.title}</span>
-              {page.parentId === c.id && <span className="text-[11px] text-zinc-400">Hiện tại</span>}
-            </button>
-          ))}
-        </div>
-        <div className="mt-4 flex justify-end">
-          <button
-            type="button"
-            autoFocus
-            onClick={onCancel}
-            className="rounded-lg border border-zinc-200 px-3 py-1.5 text-[13px] font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:text-zinc-200 dark:hover:bg-white/[0.06]"
-          >
-            Đóng
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function SoftDeleteConfirm({
-  page,
-  affected,
-  onCancel,
-  onConfirm,
-}: {
-  page: PageMeta;
-  affected: number;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px]" onClick={onCancel}>
-      <div
-        role="alertdialog"
-        aria-modal="true"
-        aria-label={`Xóa ${page.title}`}
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") onCancel();
-        }}
-        className="mx-4 w-full max-w-sm animate-pop-in rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#1a1a1e]"
-      >
-        <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Chuyển “{page.title}” vào thùng rác?</p>
-        <p className="mt-1.5 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-          Bạn có thể khôi phục lại từ Thùng rác.{" "}
-          {affected > 0
-            ? `${affected} trang con/cháu vẫn giữ nguyên và sẽ hiện ở mục Orphan.`
-            : "Không có trang con nào bị ảnh hưởng."}
-        </p>
-        <div className="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            autoFocus
-            onClick={onCancel}
-            className="rounded-lg border border-zinc-200 px-3 py-1.5 text-[13px] font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:text-zinc-200 dark:hover:bg-white/[0.06]"
-          >
-            Hủy
-          </button>
-          <button
-            type="button"
-            onClick={onConfirm}
-            className="rounded-lg bg-red-600 px-3 py-1.5 text-[13px] font-medium text-white transition hover:bg-red-700 active:scale-[0.98]"
-          >
-            Vào thùng rác
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// R-T9-empty-confirm: custom 2-step dialog (NOT window.confirm) — names the
-// page, states affected descendants, requires the "Tôi hiểu" checkbox.
-// Closes on Esc (ui-spec §7).
-function EmptyConfirm({
-  entry,
-  affected,
-  understood,
-  onToggleUnderstood,
-  onCancel,
-  onConfirm,
-}: {
-  entry: TrashEntry;
-  affected: number;
-  understood: boolean;
-  onToggleUnderstood: (v: boolean) => void;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px]" onClick={onCancel}>
-      <div
-        role="alertdialog"
-        aria-modal="true"
-        aria-label={`Xóa hẳn ${entry.title || entry.id}`}
-        aria-describedby="empty-trash-desc"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") onCancel();
-        }}
-        className="mx-4 w-full max-w-sm animate-pop-in rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#1a1a1e]"
-      >
-        <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Xóa hẳn “{entry.title || entry.id}”?</p>
-        <p id="empty-trash-desc" className="mt-1.5 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-          Trang này sẽ bị xóa khỏi đĩa, không thể khôi phục.{" "}
-          {affected > 0
-            ? `${affected} trang con/cháu đang mồ côi dưới nó sẽ ở lại gốc.`
-            : "Không có trang con/cháu nào bị ảnh hưởng."}
-        </p>
-        <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
-          <input
-            type="checkbox"
-            checked={understood}
-            onChange={(e) => onToggleUnderstood(e.target.checked)}
-            aria-label="Tôi hiểu, xóa hẳn khỏi đĩa"
-          />
-          Tôi hiểu, xóa hẳn khỏi đĩa
-        </label>
-        <div className="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            autoFocus
-            onClick={onCancel}
-            className="rounded-lg border border-zinc-200 px-3 py-1.5 text-[13px] font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:text-zinc-200 dark:hover:bg-white/[0.06]"
-          >
-            Hủy
-          </button>
-          <button
-            type="button"
-            disabled={!understood}
-            onClick={onConfirm}
-            aria-label={`Xác nhận xóa hẳn ${entry.id}`}
-            className="rounded-lg bg-red-600 px-3 py-1.5 text-[13px] font-medium text-white transition hover:bg-red-700 disabled:opacity-40"
-          >
-            Xóa hẳn
-          </button>
-        </div>
-      </div>
     </div>
   );
 }
