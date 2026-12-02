@@ -16,7 +16,7 @@ use crate::fs_pages::FsPageStore;
 
 use super::search::search_full_text_impl;
 use super::tasks::{replace_tasks_in_tx, scan_tasks_on_disk};
-use super::{db_err, SqliteIndexCache};
+use super::{db_err, lock_conn, SqliteIndexCache};
 
 struct ScannedPage {
     meta: PageMeta,
@@ -30,7 +30,7 @@ impl IndexCache for SqliteIndexCache {
     async fn get_view(&self) -> Result<IndexView, DomainError> {
         let conn = self.conn.clone();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
 
             let mut links_map: HashMap<String, Vec<String>> = HashMap::new();
             {
@@ -111,7 +111,7 @@ impl IndexCache for SqliteIndexCache {
         let conn = self.conn.clone();
         let pid = id.to_string();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             let meta: Option<PageMeta> = guard
                 .query_row(
                     "SELECT id, title, folder, parent_id, updated_at, icon, no_sync, is_template
@@ -159,7 +159,7 @@ impl IndexCache for SqliteIndexCache {
         let body_folded = fold_vi(&strip_markdown_for_search(body));
 
         tokio::task::spawn_blocking(move || {
-            let mut guard = conn.lock().unwrap();
+            let mut guard = lock_conn(&conn);
             let tx = guard.transaction().map_err(db_err)?;
             tx.execute(
                 "INSERT INTO pages(id, title, title_folded, folder, parent_id, created_at, updated_at, icon, no_sync, is_template)
@@ -223,7 +223,7 @@ impl IndexCache for SqliteIndexCache {
         let conn = self.conn.clone();
         let pid = id.to_string();
         tokio::task::spawn_blocking(move || {
-            let mut guard = conn.lock().unwrap();
+            let mut guard = lock_conn(&conn);
             let tx = guard.transaction().map_err(db_err)?;
             tx.execute("DELETE FROM pages WHERE id = ?1", params![pid])
                 .map_err(db_err)?;
@@ -240,7 +240,7 @@ impl IndexCache for SqliteIndexCache {
         let entry = entry.clone();
         let trash_folder = trash_name_for(&entry.id, &entry.deleted_at);
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             guard
                 .execute(
                     "INSERT INTO trash_cache(id, title, deleted_from, deleted_at, trash_folder)
@@ -269,7 +269,7 @@ impl IndexCache for SqliteIndexCache {
         let conn = self.conn.clone();
         let tid = id.to_string();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             guard
                 .execute("DELETE FROM trash_cache WHERE id = ?1", params![tid])
                 .map_err(db_err)?;
@@ -359,7 +359,7 @@ impl IndexCache for SqliteIndexCache {
             let trash_count = scanned_trash.len();
             let rebuilt_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
 
-            let mut guard = conn.lock().unwrap();
+            let mut guard = lock_conn(&conn);
             let tx = guard.transaction().map_err(db_err)?;
             tx.execute("DELETE FROM page_links", []).map_err(db_err)?;
             tx.execute("DELETE FROM pages_fts", []).map_err(db_err)?;

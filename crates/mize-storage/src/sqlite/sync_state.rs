@@ -3,7 +3,7 @@ use rusqlite::{params, OptionalExtension};
 
 use mize_domain::{DomainError, SyncFileRecord, SyncStateStore};
 
-use super::{db_err, SqliteIndexCache};
+use super::{db_err, lock_conn, SqliteIndexCache};
 
 #[async_trait]
 impl SyncStateStore for SqliteIndexCache {
@@ -11,7 +11,7 @@ impl SyncStateStore for SqliteIndexCache {
         let conn = self.conn.clone();
         let k = key.to_string();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             guard
                 .query_row(
                     "SELECT value FROM sync_meta WHERE key = ?1",
@@ -30,7 +30,7 @@ impl SyncStateStore for SqliteIndexCache {
         let k = key.to_string();
         let v = value.to_string();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             guard
                 .execute(
                     "INSERT INTO sync_meta(key, value) VALUES (?1, ?2)
@@ -47,7 +47,7 @@ impl SyncStateStore for SqliteIndexCache {
     async fn list_files(&self) -> Result<Vec<SyncFileRecord>, DomainError> {
         let conn = self.conn.clone();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             let mut stmt = guard
                 .prepare(
                     "SELECT rel_path, base_blob_sha, local_blob_sha, last_synced_at
@@ -79,7 +79,7 @@ impl SyncStateStore for SqliteIndexCache {
         let conn = self.conn.clone();
         let rec = record.clone();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             guard
                 .execute(
                     "INSERT INTO sync_files(rel_path, base_blob_sha, local_blob_sha, last_synced_at)
@@ -106,7 +106,7 @@ impl SyncStateStore for SqliteIndexCache {
         let conn = self.conn.clone();
         let p = rel_path.to_string();
         tokio::task::spawn_blocking(move || {
-            let guard = conn.lock().unwrap();
+            let guard = lock_conn(&conn);
             guard
                 .execute("DELETE FROM sync_files WHERE rel_path = ?1", params![p])
                 .map_err(db_err)?;
@@ -119,7 +119,7 @@ impl SyncStateStore for SqliteIndexCache {
     async fn clear_all(&self) -> Result<(), DomainError> {
         let conn = self.conn.clone();
         tokio::task::spawn_blocking(move || {
-            let mut guard = conn.lock().unwrap();
+            let mut guard = lock_conn(&conn);
             let tx = guard.transaction().map_err(db_err)?;
             tx.execute("DELETE FROM sync_files", []).map_err(db_err)?;
             tx.execute("DELETE FROM sync_meta", []).map_err(db_err)?;

@@ -54,7 +54,7 @@ impl DesktopState {
             });
         })
         .ok();
-        let mut guard = self.watcher.lock().unwrap();
+        let mut guard = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
         *guard = next;
     }
 }

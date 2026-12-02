@@ -22,19 +22,27 @@ impl InMemorySecretStore {
 #[async_trait]
 impl SecretStore for InMemorySecretStore {
     async fn get(&self, key: &str) -> Result<Option<String>, DomainError> {
-        Ok(self.map.lock().unwrap().get(key).cloned())
+        Ok(self
+            .map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned())
     }
 
     async fn set(&self, key: &str, value: &str) -> Result<(), DomainError> {
         self.map
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(key.to_string(), value.to_string());
         Ok(())
     }
 
     async fn delete(&self, key: &str) -> Result<(), DomainError> {
-        self.map.lock().unwrap().remove(key);
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
         Ok(())
     }
 }
