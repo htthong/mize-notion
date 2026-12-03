@@ -615,6 +615,31 @@ pub struct ConflictDiffView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PageVersionEntry {
+    pub commit_sha: String,
+    pub short_sha: String,
+    pub message: String,
+    pub author_name: String,
+    pub committed_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub html_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageVersionDiffView {
+    pub commit_sha: String,
+    pub path: String,
+    pub version_title: String,
+    pub version_body: String,
+    pub current_title: String,
+    pub current_body: String,
+    pub diff: Vec<DiffLine>,
+    pub stats: DiffStats,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GithubUserProfile {
     pub login: String,
     #[serde(skip_serializing_if = "Option::is_none")]

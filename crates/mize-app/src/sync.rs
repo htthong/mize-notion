@@ -112,7 +112,7 @@ pub(crate) async fn compute_initial_sync_state(
     }
 }
 
-fn resolve_repo_branch(settings: &AppSettings) -> (String, String) {
+pub(crate) fn resolve_repo_branch(settings: &AppSettings) -> (String, String) {
     let repo = settings.sync.repo.trim().to_string();
     let branch = if settings.sync.branch.trim().is_empty() {
         "main".to_string()
@@ -137,7 +137,10 @@ fn is_offline_error(err: &DomainError) -> bool {
 }
 
 impl MizeApp {
-    async fn resolve_github_token(&self, token_override: Option<&str>) -> Result<String, DomainError> {
+    pub(crate) async fn resolve_github_token(
+        &self,
+        token_override: Option<&str>,
+    ) -> Result<String, DomainError> {
         if let Some(tok) = token_override.map(str::trim).filter(|s| !s.is_empty()) {
             return Ok(tok.to_string());
         }

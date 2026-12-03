@@ -8,9 +8,9 @@ use crate::models::{
     AppEvent, AssetRef, BuiltinTemplate, CachedChatFileMeta, CachedDocumentPage, ChatCacheStats,
     CleanupResult, CreateFromTemplateInput, CreateTaskInput, DocumentRenderRequest, FullTextHit,
     GithubRepoSummary, GithubUserProfile, GithubVerifyResult, IndexView, MediaInput, PageAssetData,
-    PageAssetInfo, PageDetail, PageMeta, PendingFileChange, RebuildStats, ReminderItem,
-    RemoteBranchHead, RemoteTreeSnapshot, RenderedDocumentImage, SyncFileRecord, TaskFilter,
-    TaskItem, TrashEntry, UnusedAssetItem, UpdateTaskInput,
+    PageAssetInfo, PageDetail, PageMeta, PageVersionEntry, PendingFileChange, RebuildStats,
+    ReminderItem, RemoteBranchHead, RemoteTreeSnapshot, RenderedDocumentImage, SyncFileRecord,
+    TaskFilter, TaskItem, TrashEntry, UnusedAssetItem, UpdateTaskInput,
 };
 use crate::text::new_short_id;
 
@@ -236,6 +236,27 @@ pub trait SyncRemote: Send + Sync {
         changes: &[PendingFileChange],
         message: &str,
     ) -> Result<RemoteBranchHead, DomainError>;
+    async fn list_file_commits(
+        &self,
+        _repo: &str,
+        _branch: &str,
+        _rel_path: &str,
+        _limit: usize,
+    ) -> Result<Vec<PageVersionEntry>, DomainError> {
+        Err(DomainError::Validation(
+            "Remote không hỗ trợ lịch sử commit".to_string(),
+        ))
+    }
+    async fn fetch_file_at_commit(
+        &self,
+        _repo: &str,
+        _commit_sha: &str,
+        _rel_path: &str,
+    ) -> Result<Vec<u8>, DomainError> {
+        Err(DomainError::Validation(
+            "Remote không hỗ trợ tải nội dung tại commit".to_string(),
+        ))
+    }
 }
 
 #[async_trait]

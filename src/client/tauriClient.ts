@@ -32,6 +32,8 @@ import type {
   PageDetail,
   PagePatch,
   PagesChangedEvent,
+  PageVersionDiffView,
+  PageVersionEntry,
   PublicSettings,
   RebuildResult,
   ReminderItem,
@@ -292,6 +294,24 @@ export function createTauriClient(): MizeClient {
 
     getConflictDiff: (path: string) =>
       invoke<ConflictDiffView>("sync_get_conflict_diff", { path }),
+
+    listPageVersions: (pageId: string, limit?: number) =>
+      invoke<PageVersionEntry[]>("sync_list_page_versions", {
+        pageId,
+        limit: limit ?? null,
+      }),
+
+    getPageVersionDiff: (pageId: string, commitSha: string) =>
+      invoke<PageVersionDiffView>("sync_get_page_version_diff", {
+        pageId,
+        commitSha,
+      }),
+
+    restorePageVersion: (pageId: string, commitSha: string) =>
+      invoke<PageDetail>("sync_restore_page_version", {
+        pageId,
+        commitSha,
+      }),
 
     listGithubRepos: (token?: string) =>
       invoke<GithubRepoSummary[]>("sync_github_list_repos", {

@@ -602,7 +602,7 @@ export function useEditorSync({
     };
   }, [isTemplate, bodyEmpty, builtinTemplates.length]);
 
-  const applyTemplateDetail = useCallback((detail: PageDetail) => {
+  const applyFullPageDetail = useCallback((detail: PageDetail) => {
     const ed = editorRef.current;
     if (!ed || pageIdRef.current !== detail.meta.id) return;
     if (timerRef.current) {
@@ -639,7 +639,7 @@ export function useEditorSync({
   }, []);
 
   useEffect(() => {
-    const onTemplateApplying = (ev: Event) => {
+    const onExternalApplyStarting = (ev: Event) => {
       const targetId = (ev as CustomEvent<{ pageId?: string }>).detail?.pageId;
       if (!targetId || targetId !== pageIdRef.current) return;
       if (timerRef.current) {
@@ -650,7 +650,7 @@ export function useEditorSync({
       dirtyRef.current = false;
       suppressSaveForApplyRef.current = true;
     };
-    const onTemplateApplyFailed = (ev: Event) => {
+    const onExternalApplyFailed = (ev: Event) => {
       const targetId = (ev as CustomEvent<{ pageId?: string }>).detail?.pageId;
       if (!targetId || targetId !== pageIdRef.current) return;
       suppressSaveForApplyRef.current = false;
@@ -660,21 +660,30 @@ export function useEditorSync({
         scheduleSave();
       }
     };
-    const onTemplateApplied = (ev: Event) => {
+    const onExternalApplyCompleted = (ev: Event) => {
       const detail = (ev as CustomEvent<PageDetail>).detail;
       if (detail?.meta?.id === pageIdRef.current) {
-        applyTemplateDetail(detail);
+        applyFullPageDetail(detail);
+        if (ev.type === "mize:page-history-restored") {
+          showInfo("Đã khôi phục phiên bản từ GitHub");
+        }
       }
     };
-    window.addEventListener("mize:page-template-applying", onTemplateApplying);
-    window.addEventListener("mize:page-template-apply-failed", onTemplateApplyFailed);
-    window.addEventListener("mize:page-template-applied", onTemplateApplied);
+    window.addEventListener("mize:page-template-applying", onExternalApplyStarting);
+    window.addEventListener("mize:page-history-restoring", onExternalApplyStarting);
+    window.addEventListener("mize:page-template-apply-failed", onExternalApplyFailed);
+    window.addEventListener("mize:page-history-restore-failed", onExternalApplyFailed);
+    window.addEventListener("mize:page-template-applied", onExternalApplyCompleted);
+    window.addEventListener("mize:page-history-restored", onExternalApplyCompleted);
     return () => {
-      window.removeEventListener("mize:page-template-applying", onTemplateApplying);
-      window.removeEventListener("mize:page-template-apply-failed", onTemplateApplyFailed);
-      window.removeEventListener("mize:page-template-applied", onTemplateApplied);
+      window.removeEventListener("mize:page-template-applying", onExternalApplyStarting);
+      window.removeEventListener("mize:page-history-restoring", onExternalApplyStarting);
+      window.removeEventListener("mize:page-template-apply-failed", onExternalApplyFailed);
+      window.removeEventListener("mize:page-history-restore-failed", onExternalApplyFailed);
+      window.removeEventListener("mize:page-template-applied", onExternalApplyCompleted);
+      window.removeEventListener("mize:page-history-restored", onExternalApplyCompleted);
     };
-  }, [applyTemplateDetail, scheduleSave]);
+  }, [applyFullPageDetail, scheduleSave, showInfo]);
 
   const handleQuickApplyBuiltin = useCallback(
     async (tpl: BuiltinTemplate) => {
@@ -701,7 +710,7 @@ export function useEditorSync({
           localDate: ctx.localDate,
           weekLabel: ctx.weekLabel,
         });
-        applyTemplateDetail(detail);
+        applyFullPageDetail(detail);
         await refresh();
       } catch (e) {
         suppressSaveForApplyRef.current = false;
@@ -714,7 +723,7 @@ export function useEditorSync({
         setApplyingTemplate(false);
       }
     },
-    [applyingTemplate, applyTemplateDetail, refresh, scheduleSave, showInfo]
+    [applyingTemplate, applyFullPageDetail, refresh, scheduleSave, showInfo]
   );
 
   return {

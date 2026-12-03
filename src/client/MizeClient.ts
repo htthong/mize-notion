@@ -409,6 +409,26 @@ export interface ConflictDiffView {
   stats: { added: number; removed: number };
 }
 
+export interface PageVersionEntry {
+  commitSha: string;
+  shortSha: string;
+  message: string;
+  authorName: string;
+  committedAt: string;
+  htmlUrl?: string;
+}
+
+export interface PageVersionDiffView {
+  commitSha: string;
+  path: string;
+  versionTitle: string;
+  versionBody: string;
+  currentTitle: string;
+  currentBody: string;
+  diff: DiffLine[];
+  stats: { added: number; removed: number };
+}
+
 export type ReminderStatus = "scheduled" | "fired" | "missed" | "dismissed";
 
 export type ReminderTargetKind = "task" | "page";
@@ -588,6 +608,9 @@ export interface SyncClient {
   resetCloseHold?: () => Promise<void>;
   resolveSyncConflict?: (path: string, resolution: SyncConflictResolution) => Promise<SyncState>;
   getConflictDiff?: (path: string) => Promise<ConflictDiffView>;
+  listPageVersions?: (pageId: string, limit?: number) => Promise<PageVersionEntry[]>;
+  getPageVersionDiff?: (pageId: string, commitSha: string) => Promise<PageVersionDiffView>;
+  restorePageVersion?: (pageId: string, commitSha: string) => Promise<PageDetail>;
   listGithubRepos?: (token?: string) => Promise<GithubRepoSummary[]>;
   verifyGithubRepo?: (repo: string, branch: string, token?: string) => Promise<GithubVerifyResult>;
   getGithubUser?: () => Promise<GithubUserProfile | null>;

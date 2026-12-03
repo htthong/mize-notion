@@ -11,8 +11,8 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use mize_domain::{
-    DomainError, GithubRepoSummary, GithubUserProfile, GithubVerifyResult, PendingFileChange,
-    RemoteBranchHead, RemoteTreeEntry, RemoteTreeSnapshot, SyncRemote,
+    DomainError, GithubRepoSummary, GithubUserProfile, GithubVerifyResult, PageVersionEntry,
+    PendingFileChange, RemoteBranchHead, RemoteTreeEntry, RemoteTreeSnapshot, SyncRemote,
 };
 
 use crate::blob::{is_synced_rel_path, normalize_for_hash, DEFAULT_GITIGNORE};
@@ -91,7 +91,7 @@ impl GithubApiClient {
         format!("{}{}", self.api_base, path)
     }
 
-    async fn send_get(&self, path: &str) -> Result<reqwest::Response, DomainError> {
+    pub(crate) async fn send_get(&self, path: &str) -> Result<reqwest::Response, DomainError> {
         let auth = self.auth_header()?;
         self.client
             .get(self.url(path))
@@ -101,7 +101,7 @@ impl GithubApiClient {
             .map_err(|e| DomainError::Network(format!("Lỗi kết nối GitHub: {e}")))
     }
 
-    async fn read_error_message(resp: reqwest::Response) -> (StatusCode, String) {
+    pub(crate) async fn read_error_message(resp: reqwest::Response) -> (StatusCode, String) {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         let msg = serde_json::from_str::<GhErrBody>(&body)
@@ -117,7 +117,7 @@ impl GithubApiClient {
         (status, msg)
     }
 
-    fn map_http_error(status: StatusCode, msg: String) -> DomainError {
+    pub(crate) fn map_http_error(status: StatusCode, msg: String) -> DomainError {
         match status {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
                 DomainError::AuthRequired(format!("GitHub từ chối xác thực/quyền: {msg}"))
@@ -567,6 +567,27 @@ impl SyncRemote for GithubApiClient {
             commit_sha: new_commit.sha,
             tree_sha: new_tree.sha,
         })
+    }
+
+    async fn list_file_commits(
+        &self,
+        repo: &str,
+        branch: &str,
+        rel_path: &str,
+        limit: usize,
+    ) -> Result<Vec<PageVersionEntry>, DomainError> {
+        self.list_file_commits_remote(repo, branch, rel_path, limit)
+            .await
+    }
+
+    async fn fetch_file_at_commit(
+        &self,
+        repo: &str,
+        commit_sha: &str,
+        rel_path: &str,
+    ) -> Result<Vec<u8>, DomainError> {
+        self.fetch_file_at_commit_remote(repo, commit_sha, rel_path)
+            .await
     }
 }
 

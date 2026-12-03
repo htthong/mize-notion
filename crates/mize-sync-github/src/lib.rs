@@ -1,6 +1,7 @@
 pub mod blob;
 pub mod engine;
 pub mod github_api;
+pub mod history;
 pub mod oauth;
 pub mod secret_scan;
 
@@ -14,6 +15,9 @@ pub use engine::{
     MAX_NON_FAST_FORWARD_RETRIES,
 };
 pub use github_api::{validate_repo_slug, GithubApiClient};
+pub use history::{
+    compute_version_diff, encode_rel_path_segments, percent_encode_component, validate_commit_sha,
+};
 pub use oauth::{
     parse_device_poll_json, parse_device_poll_response, poll_device_token, start_device_flow,
     RawDevicePoll,
