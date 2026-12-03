@@ -3,20 +3,84 @@ import { getMizeClient } from "@/src/client";
 import type { SyncConflictResolution, SyncState } from "@/src/client/MizeClient";
 import { usePages } from "./usePages";
 
+export type CloseBlockedReason = "conflict" | "secrets";
+
 interface SyncStore {
   state: SyncState | null;
   busy: boolean;
   conflictModalOpen: boolean;
   secretModalOpen: boolean;
+  closeBlocked: boolean;
+  closeBlockedReason: CloseBlockedReason | null;
   error: string | null;
   refresh: () => Promise<void>;
   applyState: (next: SyncState) => void;
   syncNow: (allowSecrets?: boolean) => Promise<void>;
   resolveConflict: (path: string, resolution: SyncConflictResolution) => Promise<void>;
+  setCloseBlocked: (blocked: boolean, reason?: CloseBlockedReason | null) => void;
+  forceClose: () => Promise<void>;
   openConflicts: () => void;
   closeConflicts: () => void;
   openSecretWarnings: () => void;
   closeSecretWarnings: () => void;
+}
+
+function isTransientOrFailedStatus(status: SyncState["status"]): boolean {
+  return status === "syncing" || status === "error" || status === "offline";
+}
+
+function isSyncClear(next: SyncState): boolean {
+  return (
+    !isTransientOrFailedStatus(next.status) &&
+    next.status !== "conflict" &&
+    next.status !== "blockedSecrets" &&
+    next.conflicts.length === 0 &&
+    (next.secretWarnings?.length ?? 0) === 0
+  );
+}
+
+function resetCloseHoldQuietly(): void {
+  const fn = getMizeClient().resetCloseHold;
+  if (!fn) return;
+  void Promise.resolve(fn()).catch((e) => {
+    console.warn("[useSync] resetCloseHold failed:", e);
+  });
+}
+
+function applyNextSyncState(
+  set: (fn: (prev: SyncStore) => Partial<SyncStore>) => void,
+  next: SyncState,
+  opts: { busy: boolean; openConflictModal: boolean; openSecretModal: boolean }
+): void {
+  let shouldResetHold = false;
+  set((prev) => {
+    const cleared = isSyncClear(next);
+    if (cleared && prev.closeBlocked) {
+      shouldResetHold = true;
+    }
+    const hasConflicts = next.conflicts.length > 0;
+    const hasSecrets = (next.secretWarnings?.length ?? 0) > 0;
+    const preserveModals = isTransientOrFailedStatus(next.status);
+    return {
+      state: next,
+      busy: opts.busy,
+      error: next.lastError ?? null,
+      conflictModalOpen: opts.openConflictModal
+        ? hasConflicts
+        : hasConflicts || preserveModals
+          ? prev.conflictModalOpen
+          : false,
+      secretModalOpen: opts.openSecretModal
+        ? hasSecrets
+        : hasSecrets || preserveModals
+          ? prev.secretModalOpen
+          : false,
+      ...(cleared ? { closeBlocked: false, closeBlockedReason: null } : {}),
+    };
+  });
+  if (shouldResetHold) {
+    resetCloseHoldQuietly();
+  }
 }
 
 export const useSync = create<SyncStore>((set) => ({
@@ -24,6 +88,8 @@ export const useSync = create<SyncStore>((set) => ({
   busy: false,
   conflictModalOpen: false,
   secretModalOpen: false,
+  closeBlocked: false,
+  closeBlockedReason: null,
   error: null,
 
   refresh: async () => {
@@ -38,15 +104,11 @@ export const useSync = create<SyncStore>((set) => ({
   },
 
   applyState: (next) =>
-    set((prev) => ({
-      state: next,
+    applyNextSyncState(set, next, {
       busy: next.status === "syncing",
-      error: next.lastError ?? null,
-      conflictModalOpen:
-        next.conflicts.length === 0 ? false : prev.conflictModalOpen,
-      secretModalOpen:
-        (next.secretWarnings?.length ?? 0) === 0 ? false : prev.secretModalOpen,
-    })),
+      openConflictModal: false,
+      openSecretModal: false,
+    }),
 
   syncNow: async (allowSecrets = false) => {
     const fn = getMizeClient().syncNow;
@@ -54,12 +116,10 @@ export const useSync = create<SyncStore>((set) => ({
     set({ busy: true, error: null });
     try {
       const next = await fn(allowSecrets);
-      set({
-        state: next,
+      applyNextSyncState(set, next, {
         busy: false,
-        error: next.lastError ?? null,
-        conflictModalOpen: next.conflicts.length > 0,
-        secretModalOpen: (next.secretWarnings?.length ?? 0) > 0,
+        openConflictModal: true,
+        openSecretModal: true,
       });
     } catch (e) {
       set({
@@ -75,11 +135,10 @@ export const useSync = create<SyncStore>((set) => ({
     set({ busy: true, error: null });
     try {
       const next = await fn(path, resolution);
-      set({
-        state: next,
+      applyNextSyncState(set, next, {
         busy: false,
-        error: next.lastError ?? null,
-        conflictModalOpen: next.conflicts.length > 0,
+        openConflictModal: true,
+        openSecretModal: false,
       });
       if (resolution !== "overwrite") {
         await usePages.getState().refresh();
@@ -88,6 +147,24 @@ export const useSync = create<SyncStore>((set) => ({
       set({
         busy: false,
         error: e instanceof Error ? e.message : "Không xử lý được xung đột",
+      });
+    }
+  },
+
+  setCloseBlocked: (blocked, reason = null) =>
+    set({
+      closeBlocked: blocked,
+      closeBlockedReason: blocked ? (reason ?? null) : null,
+    }),
+
+  forceClose: async () => {
+    const fn = getMizeClient().forceCloseApp;
+    if (!fn) return;
+    try {
+      await fn();
+    } catch (e) {
+      set({
+        error: e instanceof Error ? e.message : "Không thể thoát ứng dụng",
       });
     }
   },

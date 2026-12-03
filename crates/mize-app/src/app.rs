@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Instant;
 
 use tokio::sync::{watch, Mutex, Notify, RwLock};
 
@@ -116,6 +118,9 @@ pub struct MizeApp {
     pub(crate) runtime: Arc<RwLock<WorkspaceRuntime>>,
     pub(crate) active_chats: StdMutex<HashMap<String, watch::Sender<bool>>>,
     pub(crate) sync_state: Arc<RwLock<SyncState>>,
+    pub(crate) sync_in_flight: Arc<AtomicBool>,
+    pub(crate) sync_mutex: Arc<Mutex<()>>,
+    pub(crate) last_sync_finished_at: Arc<StdMutex<Option<Instant>>>,
     pub(crate) auto_sync_notify: Arc<Notify>,
     pub(crate) reminder_notify: Arc<Notify>,
     pub(crate) notification_channels: Arc<RwLock<Vec<Arc<dyn NotificationChannel>>>>,
@@ -164,6 +169,9 @@ impl MizeApp {
             runtime: Arc::new(RwLock::new(rt)),
             active_chats: StdMutex::new(HashMap::new()),
             sync_state: Arc::new(RwLock::new(initial_sync)),
+            sync_in_flight: Arc::new(AtomicBool::new(false)),
+            sync_mutex: Arc::new(Mutex::new(())),
+            last_sync_finished_at: Arc::new(StdMutex::new(None)),
             auto_sync_notify: Arc::new(Notify::new()),
             reminder_notify: Arc::new(Notify::new()),
             notification_channels: Arc::new(RwLock::new(notification_channels)),

@@ -499,6 +499,7 @@ export interface MizeEventHandlers {
   onSyncStatus?: (payload: SyncState) => void;
   onSyncConflict?: (payload: SyncConflict[]) => void;
   onSyncSecretWarning?: (payload: SecretFinding[]) => void;
+  onSyncCloseBlocked?: (payload: { reason: "conflict" | "secrets" }) => void;
   onPdfRenderRequest?: (payload: DocumentRenderRequest) => void;
   onNotificationsChanged?: () => void;
   onReminderTriggered?: (payload: ReminderItem) => void;
@@ -582,6 +583,9 @@ export interface AiClient {
 export interface SyncClient {
   getSyncState?: () => Promise<SyncState>;
   syncNow?: (allowSecrets?: boolean) => Promise<SyncState>;
+  syncOnFocus?: () => Promise<SyncState | null>;
+  forceCloseApp?: () => Promise<void>;
+  resetCloseHold?: () => Promise<void>;
   resolveSyncConflict?: (path: string, resolution: SyncConflictResolution) => Promise<SyncState>;
   getConflictDiff?: (path: string) => Promise<ConflictDiffView>;
   listGithubRepos?: (token?: string) => Promise<GithubRepoSummary[]>;

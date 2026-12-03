@@ -9,7 +9,10 @@ pub use blob::{
     normalize_for_hash, read_synced_file, remove_file_and_prune, scan_local_workspace,
     write_file_atomic, DEFAULT_GITIGNORE,
 };
-pub use engine::{SyncEngine, SyncOutcome};
+pub use engine::{
+    build_sync_commit_message, SyncEngine, SyncOutcome, MAX_BLOB_CONCURRENCY,
+    MAX_NON_FAST_FORWARD_RETRIES,
+};
 pub use github_api::{validate_repo_slug, GithubApiClient};
 pub use oauth::{
     parse_device_poll_json, parse_device_poll_response, poll_device_token, start_device_flow,

@@ -14,6 +14,14 @@ use mize_app::{MizeApp, WorkspaceWatcher};
 
 use crate::pdf_render::TauriDocumentRenderer;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosePhase {
+    Idle,
+    Closing,
+    HoldOnce,
+    ForceClose,
+}
+
 pub struct DesktopState {
     pub app: Arc<MizeApp>,
     pub pdf_renderer: Arc<TauriDocumentRenderer>,
@@ -24,6 +32,9 @@ pub struct DesktopState {
     pub creating_main_window: AtomicBool,
     pub closing_main_window: AtomicBool,
     pub reopen_after_close: AtomicBool,
+    pub close_phase: Mutex<ClosePhase>,
+    pub(crate) hiding_to_tray: AtomicBool,
+    pub(crate) pending_quit_sync: AtomicBool,
 }
 
 impl DesktopState {
@@ -42,6 +53,9 @@ impl DesktopState {
             creating_main_window: AtomicBool::new(false),
             closing_main_window: AtomicBool::new(false),
             reopen_after_close: AtomicBool::new(false),
+            close_phase: Mutex::new(ClosePhase::Idle),
+            hiding_to_tray: AtomicBool::new(false),
+            pending_quit_sync: AtomicBool::new(false),
         }
     }
 

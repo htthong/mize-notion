@@ -7,7 +7,16 @@ import type { ConflictDiffView } from "@/src/client/MizeClient";
 import { useSync } from "@/store/useSync";
 
 export function SyncConflictModal() {
-  const { state, busy, conflictModalOpen, error, closeConflicts, resolveConflict } = useSync();
+  const {
+    state,
+    busy,
+    conflictModalOpen,
+    closeBlocked,
+    error,
+    closeConflicts,
+    resolveConflict,
+    forceClose,
+  } = useSync();
   const [diffByPath, setDiffByPath] = useState<Record<string, ConflictDiffView | null>>({});
   const [loadingDiffPath, setLoadingDiffPath] = useState<string | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
@@ -67,6 +76,20 @@ export function SyncConflictModal() {
         <p className="mt-2.5 text-xs text-zinc-500 dark:text-zinc-400">
           Cả máy của bạn và GitHub đều sửa các tệp sau kể từ lần đồng bộ trước. Hãy chọn cách xử lý cho từng trang:
         </p>
+
+        {closeBlocked && (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/90 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/35 dark:text-amber-200">
+            <span>Đã giữ cửa sổ mở vì còn xung đột trước khi thoát.</span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void forceClose()}
+              className="shrink-0 rounded-lg border border-amber-300/90 bg-white px-2.5 py-1 text-[11.5px] font-medium text-amber-900 transition hover:bg-amber-100/70 disabled:opacity-50 dark:border-amber-700/70 dark:bg-white/[0.06] dark:text-amber-200 dark:hover:bg-white/[0.12]"
+            >
+              Thoát luôn, xử lý sau
+            </button>
+          </div>
+        )}
 
         <div className="mt-3 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1">
           {state.conflicts.map((c) => {
