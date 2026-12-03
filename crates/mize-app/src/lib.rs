@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod app;
+pub mod history;
 pub mod notifications;
 pub mod secrets;
 pub mod settings;

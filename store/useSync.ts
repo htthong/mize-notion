@@ -5,11 +5,16 @@ import { usePages } from "./usePages";
 
 export type CloseBlockedReason = "conflict" | "secrets";
 
+export function isSyncConfiguredForHistory(state: SyncState | null | undefined): boolean {
+  return Boolean(state && state.status !== "unconfigured" && state.repo?.trim());
+}
+
 interface SyncStore {
   state: SyncState | null;
   busy: boolean;
   conflictModalOpen: boolean;
   secretModalOpen: boolean;
+  historyPageId: string | null;
   closeBlocked: boolean;
   closeBlockedReason: CloseBlockedReason | null;
   error: string | null;
@@ -23,6 +28,8 @@ interface SyncStore {
   closeConflicts: () => void;
   openSecretWarnings: () => void;
   closeSecretWarnings: () => void;
+  openPageHistory: (pageId: string) => void;
+  closePageHistory: () => void;
 }
 
 function isTransientOrFailedStatus(status: SyncState["status"]): boolean {
@@ -88,6 +95,7 @@ export const useSync = create<SyncStore>((set) => ({
   busy: false,
   conflictModalOpen: false,
   secretModalOpen: false,
+  historyPageId: null,
   closeBlocked: false,
   closeBlockedReason: null,
   error: null,
@@ -173,4 +181,6 @@ export const useSync = create<SyncStore>((set) => ({
   closeConflicts: () => set({ conflictModalOpen: false }),
   openSecretWarnings: () => set({ secretModalOpen: true }),
   closeSecretWarnings: () => set({ secretModalOpen: false }),
+  openPageHistory: (pageId: string) => set({ historyPageId: pageId }),
+  closePageHistory: () => set({ historyPageId: null }),
 }));

@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { CalendarDays, Crop, LayoutTemplate, Moon, Plus, Search, Settings, Sparkles, Sun } from "lucide-react";
+import { CalendarDays, Crop, History, LayoutTemplate, Moon, Plus, Search, Settings, Sparkles, Sun } from "lucide-react";
 import { getMizeClient, type FullTextHit } from "@/src/client";
 import { recentPages } from "@/lib/pages/selectors";
 import { usePages } from "@/store/usePages";
+import { isSyncConfiguredForHistory, useSync } from "@/store/useSync";
 import { PageIcon } from "./PageIcon";
 
 interface CommandPaletteProps {
@@ -20,7 +21,7 @@ interface CommandPaletteProps {
   onOpenCalendar?: () => void;
 }
 
-type ActionIconKind = "plus" | "template" | "ai" | "capture" | "theme" | "settings" | "today" | "calendar";
+type ActionIconKind = "plus" | "template" | "ai" | "capture" | "theme" | "settings" | "today" | "calendar" | "history";
 
 type PaletteItem =
   | {
@@ -50,6 +51,7 @@ function ActionGlyph({ kind }: { kind: ActionIconKind }) {
   if (kind === "capture") return <Crop className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
   if (kind === "today") return <Sun className="h-4 w-4 text-amber-500" strokeWidth={1.75} />;
   if (kind === "calendar") return <CalendarDays className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
+  if (kind === "history") return <History className="h-4 w-4 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />;
   if (kind === "theme") return <Moon className="h-4 w-4 text-zinc-400" strokeWidth={1.75} />;
   return <Settings className="h-4 w-4 text-zinc-400" strokeWidth={1.75} />;
 }
@@ -66,7 +68,16 @@ export function CommandPalette({
   onOpenToday,
   onOpenCalendar,
 }: CommandPaletteProps) {
-  const { pages } = usePages();
+  const { pages, currentId } = usePages();
+  const syncState = useSync((s) => s.state);
+  const openPageHistory = useSync((s) => s.openPageHistory);
+  const activeHistoryPage = currentId ? pages[currentId] : undefined;
+  const canOpenActiveHistory = Boolean(
+    activeHistoryPage &&
+      !activeHistoryPage.noSync &&
+      !activeHistoryPage.isTemplate &&
+      isSyncConfiguredForHistory(syncState)
+  );
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<FullTextHit[]>([]);
   const [searching, setSearching] = useState(false);
@@ -192,6 +203,19 @@ export function CommandPalette({
               },
             ]
           : []),
+        ...(canOpenActiveHistory && activeHistoryPage
+          ? [
+              {
+                kind: "action" as const,
+                id: "__page_history__",
+                title: "Xem lịch sử phiên bản trang này",
+                actionIcon: "history" as const,
+                subtitle: activeHistoryPage.title,
+                section: "actions" as const,
+                run: () => openPageHistory(activeHistoryPage.id),
+              },
+            ]
+          : []),
         {
           kind: "action",
           id: "__theme__",
@@ -256,6 +280,25 @@ export function CommandPalette({
       });
     }
 
+    if (
+      canOpenActiveHistory &&
+      activeHistoryPage &&
+      foldedQ.length >= 2 &&
+      ["lich su", "history", "phien ban", "version", "khoi phuc", "restore"].some(
+        (kw) => kw.startsWith(foldedQ) || foldedQ.includes(kw)
+      )
+    ) {
+      pageItems.push({
+        kind: "action",
+        id: "__page_history__",
+        title: "Xem lịch sử phiên bản trang này",
+        actionIcon: "history",
+        subtitle: activeHistoryPage.title,
+        section: "results",
+        run: () => openPageHistory(activeHistoryPage.id),
+      });
+    }
+
     pageItems.push({
       kind: "action",
       id: "__create_q__",
@@ -279,6 +322,9 @@ export function CommandPalette({
     onCaptureToAI,
     onCycleTheme,
     onOpenSettings,
+    canOpenActiveHistory,
+    activeHistoryPage,
+    openPageHistory,
   ]);
 
   useEffect(() => {

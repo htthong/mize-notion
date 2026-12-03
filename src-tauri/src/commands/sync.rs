@@ -6,7 +6,8 @@ use tauri::{Manager, State};
 
 use mize_domain::{
     ConflictDiffView, DeviceFlowPollResult, DeviceFlowStart, GithubRepoSummary, GithubUserProfile,
-    GithubVerifyResult, SyncConflictResolution, SyncState,
+    GithubVerifyResult, PageDetail, PageVersionDiffView, PageVersionEntry, SyncConflictResolution,
+    SyncState,
 };
 
 use super::{err_str, ClosePhase, DesktopState};
@@ -147,6 +148,45 @@ pub async fn sync_on_focus(state: State<'_, DesktopState>) -> Result<Option<Sync
     state
         .app
         .sync_on_focus(Duration::from_secs(30))
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn sync_list_page_versions(
+    state: State<'_, DesktopState>,
+    page_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<PageVersionEntry>, String> {
+    state
+        .app
+        .list_page_versions(&page_id, limit)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn sync_get_page_version_diff(
+    state: State<'_, DesktopState>,
+    page_id: String,
+    commit_sha: String,
+) -> Result<PageVersionDiffView, String> {
+    state
+        .app
+        .get_page_version_diff(&page_id, &commit_sha)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn sync_restore_page_version(
+    state: State<'_, DesktopState>,
+    page_id: String,
+    commit_sha: String,
+) -> Result<PageDetail, String> {
+    state
+        .app
+        .restore_page_version(&page_id, &commit_sha)
         .await
         .map_err(err_str)
 }
