@@ -29,7 +29,17 @@ export function openSecretWarningPage(
 }
 
 export function SyncSecretWarningModal() {
-  const { state, busy, secretModalOpen, error, closeSecretWarnings, syncNow, refresh } = useSync();
+  const {
+    state,
+    busy,
+    secretModalOpen,
+    closeBlocked,
+    error,
+    closeSecretWarnings,
+    syncNow,
+    refresh,
+    forceClose,
+  } = useSync();
   const { select, refresh: refreshPages } = usePages();
   const [markingId, setMarkingId] = useState<string | null>(null);
   const [markingAll, setMarkingAll] = useState(false);
@@ -151,6 +161,20 @@ export function SyncSecretWarningModal() {
           <span className="font-semibold text-zinc-800 dark:text-zinc-200">Không sync (chỉ lưu máy)</span>, mở trang để
           xóa key, hoặc tiếp tục đồng bộ nếu đây chỉ là dữ liệu mẫu.
         </p>
+
+        {closeBlocked && (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200/90 bg-rose-50/70 px-3 py-2 text-xs text-rose-900 dark:border-rose-800/60 dark:bg-rose-950/35 dark:text-rose-200">
+            <span>Đã giữ cửa sổ mở vì còn cảnh báo trước khi thoát.</span>
+            <button
+              type="button"
+              disabled={working}
+              onClick={() => void forceClose()}
+              className="shrink-0 rounded-lg border border-rose-300/90 bg-white px-2.5 py-1 text-[11.5px] font-medium text-rose-900 transition hover:bg-rose-100/70 disabled:opacity-50 dark:border-rose-700/70 dark:bg-white/[0.06] dark:text-rose-200 dark:hover:bg-white/[0.12]"
+            >
+              Thoát luôn, xử lý sau
+            </button>
+          </div>
+        )}
 
         <div className="mt-3 flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto pr-1">
           {groups.length === 0 ? (
