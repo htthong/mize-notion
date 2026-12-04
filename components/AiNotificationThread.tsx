@@ -29,6 +29,7 @@ import {
 import { computeSnoozeIso, formatReminderRelative } from "@/lib/notifications/sound";
 import {
   getMizeClient,
+  getPlatformCapabilities,
   type ActiveReminderContext,
   type ChatSessionSummary,
   type ChatToolInvocation,
@@ -254,7 +255,10 @@ export function AiNotificationThread({
     sendNotificationPrompt(input);
   }
 
+  const isMobile = getPlatformCapabilities().isMobile;
+
   function handleTextareaKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (isMobile) return;
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       sendNotificationPrompt(input);
@@ -309,7 +313,7 @@ export function AiNotificationThread({
             type="button"
             onClick={onBackToChat}
             aria-label="Quay lại chat thường"
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-zinc-200/90 bg-[#fafaf8] px-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-white/[0.1] dark:bg-white/[0.05] dark:text-zinc-200 dark:hover:bg-white/[0.1]"
+            className="inline-flex h-9 shrink-0 items-center gap-1 rounded-md border border-zinc-200/90 bg-[#fafaf8] px-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-white/[0.1] dark:bg-white/[0.05] dark:text-zinc-200 dark:hover:bg-white/[0.1] sm:h-7 sm:px-2"
           >
             <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.85} />
             <span>Chat</span>
@@ -347,7 +351,7 @@ export function AiNotificationThread({
               onClick={onClose}
               title="Thu gọn (Esc / Ctrl+J)"
               aria-label="Thu gọn Trợ lý AI"
-              className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+              className="flex h-9 w-9 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100 sm:h-7 sm:w-7"
             >
               <X className="h-4 w-4" strokeWidth={1.85} />
             </button>
@@ -875,6 +879,7 @@ export function AiNotificationThread({
             ref={textareaRef}
             rows={1}
             value={input}
+            enterKeyHint={isMobile ? "enter" : "send"}
             onChange={(e) =>
               useChatRuntime
                 .getState()
@@ -892,7 +897,7 @@ export function AiNotificationThread({
                 : "Nhắn AI quản lý lịch & nhắc hẹn…"
             }
             aria-label="Nhắn AI trong luồng thông báo"
-            className="max-h-[100px] min-h-[24px] flex-1 resize-none bg-transparent py-0.5 text-xs text-zinc-800 outline-none placeholder:text-zinc-400 disabled:cursor-not-allowed disabled:opacity-60 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+            className="max-h-[100px] min-h-[24px] flex-1 resize-none bg-transparent py-0.5 text-base text-zinc-800 outline-none placeholder:text-zinc-400 disabled:cursor-not-allowed disabled:opacity-60 dark:text-zinc-100 dark:placeholder:text-zinc-500 sm:text-xs"
           />
           {busy ? (
             <button
@@ -900,9 +905,9 @@ export function AiNotificationThread({
               onClick={() => useChatRuntime.getState().stopSession(AI_NOTIFICATION_SESSION_ID)}
               aria-label="Dừng trả lời"
               title="Dừng trả lời"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-zinc-200 text-zinc-800 transition hover:bg-zinc-300 dark:bg-white/[0.12] dark:text-zinc-100"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-zinc-200 text-zinc-800 transition hover:bg-zinc-300 dark:bg-white/[0.12] dark:text-zinc-100 sm:h-7 sm:w-7"
             >
-              <Square className="h-3 w-3 fill-current" />
+              <Square className="h-3.5 w-3.5 fill-current sm:h-3 sm:w-3" />
             </button>
           ) : (
             <button
@@ -910,9 +915,9 @@ export function AiNotificationThread({
               disabled={!input.trim() || hasKey === false}
               aria-label="Gửi tin nhắn"
               title="Gửi tin nhắn"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-zinc-900 text-white transition hover:bg-zinc-800 disabled:bg-zinc-200 disabled:text-zinc-400 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white dark:disabled:bg-white/[0.08] dark:disabled:text-zinc-500"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-zinc-900 text-white transition hover:bg-zinc-800 disabled:bg-zinc-200 disabled:text-zinc-400 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white dark:disabled:bg-white/[0.08] dark:disabled:text-zinc-500 sm:h-7 sm:w-7"
             >
-              <ArrowUp className="h-3.5 w-3.5" strokeWidth={2.2} />
+              <ArrowUp className="h-4 w-4 sm:h-3.5 sm:w-3.5" strokeWidth={2.2} />
             </button>
           )}
         </div>

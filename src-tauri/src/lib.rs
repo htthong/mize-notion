@@ -1,3 +1,4 @@
+mod android_bridge;
 mod commands;
 mod events;
 mod keychain;
@@ -6,6 +7,7 @@ mod pdf_render;
 mod protocol;
 #[cfg(desktop)]
 mod tray;
+mod update;
 
 use std::fs;
 #[cfg(any(desktop, test))]
@@ -171,9 +173,19 @@ fn resolve_config_dir(app: &tauri::AppHandle) -> DataDirResolution {
     }
 }
 
+struct TauriNetworkMeteredPort<R: tauri::Runtime>(tauri::AppHandle<R>);
+
+#[async_trait::async_trait]
+impl<R: tauri::Runtime> mize_domain::NetworkMeteredPort for TauriNetworkMeteredPort<R> {
+    async fn is_metered(&self) -> bool {
+        android_bridge::is_network_metered(&self.0).await
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
+        .plugin(android_bridge::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init());
 
@@ -188,21 +200,30 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let resolved = resolve_config_dir(&handle);
-            let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecretStore::new(
+            let keychain_store = Arc::new(KeychainSecretStore::new_with_app(
                 &resolved.dir,
                 resolved.single_dir_mode,
+                Some(handle.clone()),
             ));
+            #[cfg(mobile)]
+            tauri::async_runtime::block_on(keychain_store.migrate_legacy_plaintext_on_startup());
+            let secrets: Arc<dyn SecretStore> = keychain_store;
             let sink = Arc::new(TauriEventSink::new(handle.clone()));
             let pdf_renderer = Arc::new(TauriDocumentRenderer::new(handle.clone()));
 
             let mize_app = Arc::new(tauri::async_runtime::block_on(
                 MizeApp::open_with_renderer(resolved.dir, secrets, sink, pdf_renderer.clone()),
             )?);
+            #[cfg(mobile)]
+            os_notify::init_mobile_notifications(&handle);
             tauri::async_runtime::block_on(
                 mize_app.register_notification_channel(Arc::new(os_notify::OsNotificationChannel::new(
                     mize_app.clone(),
-                    handle,
+                    handle.clone(),
                 ))),
+            );
+            tauri::async_runtime::block_on(
+                mize_app.register_network_port(Arc::new(TauriNetworkMeteredPort(handle.clone()))),
             );
             let initial_tray = tauri::async_runtime::block_on(mize_app.get_settings())
                 .map(|s| s.notifications.minimize_to_tray)
@@ -253,6 +274,11 @@ pub fn run() {
             commands::settings::open_external_url,
             commands::settings::window_set_theme,
             commands::settings::app_platform_info,
+            update::app_check_android_update,
+            commands::mobile::mobile_consume_pending_intents,
+            commands::mobile::mobile_read_shared_file,
+            commands::mobile::mobile_biometric_status,
+            commands::mobile::mobile_biometric_authenticate,
             commands::ai::ai_has_key,
             commands::ai::ai_list_models,
             commands::ai::ai_extract_document,
@@ -271,6 +297,8 @@ pub fn run() {
             commands::ai::ai_render_pdf_response,
             commands::sync::sync_get_state,
             commands::sync::sync_now,
+            commands::sync::sync_on_resume,
+            commands::sync::sync_on_background,
             commands::sync::sync_resolve_conflict,
             commands::sync::sync_get_conflict_diff,
             commands::sync::sync_github_list_repos,
@@ -289,6 +317,10 @@ pub fn run() {
             commands::notifications::notifications_ack_popup,
             commands::notifications::notifications_delete,
             commands::notifications::notifications_schedule_test,
+            commands::notifications::notifications_permission_state,
+            commands::notifications::notifications_request_permission,
+            commands::notifications::notifications_open_settings,
+            commands::notifications::notifications_consume_open_target,
             commands::notifications::tray_consume_open_notifications,
             commands::tasks::tasks_list,
             commands::tasks::tasks_get,

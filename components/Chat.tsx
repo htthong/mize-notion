@@ -16,6 +16,7 @@ import { MAX_ATTACHMENTS_PER_MESSAGE } from "@/lib/ai/attachments";
 import type { PreparedAttachment } from "@/lib/ai/client-files";
 import { formatUnreadBadgeCount } from "@/lib/notifications/format";
 import { readUiStorage, writeUiStorage } from "@/lib/ui-storage";
+import { getPlatformCapabilities } from "@/src/client";
 import { useNotifications } from "@/store/useNotifications";
 import { usePages } from "@/store/usePages";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
@@ -72,6 +73,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
   const current = currentId ? pages[currentId] : undefined;
   const effectivePage = session.effectivePageId ? pages[session.effectivePageId] : undefined;
   const unreadBadge = formatUnreadBadgeCount(unreadReminders.length);
+  const isMobile = getPlatformCapabilities().isMobile;
 
   const contextLabel = (contextKey: string) => {
     if (contextKey === "__none__") return "Toàn workspace";
@@ -82,31 +84,31 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
     <div
       className="relative flex min-h-0 flex-1 flex-col"
       onDragEnter={(e) => {
-        if (!e.dataTransfer?.types?.includes("Files")) return;
+        if (isMobile || !e.dataTransfer?.types?.includes("Files")) return;
         e.preventDefault();
         dragDepthRef.current += 1;
         setDraggingOver(true);
       }}
       onDragOver={(e) => {
-        if (!e.dataTransfer?.types?.includes("Files")) return;
+        if (isMobile || !e.dataTransfer?.types?.includes("Files")) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = "copy";
       }}
       onDragLeave={(e) => {
-        if (!e.dataTransfer?.types?.includes("Files")) return;
+        if (isMobile || !e.dataTransfer?.types?.includes("Files")) return;
         e.preventDefault();
         dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
         if (dragDepthRef.current === 0) setDraggingOver(false);
       }}
       onDrop={(e) => {
-        if (!e.dataTransfer?.files?.length) return;
+        if (isMobile || !e.dataTransfer?.files?.length) return;
         e.preventDefault();
         dragDepthRef.current = 0;
         setDraggingOver(false);
         void session.addFiles(e.dataTransfer.files);
       }}
     >
-      {draggingOver && (
+      {draggingOver && !isMobile && (
         <div className="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-400 bg-white/95 text-xs font-medium text-zinc-700 dark:border-white/30 dark:bg-[#141416]/95 dark:text-zinc-200">
           <Upload className="h-5 w-5" strokeWidth={1.75} />
           <span>Thả tệp hoặc ảnh để đính kèm</span>
@@ -135,10 +137,10 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
                 ? `Thông báo nhắc hẹn (${unreadReminders.length} chưa đọc)`
                 : "Thông báo nhắc hẹn"
             }
-            className={`relative flex h-7 items-center justify-center gap-1 rounded-md transition ${
+            className={`relative flex h-9 items-center justify-center gap-1 rounded-md transition sm:h-7 ${
               unreadBadge
-                ? "bg-red-50 px-1.5 text-red-600 ring-1 ring-red-500/30 hover:bg-red-100 dark:bg-red-500/15 dark:text-red-300 dark:hover:bg-red-500/25"
-                : "w-7 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+                ? "bg-red-50 px-2 text-red-600 ring-1 ring-red-500/30 hover:bg-red-100 dark:bg-red-500/15 dark:text-red-300 dark:hover:bg-red-500/25 sm:px-1.5"
+                : "w-9 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100 sm:w-7"
             }`}
           >
             <Bell className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
@@ -154,7 +156,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
             aria-pressed={session.historyOpen}
             title="Lịch sử chat"
             aria-label="Lịch sử chat"
-            className={`flex h-7 w-7 items-center justify-center rounded-md transition ${
+            className={`flex h-9 w-9 items-center justify-center rounded-md transition sm:h-7 sm:w-7 ${
               session.historyOpen
                 ? "bg-zinc-100 text-zinc-900 dark:bg-white/[0.1] dark:text-zinc-100"
                 : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
@@ -168,12 +170,12 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
               onClick={session.startNewChat}
               title="Cuộc trò chuyện mới"
               aria-label="Cuộc trò chuyện mới"
-              className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+              className="flex h-9 w-9 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100 sm:h-7 sm:w-7"
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={1.9} />
             </button>
           )}
-          {onToggleExpand && (
+          {onToggleExpand && !isMobile && (
             <button
               type="button"
               onClick={onToggleExpand}
@@ -194,7 +196,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
               onClick={onClose}
               title="Thu gọn (Esc / Ctrl+J)"
               aria-label="Thu gọn Trợ lý AI"
-              className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+              className="flex h-10 w-10 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100 sm:h-7 sm:w-7"
             >
               <X className="h-4 w-4" strokeWidth={1.85} />
             </button>
@@ -320,6 +322,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
               })
             }
             onStopSession={session.stopActiveSession}
+            onReportError={(msg) => session.setOpError(msg)}
           />
         </>
       )}

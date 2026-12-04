@@ -52,6 +52,7 @@ import { createTauriWindowActions } from "../src/client";
 import {
   buildPlatformCapabilities,
   detectMobileUserAgent,
+  getActivePlatformInfo,
   resetPlatformInfoOverride,
   setPlatformInfoOverride,
 } from "../src/client";
@@ -403,6 +404,18 @@ describe("Platform capabilities & mobile WindowControls guard", () => {
       } else {
         delete (globalThis as { window?: unknown }).window;
       }
+    }
+  });
+
+  it("applies runtime platform override via getActivePlatformInfo and resets cleanly", () => {
+    try {
+      setPlatformInfoOverride({ isMobile: true, os: "ios" });
+      expect(getActivePlatformInfo()).toEqual({ isMobile: true, os: "ios" });
+
+      resetPlatformInfoOverride();
+      expect(getActivePlatformInfo().isMobile).toBe(false);
+    } finally {
+      resetPlatformInfoOverride();
     }
   });
 });

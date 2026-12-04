@@ -11,15 +11,12 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
 import {
-  Bell,
   CalendarDays,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   PanelLeft,
-  Plus,
 } from "lucide-react";
 import {
   addDaysYmd,
@@ -36,28 +33,28 @@ import {
   todayYmd,
   utcIsoToLocalDateAndTime,
 } from "@/lib/tasks/selectors";
+import {
+  BACK_PRIORITY,
+  ESCAPE_PRIORITY,
+  registerBackHandler,
+  registerEscapeHandler,
+} from "@/lib/mobile/backStack";
+import { getPlatformCapabilities } from "@/src/client";
 import type { TaskItem, UpdateTaskInput } from "@/src/client/MizeClient";
 import { usePages } from "@/store/usePages";
 import { useTasks } from "@/store/useTasks";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
-import { TaskDetailStrip, resolveReminderUtcIso } from "./TaskDetailStrip";
-import { TaskErrorBanner, TaskRow } from "./TaskRow";
+import { CalendarDayAgenda } from "./CalendarDayAgenda";
+import {
+  CalendarPickerPopover,
+  computeCalendarPickerPosition,
+} from "./CalendarPickerPopover";
+import { resolveReminderUtcIso } from "./TaskDetailStrip";
+import { TaskErrorBanner } from "./TaskRow";
+
+export { buildYearGrid, computeCalendarPickerPosition } from "./CalendarPickerPopover";
 
 const WEEKDAY_HEADERS = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"] as const;
-const MONTH_SHORT_LABELS = [
-  "Th1",
-  "Th2",
-  "Th3",
-  "Th4",
-  "Th5",
-  "Th6",
-  "Th7",
-  "Th8",
-  "Th9",
-  "Th10",
-  "Th11",
-  "Th12",
-] as const;
 const CALENDAR_TASK_DND_MIME = "text/x-mize-task-id";
 
 const useIsomorphicLayoutEffect =
@@ -70,26 +67,6 @@ function formatWeekRangeHeading(anchorYmd: string): string {
   const last = week[6].ymd;
   const fmt = (ymd: string) => `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}`;
   return `${fmt(first)} – ${fmt(last)}/${last.slice(0, 4)}`;
-}
-
-export function buildYearGrid(anchorYear: number): number[] {
-  const safeYear = Number.isInteger(anchorYear) ? anchorYear : new Date().getFullYear();
-  const start = Math.floor(safeYear / 12) * 12;
-  return Array.from({ length: 12 }, (_, idx) => start + idx);
-}
-
-export function computeCalendarPickerPosition(
-  anchor: { bottom: number; left: number },
-  viewport: { width: number; height: number },
-  popoverWidth = 272,
-  gap = 8,
-  margin = 12
-): { top: number; left: number } {
-  const maxTop = Math.max(margin, viewport.height - margin - 240);
-  const top = Math.min(maxTop, Math.max(margin, Math.round(anchor.bottom + gap)));
-  const maxLeft = Math.max(margin, viewport.width - popoverWidth - margin);
-  const left = Math.min(maxLeft, Math.max(margin, Math.round(anchor.left)));
-  return { top, left };
 }
 
 export function buildCalendarReschedulePatch(
@@ -200,17 +177,19 @@ export function CalendarView({
         setPickerOpen(false);
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        setPickerOpen(false);
-      }
-    };
+    const unregEsc = registerEscapeHandler(ESCAPE_PRIORITY.POPOVER, () => {
+      setPickerOpen(false);
+      return true;
+    });
+    const unregBack = registerBackHandler(BACK_PRIORITY.PALETTE, () => {
+      setPickerOpen(false);
+      return true;
+    });
     document.addEventListener("mousedown", onMouseDown);
-    document.addEventListener("keydown", onKeyDown);
     return () => {
+      unregEsc();
+      unregBack();
       document.removeEventListener("mousedown", onMouseDown);
-      document.removeEventListener("keydown", onKeyDown);
     };
   }, [pickerOpen]);
 
@@ -222,7 +201,6 @@ export function CalendarView({
     () => buildWeekDates(calendarDate),
     [calendarDate]
   );
-  const yearGrid = useMemo(() => buildYearGrid(pickerYear), [pickerYear]);
 
   const tasksByDate = useMemo(() => {
     const map = new Map<string, TaskItem[]>();
@@ -369,170 +347,23 @@ export function CalendarView({
   const openPage = (pid: string) => {
     usePages.getState().select(pid);
     useWorkspaceView.getState().openPage();
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("mize:open-main-view"));
+    }
   };
 
   const headingText =
     mode === "month"
       ? formatMonthHeading(calendarDate)
       : formatWeekRangeHeading(calendarDate);
-
-  const pickerOverlay = pickerOpen ? (
-    <>
-      <div
-        className="fixed inset-0 z-30"
-        aria-hidden="true"
-        onClick={() => setPickerOpen(false)}
-      />
-      <div
-        ref={pickerPopoverRef}
-        role="dialog"
-        aria-label="Chọn tháng và năm"
-        style={{ top: `${pickerPos.top}px`, left: `${pickerPos.left}px` }}
-        className="fixed z-40 w-[272px] max-w-[calc(100vw-2rem)] animate-pop-in rounded-xl border border-zinc-200/90 bg-white p-3 shadow-popover dark:border-white/[0.1] dark:bg-[#18181b]"
-      >
-        <div className="flex items-center justify-between gap-1 pb-2.5">
-          <button
-            type="button"
-            aria-label={pickerView === "months" ? "Năm trước" : "12 năm trước"}
-            onClick={() =>
-              setPickerYear((y) =>
-                Math.max(1900, y - (pickerView === "months" ? 1 : 12))
-              )
-            }
-            className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
-          >
-            <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              setPickerView((v) => (v === "months" ? "years" : "months"))
-            }
-            aria-label={
-              pickerView === "months"
-                ? `Chọn năm (${pickerYear})`
-                : "Quay lại chọn tháng"
-            }
-            className="rounded-md px-2.5 py-1 text-xs font-semibold text-zinc-800 transition hover:bg-zinc-100 dark:text-zinc-100 dark:hover:bg-white/[0.08]"
-          >
-            {pickerView === "months"
-              ? pickerYear
-              : `${yearGrid[0]} – ${yearGrid[yearGrid.length - 1]}`}
-          </button>
-
-          <button
-            type="button"
-            aria-label={pickerView === "months" ? "Năm sau" : "12 năm sau"}
-            onClick={() =>
-              setPickerYear((y) =>
-                Math.min(2100, y + (pickerView === "months" ? 1 : 12))
-              )
-            }
-            className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
-          >
-            <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.75} />
-          </button>
-        </div>
-
-        {pickerView === "months" ? (
-          <div className="grid grid-cols-3 gap-1.5">
-            {MONTH_SHORT_LABELS.map((label, idx) => {
-              const isSelectedMonth =
-                pickerYear === year && idx === monthIndex0;
-              const isCurrentMonth =
-                pickerYear === todayYear && idx === todayMonth0;
-              return (
-                <button
-                  key={label}
-                  type="button"
-                  aria-label={`Tháng ${idx + 1}`}
-                  aria-pressed={isSelectedMonth}
-                  onClick={() => jumpToMonth(idx)}
-                  className={`relative flex h-8 items-center justify-center rounded-lg text-xs font-medium transition ${
-                    isSelectedMonth
-                      ? "bg-zinc-900 font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900"
-                      : "border border-zinc-200/70 bg-white text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
-                  }`}
-                >
-                  <span>{label}</span>
-                  {isCurrentMonth && !isSelectedMonth && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute bottom-1 h-1 w-1 rounded-full bg-zinc-700 dark:bg-zinc-300"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="grid grid-cols-3 gap-1.5">
-            {yearGrid.map((y) => {
-              const isSelectedYear = y === pickerYear;
-              const isCurrentYear = y === todayYear;
-              return (
-                <button
-                  key={y}
-                  type="button"
-                  aria-pressed={isSelectedYear}
-                  onClick={() => {
-                    setPickerYear(y);
-                    setPickerView("months");
-                  }}
-                  className={`relative flex h-8 items-center justify-center rounded-lg text-xs font-medium transition ${
-                    isSelectedYear
-                      ? "bg-zinc-900 font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900"
-                      : "border border-zinc-200/70 bg-white text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
-                  }`}
-                >
-                  <span>{y}</span>
-                  {isCurrentYear && !isSelectedYear && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute bottom-1 h-1 w-1 rounded-full bg-zinc-700 dark:bg-zinc-300"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-zinc-100 pt-2.5 dark:border-white/[0.07]">
-          <input
-            type="date"
-            aria-label="Nhảy tới ngày"
-            value={calendarDate}
-            onChange={(e) => {
-              const nextYmd = e.target.value;
-              if (parseYmd(nextYmd)) {
-                selectDay(nextYmd);
-                setPickerOpen(false);
-              }
-            }}
-            className="min-w-0 flex-1 rounded-md border border-zinc-200/90 bg-white px-2 py-1 text-[11px] text-zinc-700 outline-none focus:border-zinc-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:focus:border-white/30"
-          />
-          <button
-            type="button"
-            onClick={() => {
-              selectDay(today);
-              setPickerOpen(false);
-            }}
-            className="shrink-0 rounded-md border border-zinc-200/80 bg-zinc-50 px-2 py-1 text-[11px] font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-white/[0.1] dark:bg-white/[0.05] dark:text-zinc-200 dark:hover:bg-white/[0.1]"
-          >
-            Hôm nay
-          </button>
-        </div>
-      </div>
-    </>
-  ) : null;
+  const isMobile = getPlatformCapabilities().isMobile;
+  const dragAttr = !isMobile ? { "data-tauri-drag-region": true as const } : {};
 
   return (
     <div className="flex min-h-full flex-col lg:h-full">
       <header
-        data-tauri-drag-region
-        className={`sticky top-0 z-10 flex h-11 shrink-0 select-none items-center gap-2 border-b border-zinc-200/70 bg-white ${windowControls ? "pl-4 pr-0" : "px-4"} text-xs text-zinc-500 dark:border-white/[0.07] dark:bg-[#141416] dark:text-zinc-400`}
+        {...dragAttr}
+        className={`sticky top-0 z-10 flex h-11 shrink-0 select-none items-center gap-1.5 border-b border-zinc-200/70 bg-white ${windowControls ? "pl-4 pr-0" : "px-2.5 sm:px-4"} text-xs text-zinc-500 dark:border-white/[0.07] dark:bg-[#141416] dark:text-zinc-400 sm:gap-2`}
       >
         {leftCollapsed && onOpenLeft && (
           <button
@@ -552,7 +383,7 @@ export function CalendarView({
             onClick={() => stepPeriod(-1)}
             aria-label={mode === "month" ? "Tháng trước" : "Tuần trước"}
             title={mode === "month" ? "Tháng trước" : "Tuần trước"}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-zinc-200/80 bg-white text-zinc-600 transition hover:bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-zinc-200/80 bg-white text-zinc-600 transition hover:bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08] sm:h-7 sm:w-7"
           >
             <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
           </button>
@@ -566,7 +397,7 @@ export function CalendarView({
               aria-expanded={pickerOpen}
               aria-label="Chọn tháng và năm"
               title="Bấm để đổi tháng, năm hoặc nhảy tới ngày"
-              className={`inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border px-2 text-xs font-semibold transition ${
+              className={`inline-flex h-8 max-w-full items-center gap-1 rounded-md border px-1.5 text-xs font-semibold transition sm:h-7 sm:gap-1.5 sm:px-2 ${
                 pickerOpen
                   ? "border-zinc-300 bg-zinc-100 text-zinc-900 dark:border-white/[0.18] dark:bg-white/[0.1] dark:text-zinc-100"
                   : "border-transparent text-zinc-800 hover:border-zinc-200/80 hover:bg-zinc-100/80 dark:text-zinc-100 dark:hover:border-white/[0.1] dark:hover:bg-white/[0.06]"
@@ -591,7 +422,7 @@ export function CalendarView({
             onClick={() => stepPeriod(1)}
             aria-label={mode === "month" ? "Tháng sau" : "Tuần sau"}
             title={mode === "month" ? "Tháng sau" : "Tuần sau"}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-zinc-200/80 bg-white text-zinc-600 transition hover:bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-zinc-200/80 bg-white text-zinc-600 transition hover:bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08] sm:h-7 sm:w-7"
           >
             <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.75} />
           </button>
@@ -599,13 +430,13 @@ export function CalendarView({
           <button
             type="button"
             onClick={() => selectDay(today)}
-            className="ml-0.5 hidden h-7 shrink-0 rounded-md border border-zinc-200/80 bg-white px-2.5 text-[11.5px] font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08] sm:inline-flex sm:items-center"
+            className="ml-0.5 inline-flex h-8 shrink-0 items-center rounded-md border border-zinc-200/80 bg-white px-1.5 text-[11px] font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08] sm:h-7 sm:px-2.5 sm:text-[11.5px]"
           >
             Hôm nay
           </button>
         </div>
 
-        <div data-tauri-drag-region className="min-w-0 flex-1 self-stretch" />
+        <div {...dragAttr} className="min-w-0 flex-1 self-stretch" />
 
         <div
           role="group"
@@ -616,7 +447,7 @@ export function CalendarView({
             type="button"
             aria-pressed={mode === "month"}
             onClick={() => setMode("month")}
-            className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+            className={`rounded-md border px-1.5 py-0.5 text-[11px] font-medium transition sm:px-2 ${
               mode === "month"
                 ? "border-zinc-200/80 bg-white text-zinc-900 dark:border-white/[0.1] dark:bg-white/[0.12] dark:text-zinc-100"
                 : "border-transparent text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
@@ -628,7 +459,7 @@ export function CalendarView({
             type="button"
             aria-pressed={mode === "week"}
             onClick={() => setMode("week")}
-            className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+            className={`rounded-md border px-1.5 py-0.5 text-[11px] font-medium transition sm:px-2 ${
               mode === "week"
                 ? "border-zinc-200/80 bg-white text-zinc-900 dark:border-white/[0.1] dark:bg-white/[0.12] dark:text-zinc-100"
                 : "border-transparent text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
@@ -640,13 +471,34 @@ export function CalendarView({
         {windowControls}
       </header>
 
-      {pickerOverlay &&
-        (mounted && typeof document !== "undefined"
-          ? createPortal(pickerOverlay, document.body)
-          : pickerOverlay)}
+      <CalendarPickerPopover
+        open={pickerOpen}
+        mounted={mounted}
+        popoverRef={pickerPopoverRef}
+        pickerPos={pickerPos}
+        pickerView={pickerView}
+        pickerYear={pickerYear}
+        year={year}
+        monthIndex0={monthIndex0}
+        today={today}
+        todayYear={todayYear}
+        todayMonth0={todayMonth0}
+        calendarDate={calendarDate}
+        onClose={() => setPickerOpen(false)}
+        onStepYear={(delta) =>
+          setPickerYear((y) => Math.max(1900, Math.min(2100, y + delta)))
+        }
+        onToggleView={() => setPickerView((v) => (v === "months" ? "years" : "months"))}
+        onSelectMonth={jumpToMonth}
+        onSelectYear={(targetYear) => {
+          setPickerYear(targetYear);
+          setPickerView("months");
+        }}
+        onSelectDate={selectDay}
+      />
 
       <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_280px] lg:grid-rows-[minmax(0,1fr)]">
-        <div className="flex min-h-0 flex-col p-4 sm:p-6 lg:overflow-y-auto">
+        <div className="flex min-h-0 flex-col p-3 sm:p-6 lg:overflow-y-auto">
           {error && (
             <div className="mb-4">
               <TaskErrorBanner error={error} />
@@ -661,7 +513,7 @@ export function CalendarView({
                   </div>
                 ))}
               </div>
-              <div className="grid flex-1 auto-rows-[minmax(76px,1fr)] grid-cols-7 gap-1">
+              <div className="grid flex-1 auto-rows-[minmax(48px,auto)] grid-cols-7 gap-1 sm:auto-rows-[minmax(76px,1fr)]">
                 {monthCells.map((cell) => {
                   const cellTasks = tasksByDate.get(cell.ymd) ?? [];
                   const openTasks = cellTasks.filter((t) => t.status === "todo");
@@ -687,7 +539,7 @@ export function CalendarView({
                       onDrop={(e) => handleDayDrop(e, cell.ymd)}
                       aria-label={formatVietnameseDateHeading(cell.ymd)}
                       aria-pressed={isSelected}
-                      className={`flex min-h-[76px] cursor-pointer flex-col items-stretch rounded-lg border p-1.5 text-left transition outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/20 dark:focus-visible:ring-white/25 ${
+                      className={`flex min-h-[48px] cursor-pointer flex-col items-stretch rounded-lg border p-1.5 text-left transition outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/20 dark:focus-visible:ring-white/25 sm:min-h-[76px] ${
                         isDragOver
                           ? "border-dashed border-zinc-800 bg-zinc-100/90 dark:border-zinc-300 dark:bg-white/[0.1]"
                           : isSelected
@@ -732,7 +584,7 @@ export function CalendarView({
                             <button
                               key={t.id}
                               type="button"
-                              draggable
+                              draggable={!isMobile}
                               onDragStart={(e) => handlePillDragStart(e, t)}
                               onDragEnd={handlePillDragEnd}
                               onClick={(e) => {
@@ -819,7 +671,7 @@ export function CalendarView({
                             <button
                               key={t.id}
                               type="button"
-                              draggable={t.status === "todo"}
+                              draggable={!isMobile && t.status === "todo"}
                               onDragStart={(e) => handlePillDragStart(e, t)}
                               onDragEnd={handlePillDragEnd}
                               onClick={(e) => {
@@ -852,92 +704,28 @@ export function CalendarView({
           )}
         </div>
 
-        <aside
-          aria-label="Chi tiết ngày đang chọn"
-          className="border-t border-zinc-200/70 bg-zinc-50/50 p-4 dark:border-white/[0.07] dark:bg-[#101012]/60 lg:overflow-y-auto lg:border-l lg:border-t-0"
-        >
-          <h2 className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">
-            {formatVietnameseDateHeading(calendarDate)}
-          </h2>
-
-          <form onSubmit={(e) => void handleQuickAdd(e)} className="mt-3 space-y-2">
-            <div className="flex items-center gap-1.5">
-              <input
-                value={newTitle}
-                onChange={(e) => setNewTitle(e.target.value)}
-                placeholder="+ Thêm việc trong ngày…"
-                aria-label="Thêm việc cho ngày đang chọn"
-                className="min-w-0 flex-1 rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-zinc-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-100 dark:focus:border-white/30"
-              />
-              <button
-                type="submit"
-                disabled={submitting || !newTitle.trim()}
-                aria-label="Thêm"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-white transition hover:bg-zinc-800 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-              >
-                <Plus className="h-3.5 w-3.5" strokeWidth={2} />
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                aria-pressed={reminderEnabled}
-                onClick={() => setReminderEnabled((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-                  reminderEnabled
-                    ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
-                    : "border-zinc-200/80 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
-                }`}
-              >
-                <Bell className="h-3 w-3 shrink-0" strokeWidth={1.75} />
-                <span>{reminderEnabled ? "Nhắc lúc" : "Nhắc giờ"}</span>
-              </button>
-              {reminderEnabled && (
-                <input
-                  type="time"
-                  aria-label="Giờ nhắc hẹn"
-                  value={reminderTime}
-                  onChange={(e) => setReminderTime(e.target.value)}
-                  className="rounded-md border border-zinc-200/90 bg-white px-2 py-1 text-[11px] text-zinc-700 outline-none focus:border-zinc-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:focus:border-white/30"
-                />
-              )}
-            </div>
-          </form>
-
-          <div className="mt-4 space-y-1">
-            {dayTasks.length === 0 ? (
-              <p className="py-4 text-center text-xs text-zinc-400 dark:text-zinc-500">
-                Không có việc nào trong ngày này.
-              </p>
-            ) : (
-              dayTasks.map((task) => {
-                const isSelected = selectedTask?.id === task.id;
-                return (
-                  <div key={task.id}>
-                    <TaskRow
-                      task={task}
-                      selected={isSelected}
-                      pageMeta={task.pageId ? pages[task.pageId] : undefined}
-                      onToggle={(nextDone) => void toggleTask(task.id, nextDone)}
-                      onSelect={() =>
-                        setSelectedTaskId(isSelected ? null : task.id)
-                      }
-                      onOpenPage={openPage}
-                    />
-                    {isSelected && (
-                      <TaskDetailStrip
-                        task={task}
-                        onClose={() => setSelectedTaskId(null)}
-                        onDeleted={() => setSelectedTaskId(null)}
-                      />
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </aside>
+        <CalendarDayAgenda
+          calendarDate={calendarDate}
+          newTitle={newTitle}
+          reminderEnabled={reminderEnabled}
+          reminderTime={reminderTime}
+          submitting={submitting}
+          dayTasks={dayTasks}
+          selectedTaskId={selectedTask?.id ?? null}
+          pages={pages}
+          onChangeTitle={setNewTitle}
+          onToggleReminder={() => setReminderEnabled((v) => !v)}
+          onChangeReminderTime={setReminderTime}
+          onQuickAdd={(e) => void handleQuickAdd(e)}
+          onToggleTask={(taskId, nextDone) => void toggleTask(taskId, nextDone)}
+          onSelectTask={setSelectedTaskId}
+          onOpenPage={openPage}
+          onRescheduleTask={(task, targetYmd) => {
+            if (task.dueDate === targetYmd) return;
+            void updateTask(task.id, buildCalendarReschedulePatch(task, targetYmd));
+            openTaskOnCalendar(targetYmd, task.id);
+          }}
+        />
       </div>
     </div>
   );

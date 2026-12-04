@@ -38,6 +38,11 @@ describe("check-arch-guardrails", () => {
       "fe-client-public-entry"
     );
 
+    const badPlatform = 'import { getPlatformCapabilities } from "@/src/client/platform";\n';
+    expect(checkFileContent("components/Foo.tsx", badPlatform).map((v) => v.rule)).toContain(
+      "fe-client-public-entry"
+    );
+
     const goodPublicAndTypes = [
       'import { getMizeClient, isTauriRuntime } from "@/src/client";',
       'import type { PagePatch } from "@/src/client/MizeClient";',
@@ -76,6 +81,25 @@ describe("check-arch-guardrails", () => {
       'const v = readUiStorage("k");',
     ].join("\n");
     expect(checkFileContent("components/Foo.tsx", good)).toEqual([]);
+  });
+
+  it("enforces ui-no-direct-platform-sniff in components/ while allowing navigator.clipboard", () => {
+    const dotSniff = "const isAndroid = /Android/i.test(navigator.userAgent);\n";
+    expect(checkFileContent("components/Foo.tsx", dotSniff).map((v) => v.rule)).toEqual([
+      "ui-no-direct-platform-sniff",
+    ]);
+
+    const bracketSniff = 'const plat = navigator["platform"];\n';
+    expect(checkFileContent("components/Foo.tsx", bracketSniff).map((v) => v.rule)).toEqual([
+      "ui-no-direct-platform-sniff",
+    ]);
+
+    const allowedCode = [
+      "// Never inspect navigator.userAgent directly here.",
+      'const hint = "navigator.platform";',
+      "await navigator.clipboard?.writeText('id');",
+    ].join("\n");
+    expect(checkFileContent("components/Foo.tsx", allowedCode)).toEqual([]);
   });
 
   it("enforces rust-no-unwrap in production code while ignoring #[cfg(test)] and comments", () => {
@@ -252,6 +276,30 @@ describe("check-arch-guardrails", () => {
     expect(
       checkFileContent("store/useSub.ts", dotRelativeStoreUpward).map((v) => v.rule)
     ).toEqual(["fe-store-no-upward"]);
+
+    const optionalAndMultilineSniff = [
+      "const a = typeof navigator !== 'undefined' ? navigator?.userAgent : '';",
+      "const b = navigator?.[",
+      '  "platform"',
+      "];",
+      "const c = navigator",
+      "  ?.userAgentData;",
+    ].join("\n");
+    expect(
+      checkFileContent("components/Sniff.tsx", optionalAndMultilineSniff).map((v) => v.rule)
+    ).toEqual([
+      "ui-no-direct-platform-sniff",
+      "ui-no-direct-platform-sniff",
+      "ui-no-direct-platform-sniff",
+    ]);
+
+    const queryAndTemplateDynamic = [
+      'import { tauriClient } from "@/src/client/tauriClient?raw";',
+      "export async function load() { return import(`@tauri-apps/api/core`); }",
+    ].join("\n");
+    expect(
+      checkFileContent("components/Dyn.tsx", queryAndTemplateDynamic).map((v) => v.rule)
+    ).toEqual(["fe-client-public-entry", "frontend-ipc-boundary"]);
 
     expect(
       findStoreImportCycles({

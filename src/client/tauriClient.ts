@@ -2,11 +2,13 @@ import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
-import { detectMobileUserAgent, type PlatformInfo } from "./platform";
+import { getActivePlatformInfo, type PlatformInfo } from "./platform";
 import type {
   AiChatRequest,
   AiStreamEvent,
+  AndroidUpdateInfo,
   ApplyTemplateInput,
+  BiometricStatus,
   BrowseResponse,
   BuiltinTemplate,
   CachedDocumentPage,
@@ -26,8 +28,11 @@ import type {
   GithubUserProfile,
   GithubVerifyResult,
   IndexView,
+  MobileIntentEvent,
   MizeClient,
   MizeEventHandlers,
+  NotificationOpenTarget,
+  NotificationPermissionState,
   NotificationSnapshot,
   PageAssetInfo,
   PageDetail,
@@ -163,7 +168,7 @@ export function createTauriClient(): MizeClient {
     makeDir: (path, name) => invoke<{ path: string }>("fs_mkdir", { path, name }),
 
     pickFolder: async () => {
-      if (detectMobileUserAgent().isMobile) return null;
+      if (getActivePlatformInfo().isMobile) return null;
       const picked = await open({
         directory: true,
         multiple: false,
@@ -178,6 +183,8 @@ export function createTauriClient(): MizeClient {
       invoke<void>("window_set_theme", { theme }),
 
     getPlatformInfo: () => invoke<PlatformInfo>("app_platform_info"),
+
+    checkAndroidUpdate: () => invoke<AndroidUpdateInfo>("app_check_android_update"),
 
     hasAiKey: () => invoke<boolean>("ai_has_key"),
 
@@ -282,8 +289,17 @@ export function createTauriClient(): MizeClient {
 
     getSyncState: () => invoke<SyncState>("sync_get_state"),
 
-    syncNow: (allowSecrets = false) =>
-      invoke<SyncState>("sync_now", { allowSecrets: Boolean(allowSecrets) }),
+    syncNow: (allowSecrets = false, forceMedia = false) =>
+      invoke<SyncState>("sync_now", {
+        allowSecrets: Boolean(allowSecrets),
+        forceMedia: Boolean(forceMedia),
+      }),
+
+    syncOnResume: (minIntervalSec = 30) =>
+      invoke<SyncState>("sync_on_resume", { minIntervalSec }),
+
+    syncOnBackground: (timeoutMs = 4000) =>
+      invoke<SyncState>("sync_on_background", { timeoutMs }),
 
     resolveSyncConflict: (path: string, resolution: SyncConflictResolution) =>
       invoke<SyncState>("sync_resolve_conflict", { path, resolution }),
@@ -356,6 +372,37 @@ export function createTauriClient(): MizeClient {
       }),
 
     consumeTrayOpenNotifications: () => invoke<boolean>("tray_consume_open_notifications"),
+
+    getNotificationPermission: () =>
+      invoke<NotificationPermissionState>("notifications_permission_state"),
+
+    requestNotificationPermission: () =>
+      invoke<NotificationPermissionState>("notifications_request_permission"),
+
+    openNotificationSettings: () => invoke<void>("notifications_open_settings"),
+
+    consumeNotificationOpenTarget: () =>
+      invoke<NotificationOpenTarget | null>("notifications_consume_open_target"),
+
+    consumeMobilePendingIntents: () =>
+      invoke<MobileIntentEvent[]>("mobile_consume_pending_intents"),
+
+    readSharedFileBytes: async (path: string) => {
+      const raw = await invoke<ArrayBuffer | Uint8Array | number[]>(
+        "mobile_read_shared_file",
+        { path }
+      );
+      if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+      if (ArrayBuffer.isView(raw)) {
+        return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+      }
+      return new Uint8Array(raw);
+    },
+
+    getBiometricStatus: () => invoke<BiometricStatus>("mobile_biometric_status"),
+
+    authenticateBiometric: (reason: string) =>
+      invoke<boolean>("mobile_biometric_authenticate", { reason }),
 
     signalCloseReady: () => emit("mize:close-ready"),
 

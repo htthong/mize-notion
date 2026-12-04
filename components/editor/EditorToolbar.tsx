@@ -31,7 +31,7 @@ function AskAiToolbarButton() {
   return (
     <Components.FormattingToolbar.Button
       mainTooltip="Hỏi AI về đoạn đã chọn"
-      icon={<Sparkles className="h-3.5 w-3.5 text-indigo-500" strokeWidth={2} />}
+      icon={<Sparkles className="h-3.5 w-3.5 text-zinc-700 dark:text-zinc-200" strokeWidth={2} />}
       onClick={handleAsk}
     >
       Hỏi AI
@@ -83,3 +83,5 @@ export function EditorFormattingToolbar() {
     </FormattingToolbar>
   );
 }
+
+export { MobileFormattingBar } from "./MobileFormattingBar";

@@ -11,6 +11,12 @@ import {
   type CaptureRect,
 } from "@/lib/ai/capture";
 import { createCaptureAttachment } from "@/lib/ai/client-files";
+import {
+  ESCAPE_PRIORITY,
+  highestEscapePriority,
+  registerEscapeHandler,
+} from "@/lib/mobile/backStack";
+import { getPlatformCapabilities } from "@/src/client";
 import { useAiCapture } from "@/store/useAiCapture";
 
 interface HoveredBlock {
@@ -77,7 +83,14 @@ function findCaptureBlockAt(
   return null;
 }
 
-export function CaptureOverlay({ containerRef, pageTitle }: CaptureOverlayProps) {
+export function CaptureOverlay(props: CaptureOverlayProps) {
+  if (!getPlatformCapabilities().supportsScreenCapture) {
+    return null;
+  }
+  return <CaptureOverlayInner {...props} />;
+}
+
+function CaptureOverlayInner({ containerRef, pageTitle }: CaptureOverlayProps) {
   const active = useAiCapture((s) => s.active);
   const mode = useAiCapture((s) => s.mode);
   const setMode = useAiCapture((s) => s.setMode);
@@ -150,12 +163,13 @@ export function CaptureOverlay({ containerRef, pageTitle }: CaptureOverlayProps)
       resetLocalState();
       return;
     }
+    const unregEsc = registerEscapeHandler(ESCAPE_PRIORITY.OVERLAY, () => {
+      handleCancel();
+      return true;
+    });
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        handleCancel();
-      } else if (e.key === "Enter" && !capturingRef.current) {
+      if (highestEscapePriority() >= ESCAPE_PRIORITY.LOCK) return;
+      if (e.key === "Enter" && !capturingRef.current) {
         if (mode === "region" && draftRect && draftRect.width >= 16 && draftRect.height >= 16) {
           e.preventDefault();
           void performCapture(draftRect);
@@ -167,7 +181,10 @@ export function CaptureOverlay({ containerRef, pageTitle }: CaptureOverlayProps)
       }
     };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    return () => {
+      unregEsc();
+      window.removeEventListener("keydown", onKey, true);
+    };
   }, [active, draftRect, handleCancel, mode, performCapture, resetLocalState, selectedBlocks]);
 
   if (!active) return null;
@@ -204,7 +221,7 @@ export function CaptureOverlay({ containerRef, pageTitle }: CaptureOverlayProps)
             }}
             className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition ${
               mode === "region"
-                ? "bg-white text-indigo-600 shadow-sm dark:bg-zinc-800 dark:text-indigo-300"
+                ? "bg-white text-zinc-900 ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:text-zinc-100 dark:ring-white/[0.12]"
                 : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
             }`}
           >
@@ -222,7 +239,7 @@ export function CaptureOverlay({ containerRef, pageTitle }: CaptureOverlayProps)
             }}
             className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition ${
               mode === "block"
-                ? "bg-white text-indigo-600 shadow-sm dark:bg-zinc-800 dark:text-indigo-300"
+                ? "bg-white text-zinc-900 ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:text-zinc-100 dark:ring-white/[0.12]"
                 : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
             }`}
           >
@@ -308,7 +325,7 @@ export function CaptureOverlay({ containerRef, pageTitle }: CaptureOverlayProps)
 
               {/* Selection frame + size badge */}
               <div
-                className="pointer-events-none fixed rounded-sm border-2 border-indigo-500 shadow-[0_0_0_1px_rgba(255,255,255,0.6)]"
+                className="pointer-events-none fixed rounded-sm border-2 border-zinc-900 shadow-[0_0_0_1px_rgba(255,255,255,0.6)] dark:border-zinc-100"
                 style={{
                   left: draftRect.left,
                   top: draftRect.top,
@@ -316,7 +333,7 @@ export function CaptureOverlay({ containerRef, pageTitle }: CaptureOverlayProps)
                   height: draftRect.height,
                 }}
               >
-                <span className="absolute -top-6 left-0 whitespace-nowrap rounded-md bg-indigo-600 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-white shadow-sm">
+                <span className="absolute -top-6 left-0 whitespace-nowrap rounded-md bg-zinc-900 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-white shadow-sm dark:bg-zinc-100 dark:text-zinc-900">
                   {Math.round(draftRect.width)} × {Math.round(draftRect.height)} px
                 </span>
               </div>
@@ -342,7 +359,7 @@ export function CaptureOverlay({ containerRef, pageTitle }: CaptureOverlayProps)
                 type="button"
                 disabled={capturing}
                 onClick={() => void performCapture(activeRegion)}
-                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11.5px] font-medium text-white transition hover:bg-indigo-500 disabled:opacity-60"
+                className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 px-2.5 py-1 text-[11.5px] font-medium text-white transition hover:bg-zinc-800 disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
               >
                 {capturing ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -399,7 +416,7 @@ export function CaptureOverlay({ containerRef, pageTitle }: CaptureOverlayProps)
         >
           {hoverBlock && !selectedBlocks.includes(hoverBlock.el) && (
             <div
-              className="pointer-events-none fixed rounded-lg border-2 border-indigo-400 bg-indigo-500/10 transition-[top,left,width,height] duration-75"
+              className="pointer-events-none fixed rounded-lg border-2 border-zinc-700 bg-zinc-900/10 transition-[top,left,width,height] duration-75 dark:border-zinc-200 dark:bg-zinc-100/10"
               style={{
                 left: hoverBlock.rect.left - 3,
                 top: hoverBlock.rect.top - 3,
@@ -407,7 +424,7 @@ export function CaptureOverlay({ containerRef, pageTitle }: CaptureOverlayProps)
                 height: hoverBlock.rect.height + 6,
               }}
             >
-              <span className="absolute -top-6 left-0 whitespace-nowrap rounded-md bg-indigo-600 px-1.5 py-0.5 text-[10.5px] font-medium text-white shadow-sm">
+              <span className="absolute -top-6 left-0 whitespace-nowrap rounded-md bg-zinc-900 px-1.5 py-0.5 text-[10.5px] font-medium text-white shadow-sm dark:bg-zinc-100 dark:text-zinc-900">
                 {hoverBlock.label}
               </span>
             </div>
@@ -439,7 +456,7 @@ export function CaptureOverlay({ containerRef, pageTitle }: CaptureOverlayProps)
                 type="button"
                 disabled={capturing}
                 onClick={() => void performCapture(selectedUnion)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-indigo-500 disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 px-3 py-1 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
               >
                 {capturing ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />

@@ -3,6 +3,7 @@
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import {
   getMizeClient,
+  getPlatformCapabilities,
   type CachedDocumentPage,
   type DocumentRenderRequest,
   type DocumentRenderResponse,
@@ -11,6 +12,35 @@ import {
 
 const MAX_OPEN_PDFS = 5;
 const MAX_CANVAS_EDGE_PX = 3400;
+const MOBILE_MAX_OPEN_PDFS = 2;
+const MOBILE_MAX_CANVAS_EDGE_PX = 1600;
+
+export interface PdfRenderLimits {
+  maxScale: number;
+  defaultScale: number;
+  maxCanvasEdge: number;
+  maxOpenPdfs: number;
+}
+
+export function resolvePdfRenderLimits(
+  req: Pick<DocumentRenderRequest, "crop">,
+  isMobile: boolean
+): PdfRenderLimits {
+  if (isMobile) {
+    return {
+      maxScale: 1.5,
+      defaultScale: req.crop ? 1.5 : 1.25,
+      maxCanvasEdge: MOBILE_MAX_CANVAS_EDGE_PX,
+      maxOpenPdfs: MOBILE_MAX_OPEN_PDFS,
+    };
+  }
+  return {
+    maxScale: 3.0,
+    defaultScale: req.crop ? 2.2 : 1.7,
+    maxCanvasEdge: MAX_CANVAS_EDGE_PX,
+    maxOpenPdfs: MAX_OPEN_PDFS,
+  };
+}
 
 interface TextItemLike {
   str?: string;
@@ -160,12 +190,12 @@ export function evictPdfDocumentCache(fileId?: string): void {
   openDocs.clear();
 }
 
-function touchLru(fileId: string, doc: PDFDocumentProxy): void {
+function touchLru(fileId: string, doc: PDFDocumentProxy, maxOpen = MAX_OPEN_PDFS): void {
   if (openDocs.has(fileId)) {
     openDocs.delete(fileId);
   }
   openDocs.set(fileId, doc);
-  while (openDocs.size > MAX_OPEN_PDFS) {
+  while (openDocs.size > maxOpen) {
     const oldestKey = openDocs.keys().next().value;
     if (!oldestKey) break;
     const oldestDoc = openDocs.get(oldestKey);
@@ -176,10 +206,10 @@ function touchLru(fileId: string, doc: PDFDocumentProxy): void {
   }
 }
 
-async function getCachedPdfDocument(fileId: string): Promise<PDFDocumentProxy> {
+async function getCachedPdfDocument(fileId: string, maxOpen: number): Promise<PDFDocumentProxy> {
   const existing = openDocs.get(fileId);
   if (existing) {
-    touchLru(fileId, existing);
+    touchLru(fileId, existing, maxOpen);
     return existing;
   }
 
@@ -198,7 +228,7 @@ async function getCachedPdfDocument(fileId: string): Promise<PDFDocumentProxy> {
       verbosity: pdfjs.VerbosityLevel?.ERRORS ?? 0,
     });
     const doc = await loadingTask.promise;
-    touchLru(fileId, doc);
+    touchLru(fileId, doc, maxOpen);
     return doc;
   })();
 
@@ -335,7 +365,8 @@ export async function handlePdfRenderRequest(
   req: DocumentRenderRequest
 ): Promise<DocumentRenderResponse> {
   try {
-    const doc = await getCachedPdfDocument(req.fileId);
+    const limits = resolvePdfRenderLimits(req, getPlatformCapabilities().isMobile);
+    const doc = await getCachedPdfDocument(req.fileId, limits.maxOpenPdfs);
     const totalPages = doc.numPages;
     if (req.page < 1 || req.page > totalPages) {
       return {
@@ -346,14 +377,20 @@ export async function handlePdfRenderRequest(
     }
 
     const page = await doc.getPage(req.page);
+    let fullCanvas: HTMLCanvasElement | null = null;
+    let croppedCanvas: HTMLCanvasElement | null = null;
+    let trimmedCanvas: HTMLCanvasElement | null = null;
     try {
-      const requestedScale = Math.max(1.0, Math.min(3.0, req.scale ?? (req.crop ? 2.2 : 1.7)));
+      const requestedScale = Math.max(
+        1.0,
+        Math.min(limits.maxScale, req.scale ?? limits.defaultScale)
+      );
       const baseViewport = page.getViewport({ scale: 1.0 });
       const maxEdge = Math.max(baseViewport.width, baseViewport.height, 1);
-      const safeScale = Math.min(requestedScale, MAX_CANVAS_EDGE_PX / maxEdge);
+      const safeScale = Math.min(requestedScale, limits.maxCanvasEdge / maxEdge);
       const viewport = page.getViewport({ scale: safeScale });
 
-      const fullCanvas = document.createElement("canvas");
+      fullCanvas = document.createElement("canvas");
       fullCanvas.width = Math.max(1, Math.round(viewport.width));
       fullCanvas.height = Math.max(1, Math.round(viewport.height));
       const fullCtx = fullCanvas.getContext("2d");
@@ -377,17 +414,17 @@ export async function handlePdfRenderRequest(
         const sw = Math.max(1, Math.min(fullCanvas.width - sx, Math.round(clamped.width * fullCanvas.width)));
         const sh = Math.max(1, Math.min(fullCanvas.height - sy, Math.round(clamped.height * fullCanvas.height)));
 
-        const cropped = document.createElement("canvas");
-        cropped.width = sw;
-        cropped.height = sh;
-        const croppedCtx = cropped.getContext("2d");
+        croppedCanvas = document.createElement("canvas");
+        croppedCanvas.width = sw;
+        croppedCanvas.height = sh;
+        const croppedCtx = croppedCanvas.getContext("2d");
         if (!croppedCtx) {
           throw new Error("Không tạo được canvas cắt vùng PDF.");
         }
         croppedCtx.fillStyle = "#ffffff";
         croppedCtx.fillRect(0, 0, sw, sh);
         croppedCtx.drawImage(fullCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
-        workCanvas = cropped;
+        workCanvas = croppedCanvas;
       }
 
       if (req.autoTrim && workCanvas.width > 8 && workCanvas.height > 8) {
@@ -400,10 +437,10 @@ export async function handlePdfRenderRequest(
             bounds.height > 0 &&
             (bounds.width < workCanvas.width || bounds.height < workCanvas.height)
           ) {
-            const trimmed = document.createElement("canvas");
-            trimmed.width = bounds.width;
-            trimmed.height = bounds.height;
-            const trimmedCtx = trimmed.getContext("2d");
+            trimmedCanvas = document.createElement("canvas");
+            trimmedCanvas.width = bounds.width;
+            trimmedCanvas.height = bounds.height;
+            const trimmedCtx = trimmedCanvas.getContext("2d");
             if (trimmedCtx) {
               trimmedCtx.fillStyle = "#ffffff";
               trimmedCtx.fillRect(0, 0, bounds.width, bounds.height);
@@ -418,7 +455,7 @@ export async function handlePdfRenderRequest(
                 bounds.width,
                 bounds.height
               );
-              workCanvas = trimmed;
+              workCanvas = trimmedCanvas;
             }
           }
         }
@@ -443,6 +480,18 @@ export async function handlePdfRenderRequest(
         totalPages,
       };
     } finally {
+      if (trimmedCanvas) {
+        trimmedCanvas.width = 0;
+        trimmedCanvas.height = 0;
+      }
+      if (croppedCanvas) {
+        croppedCanvas.width = 0;
+        croppedCanvas.height = 0;
+      }
+      if (fullCanvas) {
+        fullCanvas.width = 0;
+        fullCanvas.height = 0;
+      }
       page.cleanup();
     }
   } catch (err) {

@@ -14,7 +14,8 @@ use mize_domain::{
 };
 use mize_sync_github::{
     git_blob_sha1, is_synced_rel_path, parse_device_poll_json, parse_device_poll_response,
-    remove_file_and_prune, scan_local_workspace, RawDevicePoll, SyncEngine, DEFAULT_GITIGNORE,
+    remove_file_and_prune, scan_local_workspace, RawDevicePoll, SyncEngine, SyncOptions,
+    DEFAULT_GITIGNORE,
 };
 
 #[derive(Default)]
@@ -897,4 +898,81 @@ async fn tasks_push_pull_and_duplicate_conflict_resolution() {
         .filter_map(|e| e.file_name().into_string().ok())
         .any(|n| n.starts_with("local-task_l222.conflict-") && n.ends_with(".md"));
     assert!(fallback_exists);
+}
+
+#[tokio::test]
+async fn skip_media_syncs_markdown_only_then_resumes_on_wifi() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let remote = Arc::new(FakeRemote::default());
+    let store = Arc::new(MemStore::default());
+    let engine = SyncEngine::new(remote.clone(), store.clone());
+
+    remote.seed_file("main", "pages/inbox_p1/main.md", b"# Remote Note\n");
+    remote.seed_file(
+        "main",
+        "pages/inbox_p1/assets/remote-img.webp",
+        b"REMOTE_WEBP_BYTES",
+    );
+
+    fs::create_dir_all(root.join("pages/local_p2/assets")).unwrap();
+    fs::write(root.join("pages/local_p2/main.md"), b"# Local Note\n").unwrap();
+    fs::write(
+        root.join("pages/local_p2/assets/local-cam.jpg"),
+        b"LOCAL_JPG_BYTES",
+    )
+    .unwrap();
+
+    // Metered 4G mode: skip_media = true -> pulls remote markdown & pushes local markdown, leaves media deferred.
+    let metered = engine
+        .sync_once_with_options(
+            root,
+            "user/notes",
+            "main",
+            SyncOptions {
+                allow_secrets: false,
+                skip_media: true,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(metered.state.status, SyncStatus::Dirty);
+    assert_eq!(metered.state.dirty_count, 1);
+    assert!(metered
+        .pulled_paths
+        .contains(&"pages/inbox_p1/main.md".to_string()));
+    assert!(metered
+        .pushed_paths
+        .contains(&"pages/local_p2/main.md".to_string()));
+    assert!(root.join("pages/inbox_p1/main.md").is_file());
+    assert!(!root.join("pages/inbox_p1/assets/remote-img.webp").exists());
+    assert!(remote.remote_file("main", "pages/local_p2/main.md").is_some());
+    assert!(remote
+        .remote_file("main", "pages/local_p2/assets/local-cam.jpg")
+        .is_none());
+
+    // Wi-Fi mode: skip_media = false -> both deferred media files sync cleanly.
+    let wifi = engine
+        .sync_once_with_options(
+            root,
+            "user/notes",
+            "main",
+            SyncOptions {
+                allow_secrets: false,
+                skip_media: false,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(wifi.state.status, SyncStatus::Idle);
+    assert_eq!(wifi.state.dirty_count, 0);
+    assert!(root.join("pages/inbox_p1/assets/remote-img.webp").is_file());
+    assert_eq!(
+        remote
+            .remote_file("main", "pages/local_p2/assets/local-cam.jpg")
+            .as_deref(),
+        Some(b"LOCAL_JPG_BYTES".as_slice())
+    );
 }

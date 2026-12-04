@@ -1,4 +1,6 @@
-use tauri::State;
+use std::time::Duration;
+
+use tauri::{AppHandle, State};
 
 use mize_domain::{
     ConflictDiffView, DeviceFlowPollResult, DeviceFlowStart, GithubRepoSummary, GithubUserProfile,
@@ -7,6 +9,19 @@ use mize_domain::{
 
 use super::{err_str, DesktopState};
 
+async fn should_skip_media(app: &AppHandle, state: &DesktopState) -> bool {
+    let wifi_only = state
+        .app
+        .get_settings()
+        .await
+        .map(|s| s.sync.wifi_only_media)
+        .unwrap_or(false);
+    if !wifi_only {
+        return false;
+    }
+    crate::android_bridge::is_network_metered(app).await
+}
+
 #[tauri::command]
 pub async fn sync_get_state(state: State<'_, DesktopState>) -> Result<SyncState, String> {
     Ok(state.app.get_sync_state().await)
@@ -14,14 +29,49 @@ pub async fn sync_get_state(state: State<'_, DesktopState>) -> Result<SyncState,
 
 #[tauri::command]
 pub async fn sync_now(
+    app: AppHandle,
     state: State<'_, DesktopState>,
     allow_secrets: Option<bool>,
+    force_media: Option<bool>,
 ) -> Result<SyncState, String> {
+    let skip_media = if force_media.unwrap_or(false) {
+        false
+    } else {
+        should_skip_media(&app, &state).await
+    };
     state
         .app
-        .sync_now(allow_secrets.unwrap_or(false))
+        .sync_now_with_options(allow_secrets.unwrap_or(false), skip_media)
         .await
         .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn sync_on_resume(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    min_interval_sec: Option<u64>,
+) -> Result<SyncState, String> {
+    let skip_media = should_skip_media(&app, &state).await;
+    let secs = min_interval_sec.unwrap_or(30).clamp(5, 3600);
+    Ok(state
+        .app
+        .sync_on_resume(Duration::from_secs(secs), skip_media)
+        .await)
+}
+
+#[tauri::command]
+pub async fn sync_on_background(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    timeout_ms: Option<u64>,
+) -> Result<SyncState, String> {
+    let skip_media = should_skip_media(&app, &state).await;
+    let ms = timeout_ms.unwrap_or(4000).clamp(500, 15_000);
+    Ok(state
+        .app
+        .sync_before_background(Duration::from_millis(ms), skip_media)
+        .await)
 }
 
 #[tauri::command]

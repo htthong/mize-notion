@@ -1,7 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Copy, LayoutTemplate, Search, X } from "lucide-react";
+import {
+  BACK_PRIORITY,
+  ESCAPE_PRIORITY,
+  registerBackHandler,
+  registerEscapeHandler,
+} from "@/lib/mobile/backStack";
 import type { PageMeta } from "@/lib/pages/types";
 import { templatePages } from "@/lib/pages/selectors";
 import {
@@ -11,6 +17,7 @@ import {
 } from "@/lib/templates/vars";
 import {
   getMizeClient,
+  getPlatformCapabilities,
   type BuiltinTemplate,
   type PageDetail,
   type TemplateSourceKind,
@@ -229,6 +236,23 @@ export function TemplatePickerModal({
   const requestClose = () => {
     if (!busy) onClose();
   };
+  const requestCloseRef = useRef(requestClose);
+  requestCloseRef.current = requestClose;
+
+  useEffect(() => {
+    const unregEsc = registerEscapeHandler(ESCAPE_PRIORITY.HIGH_MODAL, () => {
+      requestCloseRef.current();
+      return true;
+    });
+    const unregBack = registerBackHandler(BACK_PRIORITY.HIGH_MODAL, () => {
+      requestCloseRef.current();
+      return true;
+    });
+    return () => {
+      unregEsc();
+      unregBack();
+    };
+  }, []);
 
   const handleSubmit = async () => {
     if (!selected || busy) return;
@@ -309,24 +333,19 @@ export function TemplatePickerModal({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]"
+      className="safe-pt safe-pb safe-px fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px]"
       onClick={requestClose}
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Chọn mẫu trang"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.preventDefault();
-            requestClose();
-          }
-        }}
-        className="flex h-[82vh] max-h-[680px] w-full max-w-4xl animate-pop-in flex-col overflow-hidden rounded-2xl border border-zinc-200/90 bg-white shadow-popover dark:border-white/[0.1] dark:bg-[#18181b]"
-      >
+      <div className="flex h-full w-full items-center justify-center p-0 sm:p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Chọn mẫu trang"
+          onClick={(e) => e.stopPropagation()}
+          className="flex h-full w-full max-w-4xl animate-pop-in flex-col overflow-hidden rounded-none border border-zinc-200/90 bg-white shadow-popover dark:border-white/[0.1] dark:bg-[#18181b] sm:h-[82dvh] sm:max-h-[680px] sm:rounded-2xl"
+        >
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-200/70 px-5 py-3.5 dark:border-white/[0.08]">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-200/70 px-4 py-2.5 dark:border-white/[0.08] sm:px-5 sm:py-3.5">
           <div className="flex items-center gap-2.5">
             <LayoutTemplate className="h-4 w-4 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />
             <div>
@@ -350,17 +369,21 @@ export function TemplatePickerModal({
         {/* Split Body */}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
           {/* Left Template List */}
-          <div className="flex min-h-0 w-full shrink-0 flex-col border-b border-zinc-200/70 bg-[#f7f7f5] dark:border-white/[0.08] dark:bg-[#121215] md:w-72 md:border-b-0 md:border-r">
+          <div className="flex min-h-0 max-h-[34%] w-full flex-col overflow-hidden border-b border-zinc-200/70 bg-[#f7f7f5] dark:border-white/[0.08] dark:bg-[#121215] md:max-h-none md:w-72 md:shrink-0 md:border-b-0 md:border-r">
             <div className="border-b border-zinc-200/60 p-3 dark:border-white/[0.06]">
               <div className="relative flex items-center">
                 <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
                 <input
-                  autoFocus
+                  autoFocus={
+                    !getPlatformCapabilities().isMobile &&
+                    typeof window !== "undefined" &&
+                    window.innerWidth >= 768
+                  }
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Tìm mẫu…"
                   aria-label="Tìm mẫu"
-                  className="h-8 w-full rounded-lg border border-zinc-200/90 bg-white pl-8 pr-3 text-xs text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/15 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-100 dark:placeholder:text-zinc-500"
+                  className="h-8 w-full rounded-lg border border-zinc-200/90 bg-white pl-8 pr-3 text-xs text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-white/30"
                 />
               </div>
             </div>
@@ -389,7 +412,7 @@ export function TemplatePickerModal({
                           onClick={() => handleSelectEntry(item)}
                           className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition ${
                             active
-                              ? "bg-white text-zinc-900 shadow-soft ring-1 ring-indigo-500/40 dark:bg-white/[0.09] dark:text-zinc-50"
+                              ? "bg-white text-zinc-900 ring-1 ring-zinc-300 dark:bg-white/[0.09] dark:text-zinc-50 dark:ring-white/25"
                               : "text-zinc-700 hover:bg-black/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.05]"
                           }`}
                         >
@@ -434,7 +457,7 @@ export function TemplatePickerModal({
                           onClick={() => handleSelectEntry(item)}
                           className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition ${
                             active
-                              ? "bg-white text-zinc-900 shadow-soft ring-1 ring-indigo-500/40 dark:bg-white/[0.09] dark:text-zinc-50"
+                              ? "bg-white text-zinc-900 ring-1 ring-zinc-300 dark:bg-white/[0.09] dark:text-zinc-50 dark:ring-white/25"
                               : "text-zinc-700 hover:bg-black/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.05]"
                           }`}
                         >
@@ -460,10 +483,10 @@ export function TemplatePickerModal({
           </div>
 
           {/* Right Preview Pane */}
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-white dark:bg-[#141416]">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-white dark:bg-[#141416] md:overflow-hidden">
             {selected ? (
               <>
-                <div className="shrink-0 space-y-3 border-b border-zinc-200/70 px-5 py-3.5 dark:border-white/[0.07]">
+                <div className="space-y-3 border-b border-zinc-200/70 px-4 py-3 dark:border-white/[0.07] sm:px-5 sm:py-3.5 md:shrink-0">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2.5">
                       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200/80 bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.04]">
@@ -534,12 +557,12 @@ export function TemplatePickerModal({
                           void handleSubmit();
                         }
                       }}
-                      className="h-8 min-w-0 flex-1 rounded-lg border border-zinc-200/90 bg-zinc-50/70 px-3 text-xs font-medium text-zinc-900 outline-none focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-500/15 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-100"
+                      className="h-8 min-w-0 flex-1 rounded-lg border border-zinc-200/90 bg-zinc-50/70 px-3 text-xs font-medium text-zinc-900 outline-none focus:border-zinc-400 focus:bg-white focus:ring-2 focus:ring-zinc-900/10 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-100 dark:focus:border-white/30"
                     />
                   </div>
                 </div>
 
-                <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+                <div className="px-4 py-3 sm:px-5 sm:py-4 md:min-h-0 md:flex-1 md:overflow-y-auto">
                   {error && (
                     <div
                       role="alert"
@@ -562,7 +585,7 @@ export function TemplatePickerModal({
                 </div>
 
                 {/* Footer */}
-                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-zinc-200/70 bg-zinc-50/80 px-5 py-3 dark:border-white/[0.07] dark:bg-white/[0.02]">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200/70 bg-zinc-50/80 px-4 py-2.5 dark:border-white/[0.07] dark:bg-white/[0.02] sm:px-5 sm:py-3 md:shrink-0">
                   <div>
                     {selected.kind === "builtin" && getMizeClient().cloneBuiltinTemplate && (
                       <button
@@ -607,6 +630,7 @@ export function TemplatePickerModal({
             )}
           </div>
         </div>
+      </div>
       </div>
     </div>
   );

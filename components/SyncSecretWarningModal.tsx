@@ -1,7 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CloudOff, ExternalLink, KeyRound, ShieldAlert, Upload, X } from "lucide-react";
+import {
+  BACK_PRIORITY,
+  ESCAPE_PRIORITY,
+  registerBackHandler,
+  registerEscapeHandler,
+} from "@/lib/mobile/backStack";
 import { getMizeClient } from "@/src/client";
 import type { SecretFinding } from "@/src/client/MizeClient";
 import { usePages } from "@/store/usePages";
@@ -56,7 +62,32 @@ export function SyncSecretWarningModal() {
     return Array.from(byPath.values());
   }, [state?.secretWarnings, excludedPaths]);
 
-  if (!secretModalOpen || !state || (state.secretWarnings?.length ?? 0) === 0) {
+  const visible = Boolean(secretModalOpen && state && (state.secretWarnings?.length ?? 0) > 0);
+  const handleCloseRef = useRef<() => void>(() => {});
+  handleCloseRef.current = () => {
+    if (busy || markingAll || markingId !== null) return;
+    setExcludedPaths(new Set());
+    setLocalError(null);
+    closeSecretWarnings();
+  };
+
+  useEffect(() => {
+    if (!visible) return;
+    const unregEsc = registerEscapeHandler(ESCAPE_PRIORITY.HIGH_MODAL, () => {
+      handleCloseRef.current();
+      return true;
+    });
+    const unregBack = registerBackHandler(BACK_PRIORITY.HIGH_MODAL, () => {
+      handleCloseRef.current();
+      return true;
+    });
+    return () => {
+      unregEsc();
+      unregBack();
+    };
+  }, [visible]);
+
+  if (!visible) {
     return null;
   }
 
@@ -106,29 +137,28 @@ export function SyncSecretWarningModal() {
     await syncNow(true);
   }
 
+  const working = busy || markingAll || markingId !== null;
+
   function handleClose() {
+    if (working) return;
     setExcludedPaths(new Set());
     setLocalError(null);
     closeSecretWarnings();
   }
 
-  const working = busy || markingAll || markingId !== null;
-
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+      className="safe-pt safe-pb safe-px fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px]"
       onClick={handleClose}
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Cảnh báo phát hiện API key trước khi sync GitHub"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") handleClose();
-        }}
-        className="flex max-h-[86vh] w-full max-w-2xl flex-col rounded-2xl border border-zinc-200/90 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#18181b]"
-      >
+      <div className="flex h-full w-full items-center justify-center p-3 sm:p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Cảnh báo phát hiện API key trước khi sync GitHub"
+          onClick={(e) => e.stopPropagation()}
+          className="flex max-h-[86dvh] w-full max-w-2xl flex-col rounded-2xl border border-zinc-200/90 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#18181b]"
+        >
         <div className="flex items-center justify-between border-b border-zinc-100 pb-3 dark:border-white/[0.08]">
           <div className="flex items-center gap-2">
             <ShieldAlert className="h-4 w-4 text-rose-500" strokeWidth={1.85} />
@@ -138,9 +168,10 @@ export function SyncSecretWarningModal() {
           </div>
           <button
             type="button"
+            disabled={working}
             onClick={handleClose}
             aria-label="Đóng"
-            className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-50 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200"
           >
             <X className="h-4 w-4" strokeWidth={1.75} />
           </button>
@@ -168,9 +199,10 @@ export function SyncSecretWarningModal() {
                     {g.pageId ? (
                       <button
                         type="button"
+                        disabled={working}
                         onClick={() => openSecretWarningPage(g.pageId!, select, handleClose)}
                         title="Mở trang này để chỉnh sửa"
-                        className="inline-flex max-w-full items-center gap-1 text-left text-[13px] font-semibold text-zinc-900 transition hover:text-indigo-600 dark:text-zinc-100 dark:hover:text-indigo-400"
+                        className="inline-flex max-w-full items-center gap-1 text-left text-[13px] font-semibold text-zinc-900 underline-offset-2 transition hover:underline disabled:opacity-50 dark:text-zinc-100"
                       >
                         <span className="truncate">{g.title}</span>
                         <ExternalLink className="h-3 w-3 shrink-0 opacity-70" strokeWidth={1.75} />
@@ -237,8 +269,9 @@ export function SyncSecretWarningModal() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={working}
               onClick={handleClose}
-              className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:text-zinc-200 dark:hover:bg-white/[0.06]"
+              className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:text-zinc-200 dark:hover:bg-white/[0.06]"
             >
               Hủy để tự xóa key
             </button>
@@ -255,6 +288,7 @@ export function SyncSecretWarningModal() {
             )}
           </div>
         </div>
+      </div>
       </div>
     </div>
   );

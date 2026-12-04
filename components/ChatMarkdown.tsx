@@ -63,7 +63,9 @@ function renderInlineNodes(
               const openExternal = getMizeClient().openExternalUrl;
               if (openExternal) {
                 e.preventDefault();
-                void Promise.resolve(openExternal(node.href)).catch(() => {});
+                void Promise.resolve(openExternal(node.href)).catch((err) => {
+                  console.warn("[ChatMarkdown] Failed opening external link:", err);
+                });
               }
             }}
             className="break-all text-zinc-900 underline decoration-zinc-400/70 underline-offset-2 transition hover:decoration-zinc-900 dark:text-zinc-100 dark:decoration-zinc-500 dark:hover:decoration-zinc-200"
@@ -110,11 +112,16 @@ function FencedCodeBlock({ lang, code }: { lang?: string; code: string }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      void navigator.clipboard.writeText(code).catch(() => {});
-    }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1400);
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard
+      .writeText(code)
+      .then(() => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1400);
+      })
+      .catch((err) => {
+        console.warn("[ChatMarkdown] Failed copying code block:", err);
+      });
   };
 
   return (

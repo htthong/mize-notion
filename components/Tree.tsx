@@ -1,12 +1,23 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Plus, Search, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Cloud,
+  CloudOff,
+  Loader2,
+  Moon,
+  Plus,
+  RefreshCw,
+  Search,
+  Sun,
+  X,
+} from "lucide-react";
 import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
 import { useTasks } from "@/store/useTasks";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
-import { getMizeClient } from "@/src/client";
+import { getMizeClient, getPlatformCapabilities } from "@/src/client";
 import {
   canReparent,
   orphanRegularPages,
@@ -17,6 +28,8 @@ import {
 } from "@/lib/pages/selectors";
 import { countTodayBadge, todayYmd } from "@/lib/tasks/selectors";
 import { canDropPageOnRoot, extractDraggedPageId } from "@/lib/drag-drop";
+import { usePullToRefresh } from "@/lib/mobile/usePullToRefresh";
+import { useTheme } from "@/lib/theme";
 import type { IndexShape, PageMeta, TrashEntry } from "@/lib/pages/types";
 import { readUiStorage, writeUiStorage } from "@/lib/ui-storage";
 import type { TemplatePickerRequest } from "./TemplatePickerModal";
@@ -47,6 +60,10 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
   const { pages, trash, currentId, loading, error, refresh, select } = usePages();
   const tasks = useTasks((s) => s.tasks);
   const workspaceView = useWorkspaceView((s) => s.view);
+  const syncState = useSync((s) => s.state);
+  const syncBusy = useSync((s) => s.busy);
+  const { effective: resolvedTheme, setPref: setThemePref } = useTheme();
+  const caps = getPlatformCapabilities();
   const [recentOpen, setRecentOpen] = useState(true);
   const [templatesOpen, setTemplatesOpen] = useState(true);
   const [tasksSectionOpen, setTasksSectionOpen] = useState(true);
@@ -397,9 +414,97 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
   );
 
   const banner = error ?? opError;
+  const syncConfigured = Boolean(syncState && syncState.status !== "unconfigured");
+  const pullToRefresh = usePullToRefresh(true, async () => {
+    if (syncConfigured) {
+      await useSync.getState().syncNow();
+    }
+    await refresh(debouncedQ);
+  });
+
+  const conflictsCount = syncState?.conflicts?.length ?? 0;
+  const secretWarningsCount = syncState?.secretWarnings?.length ?? 0;
+  const blockedBySecrets = syncState?.status === "blockedSecrets" || secretWarningsCount > 0;
+  const syncOffline = syncState?.status === "offline";
+  const syncErrored = syncState?.status === "error";
+  const dirtyCount = syncState?.dirtyCount ?? 0;
+  const handleMobileSyncClick = () => {
+    if (!syncConfigured) {
+      window.dispatchEvent(new CustomEvent("mize:open-settings", { detail: { tab: "github" } }));
+      return;
+    }
+    if (conflictsCount > 0) {
+      useSync.getState().openConflicts();
+      return;
+    }
+    if (blockedBySecrets) {
+      useSync.getState().openSecretWarnings();
+      return;
+    }
+    if (syncState?.status === "error") {
+      window.dispatchEvent(new CustomEvent("mize:open-settings", { detail: { tab: "github" } }));
+      return;
+    }
+    void useSync.getState().syncNow();
+  };
 
   return (
     <div className="flex h-full flex-col" role="tree" aria-label="Cây trang">
+      <div className="mb-2 flex items-center justify-between gap-1.5 px-2.5 md:hidden">
+        <button
+          type="button"
+          onClick={handleMobileSyncClick}
+          disabled={syncBusy}
+          className={`flex min-h-[36px] min-w-0 flex-1 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition ${
+            conflictsCount > 0 || blockedBySecrets
+              ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
+              : syncErrored
+                ? "border-red-200 bg-red-50 text-red-700 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-300"
+                : "border-zinc-200/80 bg-white text-zinc-700 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200"
+          }`}
+        >
+          {syncBusy ? (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-zinc-500" />
+          ) : conflictsCount > 0 || blockedBySecrets ? (
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+          ) : syncErrored ? (
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-500" />
+          ) : !syncConfigured || syncOffline ? (
+            <CloudOff className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+          ) : (
+            <Cloud className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+          )}
+          <span className="truncate">
+            {syncBusy
+              ? "Đang đồng bộ…"
+              : conflictsCount > 0
+                ? `Xung đột (${conflictsCount})`
+                : blockedBySecrets
+                  ? `Cảnh báo bí mật (${secretWarningsCount || 1})`
+                  : syncErrored
+                    ? "Lỗi sync"
+                    : syncOffline
+                      ? "Ngoại tuyến"
+                      : !syncConfigured
+                        ? "Chưa bật GitHub Sync"
+                        : dirtyCount > 0
+                          ? `Chờ đồng bộ (${dirtyCount})`
+                          : "Đã đồng bộ GitHub"}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setThemePref(resolvedTheme === "dark" ? "light" : "dark")}
+          aria-label={resolvedTheme === "dark" ? "Chuyển sang giao diện sáng" : "Chuyển sang giao diện tối"}
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-zinc-200/80 bg-white text-zinc-600 transition hover:bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300"
+        >
+          {resolvedTheme === "dark" ? (
+            <Sun className="h-4 w-4" strokeWidth={1.75} />
+          ) : (
+            <Moon className="h-4 w-4" strokeWidth={1.75} />
+          )}
+        </button>
+      </div>
       <div className="relative px-2.5 pb-2">
         <div className="flex items-center gap-1.5">
           <div className="relative flex min-w-0 flex-1 items-center">
@@ -409,14 +514,14 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
               onChange={(e) => setQ(e.target.value)}
               placeholder="Tìm trang…"
               aria-label="Tìm kiếm trang"
-              className="h-8 w-full rounded-lg border border-zinc-200/90 bg-white/80 pl-8 pr-7 text-[13px] text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-500/15 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-indigo-500/60 dark:focus:bg-white/[0.06]"
+              className="h-9 w-full rounded-lg border border-zinc-200/90 bg-white/80 pl-8 pr-7 text-base text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-zinc-400 focus:bg-white focus:ring-2 focus:ring-zinc-900/10 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-white/30 dark:focus:bg-white/[0.06] sm:h-8 sm:text-[13px]"
             />
             {q && (
               <button
                 type="button"
                 onClick={() => setQ("")}
                 aria-label="Xóa tìm kiếm"
-                className="absolute right-1.5 flex h-5 w-5 items-center justify-center rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                className="absolute right-1.5 flex h-6 w-6 items-center justify-center rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 sm:h-5 sm:w-5"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -427,12 +532,12 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
             aria-label="Tạo trang gốc"
             title="Tạo trang gốc"
             onClick={() => void createChild("root")}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200/90 bg-white/80 text-zinc-600 shadow-soft transition hover:border-zinc-300 hover:bg-white hover:text-zinc-900 active:scale-95 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-zinc-200/90 bg-white/80 text-zinc-600 transition hover:border-zinc-300 hover:bg-white hover:text-zinc-900 active:scale-95 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08] sm:h-8 sm:w-8"
           >
             <Plus className="h-4 w-4" strokeWidth={1.75} />
           </button>
         </div>
-        {canDropPageOnRoot(pages, draggingId) && (
+        {!caps.isMobile && canDropPageOnRoot(pages, draggingId) && (
           <div
             onDragOver={(e) => {
               const src = draggingIdRef.current || draggingId;
@@ -455,7 +560,7 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
             }}
             className={`absolute inset-x-2.5 top-0 bottom-2 z-10 flex items-center justify-center rounded-lg border border-dashed px-2 text-xs font-medium backdrop-blur-sm transition ${
               dragOverId === "__root__"
-                ? "border-indigo-500 bg-indigo-50/95 text-indigo-700 dark:bg-indigo-950/90 dark:text-indigo-200"
+                ? "border-zinc-600 bg-zinc-100/95 text-zinc-900 dark:border-white/40 dark:bg-white/[0.12] dark:text-zinc-100"
                 : "border-zinc-300 bg-white/95 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-300"
             }`}
           >
@@ -488,11 +593,29 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
         </div>
       )}
       {notice && (
-        <div role="status" className="mx-2.5 mb-2 rounded-lg border border-indigo-200/80 bg-indigo-50/80 px-2.5 py-1 text-xs text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-200">
+        <div role="status" className="mx-2.5 mb-2 rounded-lg border border-zinc-200/90 bg-zinc-50/90 px-2.5 py-1 text-xs text-zinc-700 dark:border-white/[0.1] dark:bg-white/[0.05] dark:text-zinc-200">
           {notice}
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-3">
+      <div
+        {...pullToRefresh.bind}
+        className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-3"
+      >
+        {(pullToRefresh.pullDistance > 8 || pullToRefresh.isRefreshing) && (
+          <div className="flex items-center justify-center gap-1.5 py-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+            <RefreshCw
+              className={`h-3 w-3 ${pullToRefresh.isRefreshing ? "animate-spin" : ""}`}
+              strokeWidth={1.85}
+            />
+            <span>
+              {pullToRefresh.isRefreshing
+                ? "Đang làm mới…"
+                : pullToRefresh.readyToRefresh
+                  ? "Thả để làm mới"
+                  : "Kéo xuống để làm mới"}
+            </span>
+          </div>
+        )}
         {loading && Object.keys(pages).length === 0 ? (
           <div aria-label="Đang tải" className="space-y-1.5 px-2 pt-1">
             {[0, 1, 2, 3].map((i) => (
@@ -530,7 +653,7 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
                   <button
                     type="button"
                     onClick={() => onOpenTemplatePicker({ targetParentId: "root" })}
-                    className="text-[11px] font-medium text-indigo-600 transition hover:underline dark:text-indigo-400"
+                    className="text-[11px] font-medium text-zinc-600 transition hover:text-zinc-900 hover:underline dark:text-zinc-400 dark:hover:text-zinc-100"
                   >
                     + Từ mẫu
                   </button>

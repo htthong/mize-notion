@@ -6,7 +6,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 
 use mize_domain::{
     AppEvent, DomainError, EventSink, NotificationChannel, NotificationSnapshot, NotificationStore,
-    ReminderItem, TickOutcome, UpsertReminderInput,
+    ReminderItem, ReminderStatus, TickOutcome, UpsertReminderInput,
 };
 
 use crate::app::MizeApp;
@@ -14,6 +14,8 @@ use crate::app::MizeApp;
 const LIVE_GRACE_SECS: i64 = 120;
 const MAX_LOOP_SLEEP_SECS: u64 = 30;
 const DEFAULT_TEST_TITLE: &str = "Nhắc hẹn thử nghiệm";
+/// Hard cap for OS-level scheduled notifications (compatible with iOS 64-item limit & Android AlarmManager).
+pub const MAX_OS_SCHEDULED_REMINDERS: usize = 48;
 
 /// Default Phase 1 notification channel forwarding live triggers over `EventSink`.
 pub struct InAppNotificationChannel {
@@ -43,6 +45,37 @@ impl NotificationChannel for InAppNotificationChannel {
 impl MizeApp {
     pub async fn register_notification_channel(&self, channel: Arc<dyn NotificationChannel>) {
         self.notification_channels.write().await.push(channel);
+        self.sync_scheduled_notifications().await;
+    }
+
+    pub async fn sync_scheduled_notifications(&self) {
+        let upcoming = {
+            let rt = self.runtime.read().await;
+            let Ok(active) = rt.cache.list_active().await else {
+                return;
+            };
+            let mut scheduled: Vec<ReminderItem> = active
+                .into_iter()
+                .filter(|item| item.status == ReminderStatus::Scheduled)
+                .collect();
+            scheduled.sort_by(|a, b| a.fire_at.cmp(&b.fire_at).then_with(|| a.id.cmp(&b.id)));
+            scheduled.truncate(MAX_OS_SCHEDULED_REMINDERS);
+            scheduled
+        };
+        let channels = self.notification_channels.read().await.clone();
+        for ch in channels {
+            let _ = ch.sync_scheduled(&upcoming).await;
+        }
+    }
+
+    pub(crate) async fn clear_delivered_on_channels(&self, reminder_ids: &[String]) {
+        if reminder_ids.is_empty() {
+            return;
+        }
+        let channels = self.notification_channels.read().await.clone();
+        for ch in channels {
+            let _ = ch.clear_delivered(reminder_ids).await;
+        }
     }
 
     pub async fn notifications_snapshot(&self) -> Result<NotificationSnapshot, DomainError> {
@@ -60,6 +93,7 @@ impl MizeApp {
             rt.reminders.upsert(input).await?
         };
         self.reminder_notify.notify_one();
+        self.sync_scheduled_notifications().await;
         self.event_sink.emit(AppEvent::NotificationsChanged);
         Ok(item)
     }
@@ -75,6 +109,8 @@ impl MizeApp {
             rt.reminders.snooze(id, new_fire_at).await?
         };
         self.reminder_notify.notify_one();
+        self.clear_delivered_on_channels(std::slice::from_ref(&item.id)).await;
+        self.sync_scheduled_notifications().await;
         self.event_sink.emit(AppEvent::NotificationsChanged);
         Ok(item)
     }
@@ -86,17 +122,35 @@ impl MizeApp {
             rt.reminders.dismiss(id).await?
         };
         self.reminder_notify.notify_one();
+        self.clear_delivered_on_channels(std::slice::from_ref(&item.id)).await;
+        self.sync_scheduled_notifications().await;
         self.event_sink.emit(AppEvent::NotificationsChanged);
         Ok(item)
     }
 
     pub async fn dismiss_all_notifications(&self) -> Result<usize, DomainError> {
-        let count = {
+        let (count, unread_ids) = {
             let _guard = self.write_lock.lock().await;
             let rt = self.runtime.read().await;
-            rt.reminders.dismiss_all_unread().await?
+            let unread_ids: Vec<String> = rt
+                .cache
+                .list_active()
+                .await?
+                .into_iter()
+                .filter(|item| {
+                    matches!(
+                        item.status,
+                        ReminderStatus::Fired | ReminderStatus::Missed
+                    )
+                })
+                .map(|item| item.id)
+                .collect();
+            let count = rt.reminders.dismiss_all_unread().await?;
+            (count, unread_ids)
         };
+        self.clear_delivered_on_channels(&unread_ids).await;
         if count > 0 {
+            self.sync_scheduled_notifications().await;
             self.event_sink.emit(AppEvent::NotificationsChanged);
         }
         Ok(count)
@@ -121,18 +175,26 @@ impl MizeApp {
             rt.reminders.delete(id).await?;
         }
         self.reminder_notify.notify_one();
+        self.clear_delivered_on_channels(&[id.to_string()]).await;
+        self.sync_scheduled_notifications().await;
         self.event_sink.emit(AppEvent::NotificationsChanged);
         Ok(())
     }
 
     pub async fn delete_reminder_by_source(&self, key: &str) -> Result<bool, DomainError> {
-        let deleted = {
+        let (deleted, existing_id) = {
             let _guard = self.write_lock.lock().await;
             let rt = self.runtime.read().await;
-            rt.reminders.delete_by_source_key(key).await?
+            let existing_id = rt.cache.find_by_source_key(key).await?.map(|item| item.id);
+            let deleted = rt.reminders.delete_by_source_key(key).await?;
+            (deleted, existing_id)
         };
         if deleted {
             self.reminder_notify.notify_one();
+            if let Some(id) = existing_id {
+                self.clear_delivered_on_channels(&[id]).await;
+            }
+            self.sync_scheduled_notifications().await;
             self.event_sink.emit(AppEvent::NotificationsChanged);
         }
         Ok(deleted)
@@ -183,6 +245,7 @@ impl MizeApp {
         if delay_secs > 0 {
             self.reminder_notify.notify_one();
         }
+        self.sync_scheduled_notifications().await;
         self.event_sink.emit(AppEvent::NotificationsChanged);
         Ok(item)
     }
@@ -206,6 +269,7 @@ impl MizeApp {
                     let _ = ch.notify_missed_batch(outcome.missed.len()).await;
                 }
             }
+            self.sync_scheduled_notifications().await;
             self.event_sink.emit(AppEvent::NotificationsChanged);
         }
 

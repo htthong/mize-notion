@@ -1,5 +1,7 @@
 export type PlatformOs = "windows" | "macos" | "linux" | "android" | "ios" | "unknown";
 
+export type ViewportKind = "mobile" | "tablet" | "desktop";
+
 export interface PlatformInfo {
   isMobile: boolean;
   os: PlatformOs;
@@ -15,9 +17,17 @@ export interface PlatformCapabilities extends PlatformInfo {
 
 let platformInfoOverride: PlatformInfo | null = null;
 
-export function detectMobileUserAgent(userAgent?: string): PlatformInfo {
+export function detectMobileUserAgent(
+  userAgent?: string,
+  maxTouchPoints?: number
+): PlatformInfo {
   const raw =
     userAgent ?? (typeof navigator !== "undefined" ? navigator.userAgent : "");
+  const touchPoints =
+    maxTouchPoints ??
+    (userAgent === undefined && typeof navigator !== "undefined"
+      ? (navigator.maxTouchPoints ?? 0)
+      : 0);
   const ua = raw.toLowerCase();
   if (/android/.test(ua)) {
     return { isMobile: true, os: "android" };
@@ -25,11 +35,14 @@ export function detectMobileUserAgent(userAgent?: string): PlatformInfo {
   if (/iphone|ipad|ipod/.test(ua)) {
     return { isMobile: true, os: "ios" };
   }
+  if (/macintosh|mac os x/.test(ua)) {
+    if (touchPoints > 1) {
+      return { isMobile: true, os: "ios" };
+    }
+    return { isMobile: false, os: "macos" };
+  }
   if (/windows|win32|win64/.test(ua)) {
     return { isMobile: false, os: "windows" };
-  }
-  if (/macintosh|mac os x/.test(ua)) {
-    return { isMobile: false, os: "macos" };
   }
   if (/linux/.test(ua)) {
     return { isMobile: false, os: "linux" };
@@ -68,4 +81,12 @@ export function getPlatformCapabilities(inTauriRuntime?: boolean): PlatformCapab
     inTauriRuntime ??
     (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window);
   return buildPlatformCapabilities(getActivePlatformInfo(), inTauri);
+}
+
+/** Tablets (>= 768px) keep the page width preference even when running on mobile OS (BL-25). */
+export function canUsePageWidthPref(
+  caps: PlatformCapabilities,
+  viewport: ViewportKind
+): boolean {
+  return caps.supportsPageWidthPref || viewport !== "mobile";
 }

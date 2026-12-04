@@ -10,6 +10,7 @@ import {
   type DefaultReactSuggestionItem,
 } from "@blocknote/react";
 import { isMediaExtAllowed, MEDIA_MAX_BYTES } from "@/lib/media/shared";
+import { isImageMimeType, prepareMobileImageFile } from "@/lib/mobile/imageCompress";
 import { sanitizeCardTitle, stripFirstLinkLine } from "@/lib/pages/pagecard";
 import { searchPages } from "@/lib/pages/selectors";
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
@@ -29,13 +30,17 @@ export async function uploadEditorMediaFile(
   onErrorToast: (message: string) => void
 ): Promise<string> {
   if (!pageId) throw new Error("chưa mở trang nào để upload ảnh");
-  if (file.size > MEDIA_MAX_BYTES) {
+  const uploadTarget =
+    isImageMimeType(file.type) && !isMediaExtAllowed(file.name)
+      ? await prepareMobileImageFile(file)
+      : file;
+  if (uploadTarget.size > MEDIA_MAX_BYTES) {
     const m = "Ảnh quá lớn (tối đa 20MB).";
     onErrorToast(m);
     throw new Error(m);
   }
-  if (!isMediaExtAllowed(file.name)) {
-    const m = `Định dạng không hỗ trợ: ${file.name}`;
+  if (!isMediaExtAllowed(uploadTarget.name)) {
+    const m = `Định dạng không hỗ trợ: ${uploadTarget.name}`;
     onErrorToast(m);
     throw new Error(m);
   }
@@ -44,12 +49,12 @@ export async function uploadEditorMediaFile(
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
       reader.onerror = () => reject(new Error("không đọc được file ảnh"));
-      reader.readAsDataURL(file);
+      reader.readAsDataURL(uploadTarget);
     });
     const saved = await getMizeClient().saveMedia({
       pageId,
-      filename: file.name,
-      mime: file.type || "application/octet-stream",
+      filename: uploadTarget.name,
+      mime: uploadTarget.type || "application/octet-stream",
       base64,
     });
     return getMizeClient().mediaUrl(pageId, saved.path.replace(/^\.\/assets\//, ""));
@@ -446,6 +451,7 @@ export function useEditorActions({
     confirmDeleteCard,
     restoreCard,
     removeBrokenCard,
+    createChildPage,
     getSlashItems,
     getWikiLinkItems,
     undoUnlink,

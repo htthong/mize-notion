@@ -276,6 +276,8 @@ pub struct SyncSettings {
     pub auto_sync_sec: u64,
     #[serde(default)]
     pub oauth_client_id: String,
+    #[serde(default)]
+    pub wifi_only_media: bool,
 }
 
 fn default_branch() -> String {
@@ -294,8 +296,22 @@ impl Default for SyncSettings {
             branch: default_branch(),
             auto_sync_sec: default_auto_sync_sec(),
             oauth_client_id: String::new(),
+            wifi_only_media: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileSettings {
+    #[serde(default)]
+    pub biometric_lock: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileSettingsPatch {
+    pub biometric_lock: Option<bool>,
 }
 
 fn default_true() -> bool {
@@ -344,6 +360,8 @@ pub struct AppSettings {
     pub sync: SyncSettings,
     #[serde(default)]
     pub notifications: NotificationSettings,
+    #[serde(default)]
+    pub mobile: MobileSettings,
 }
 
 fn default_version() -> u8 {
@@ -358,6 +376,7 @@ impl Default for AppSettings {
             data_dir: String::new(),
             sync: SyncSettings::default(),
             notifications: NotificationSettings::default(),
+            mobile: MobileSettings::default(),
         }
     }
 }
@@ -377,6 +396,8 @@ pub struct PublicSyncSettings {
     pub branch: String,
     pub auto_sync_sec: u64,
     pub oauth_client_id: String,
+    #[serde(default)]
+    pub wifi_only_media: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -390,6 +411,8 @@ pub struct PublicSettings {
     pub github_token_configured: bool,
     #[serde(default)]
     pub notifications: NotificationSettings,
+    #[serde(default)]
+    pub mobile: MobileSettings,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -409,6 +432,7 @@ pub struct SyncSettingsPatch {
     pub auto_sync_sec: Option<u64>,
     pub oauth_client_id: Option<String>,
     pub github_token: Option<String>,
+    pub wifi_only_media: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -418,6 +442,7 @@ pub struct SettingsPatch {
     pub data_dir: Option<String>,
     pub sync: Option<SyncSettingsPatch>,
     pub notifications: Option<NotificationSettingsPatch>,
+    pub mobile: Option<MobileSettingsPatch>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

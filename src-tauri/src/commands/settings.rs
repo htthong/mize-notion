@@ -322,12 +322,18 @@ pub fn apply_window_theme(window: &tauri::WebviewWindow, is_dark: bool) {
 }
 
 #[tauri::command]
-pub fn window_set_theme(
-    #[cfg_attr(mobile, allow(unused_variables))] window: tauri::WebviewWindow,
-    #[cfg_attr(mobile, allow(unused_variables))] theme: String,
-) -> Result<(), String> {
+pub fn window_set_theme(window: tauri::WebviewWindow, theme: String) -> Result<(), String> {
+    let is_dark = theme.trim().eq_ignore_ascii_case("dark");
     #[cfg(desktop)]
-    apply_window_theme(&window, theme.trim().eq_ignore_ascii_case("dark"));
+    apply_window_theme(&window, is_dark);
+    #[cfg(target_os = "android")]
+    {
+        #[allow(unused_imports)]
+        use tauri::Manager;
+        crate::android_bridge::set_system_bar_theme(window.app_handle(), is_dark);
+    }
+    #[cfg(target_os = "ios")]
+    let _ = (&window, is_dark);
     Ok(())
 }
 

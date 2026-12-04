@@ -58,6 +58,7 @@ impl EventSink for TauriEventSink {
                 let _ = self.app.emit(name, item);
             }
             AppEvent::TasksChanged => {
+                crate::android_bridge::refresh_today_widget(&self.app);
                 let _ = self.app.emit(name, ());
             }
         }

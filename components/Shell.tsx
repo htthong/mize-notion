@@ -17,12 +17,16 @@ import { ShellMobileLayout } from "./shell/ShellMobileLayout";
 import { ShellOverlays } from "./shell/ShellOverlays";
 import { ShellSidebar } from "./shell/ShellSidebar";
 import {
+  ESCAPE_PRIORITY,
+  bindShellBackNavigation,
   buildShellEventHandlers,
   closeAiNotificationThreadDirect,
   detectViewport,
+  highestEscapePriority,
   initShellNotifications,
   initShellTasks,
   openAiNotificationThreadDirect,
+  registerEscapeHandler,
   resetAiNotificationThreadOnClose,
   shouldHideChatForCapture,
   subscribeShellRuntimeEvents,
@@ -75,6 +79,24 @@ export function Shell({
   const { aiBackgroundBusy, aiLauncherPreview, unreadBadge } = useShellAiStatus();
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
+  const mobileTabRef = useRef(mobileTab);
+  mobileTabRef.current = mobileTab;
+  const modalStateRef = useRef({
+    settingsOpen,
+    paletteOpen,
+    templatePicker,
+    drawerOpen,
+    captureActive,
+  });
+  modalStateRef.current = {
+    settingsOpen,
+    paletteOpen,
+    templatePicker,
+    drawerOpen,
+    captureActive,
+  };
+  const edgeSwipeStartX = useRef<number | null>(null);
+  const edgeSwipeStartY = useRef<number | null>(null);
 
   const openTemplatePicker = useCallback((req: TemplatePickerRequest = {}) => {
     setTemplatePicker(req);
@@ -83,6 +105,16 @@ export function Shell({
   const openSettings = useCallback((tab: SettingsTab = "general") => {
     setSettingsTab(tab);
     setSettingsOpen(true);
+  }, []);
+
+  const handleSetMobileTab = useCallback((tab: MobileTab) => {
+    const viewStore = useWorkspaceView.getState();
+    if (tab === "page" && viewStore.view !== "page") {
+      viewStore.openPage();
+    } else if (tab === "tasks" && viewStore.view === "page") {
+      viewStore.openToday();
+    }
+    setMobileTab(tab);
   }, []);
 
   useEffect(() => {
@@ -98,21 +130,33 @@ export function Shell({
   }, []);
 
   useEffect(() => {
-    const onOpenSettings = () => openSettings("ai");
+    const onOpenSettings = (e: Event) => {
+      const tab = (e as CustomEvent<{ tab?: SettingsTab }>).detail?.tab ?? "ai";
+      openSettings(tab);
+    };
     const onOpenAi = () => {
       closeAiNotificationThreadDirect();
       if (viewportRef.current === "mobile") {
         setMobileTab("ai");
       } else {
+        if (viewportRef.current === "tablet") setDrawerOpen(false);
         writeUiStorage("mize:rightOpen", "1");
         setRightOpen(true);
       }
     };
     const onOpenMainView = () => {
       if (viewportRef.current === "mobile") {
-        setMobileTab("page");
+        const activeView = useWorkspaceView.getState().view;
+        setMobileTab(activeView === "today" || activeView === "calendar" ? "tasks" : "page");
       } else if (viewportRef.current === "tablet") {
         setDrawerOpen(false);
+      }
+    };
+    const onOpenTree = () => {
+      if (viewportRef.current === "mobile") {
+        setMobileTab("tree");
+      } else if (viewportRef.current === "tablet") {
+        setDrawerOpen(true);
       }
     };
     const onOpenAiNotifications = () => {
@@ -127,14 +171,78 @@ export function Shell({
     window.addEventListener("mize:open-settings", onOpenSettings);
     window.addEventListener("mize:open-ai", onOpenAi);
     window.addEventListener("mize:open-main-view", onOpenMainView);
-    const unsubscribe = subscribeShellRuntimeEvents(getMizeClient(), onOpenAiNotifications);
+    window.addEventListener("mize:open-tree", onOpenTree);
+    const unsubscribe = subscribeShellRuntimeEvents(
+      getMizeClient(),
+      onOpenAiNotifications,
+      {
+        onOpenTodayTasks: (taskId) => {
+          useWorkspaceView.getState().openToday(taskId);
+          if (viewportRef.current === "mobile") {
+            setMobileTab("tasks");
+          } else if (viewportRef.current === "tablet") {
+            setDrawerOpen(false);
+          }
+        },
+        onQuickNote: () => {
+          void getMizeClient()
+            .createPage("Ghi chú nhanh", "root")
+            .then(async (meta) => {
+              await refresh();
+              useWorkspaceView.getState().openPage();
+              select(meta.id);
+              if (viewportRef.current === "mobile") setMobileTab("page");
+            })
+            .catch((err) => console.error("[Shell] Shortcut quick note failed:", err));
+        },
+        onOpenAiChat: onOpenAi,
+      }
+    );
+    const unbindBack = bindShellBackNavigation({
+      closeModalsIfOpen: () => {
+        const st = modalStateRef.current;
+        if (st.settingsOpen) {
+          setSettingsOpen(false);
+          return true;
+        }
+        if (st.paletteOpen) {
+          setPaletteOpen(false);
+          return true;
+        }
+        if (st.templatePicker) {
+          setTemplatePicker(null);
+          return true;
+        }
+        if (st.captureActive) {
+          useAiCapture.getState().cancelCapture();
+          return true;
+        }
+        return false;
+      },
+      navigateBackToTree: () => {
+        if (modalStateRef.current.drawerOpen) {
+          setDrawerOpen(false);
+          return true;
+        }
+        if (viewportRef.current === "mobile" && mobileTabRef.current !== "tree") {
+          if (mobileTabRef.current === "ai") {
+            resetAiNotificationThreadOnClose();
+          }
+          setMobileTab("tree");
+          return true;
+        }
+        return false;
+      },
+    });
     return () => {
       window.removeEventListener("mize:open-settings", onOpenSettings);
       window.removeEventListener("mize:open-ai", onOpenAi);
       window.removeEventListener("mize:open-main-view", onOpenMainView);
+      window.removeEventListener("mize:open-tree", onOpenTree);
       unsubscribe?.();
+      unbindBack();
     };
-  }, [openSettings]);
+  }, [openSettings, refresh, select]);
 
   useEffect(() => {
     if (captureActive && workspaceView !== "page") {
@@ -233,20 +341,54 @@ export function Shell({
   }, [viewport]);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
+    if (!drawerOpen && !rightOpen) return;
+    return registerEscapeHandler(ESCAPE_PRIORITY.NAVIGATION, () => {
+      const st = modalStateRef.current;
       if (
-        e.key === "Escape" &&
-        rightOpen &&
-        !settingsOpen &&
-        !paletteOpen &&
-        !templatePicker &&
-        !captureActive
+        viewportRef.current === "mobile" ||
+        st.settingsOpen ||
+        st.paletteOpen ||
+        st.templatePicker ||
+        st.captureActive
       ) {
+        return false;
+      }
+      if (st.drawerOpen) {
+        setDrawerOpen(false);
+        return true;
+      }
+      if (rightOpen) {
         closeAi();
+        return true;
+      }
+      return false;
+    });
+  }, [drawerOpen, rightOpen, closeAi]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const topEsc = highestEscapePriority();
+      if (topEsc >= ESCAPE_PRIORITY.LOCK) return;
+      const key = e.key.toLowerCase();
+      if (key === "s") {
+        if (topEsc >= ESCAPE_PRIORITY.TOP_MODAL) return;
+        e.preventDefault();
+        window.dispatchEvent(new Event("mize:save-now"));
         return;
       }
-      if (!(e.ctrlKey || e.metaKey)) return;
-      const key = e.key.toLowerCase();
+      if (key === "k") {
+        if (
+          topEsc >= ESCAPE_PRIORITY.MODAL &&
+          !(paletteOpen && topEsc <= ESCAPE_PRIORITY.HIGH_MODAL)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+      if (topEsc >= ESCAPE_PRIORITY.MODAL) return;
       if (e.shiftKey && key === "x") {
         if (workspaceView === "page" && currentId) {
           e.preventDefault();
@@ -263,12 +405,6 @@ export function Shell({
       } else if (key === "j") {
         e.preventDefault();
         toggleRight();
-      } else if (key === "s") {
-        e.preventDefault();
-        window.dispatchEvent(new Event("mize:save-now"));
-      } else if (key === "k") {
-        e.preventDefault();
-        setPaletteOpen((v) => !v);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -276,12 +412,9 @@ export function Shell({
   }, [
     toggleLeft,
     toggleRight,
-    closeAi,
+    drawerOpen,
     rightOpen,
-    settingsOpen,
     paletteOpen,
-    templatePicker,
-    captureActive,
     currentId,
     workspaceView,
     viewport,
@@ -332,6 +465,7 @@ export function Shell({
       onCreateQuickPage={(t) => void createQuickPage(t)}
       onOpenTemplatePicker={openTemplatePicker}
       onOpenPalette={() => setPaletteOpen(true)}
+      onOpenGithubSync={() => openSettings("github")}
       onPickRecentPage={pickPageFromWelcome}
     />
   );
@@ -359,7 +493,7 @@ export function Shell({
       onCloseTemplates={() => setTemplatePicker(null)}
       onOpenSettings={() => openSettings("general")}
       onToggleAi={toggleRight}
-      onSetMobileTab={setMobileTab}
+      onSetMobileTab={handleSetMobileTab}
       onCloseDrawer={() => setDrawerOpen(false)}
       onRefreshPages={() => refresh()}
     />
@@ -392,6 +526,8 @@ export function Shell({
     return (
       <ShellMobileLayout
         mobileTab={mobileTab}
+        workspaceView={workspaceView}
+        hasCurrentPage={Boolean(current)}
         mainViewTitle={mainViewTitle}
         showWindowControls={showWindowControls}
         forceWindowControls={forceWindowControls}
@@ -400,7 +536,11 @@ export function Shell({
         aiBackgroundBusy={aiBackgroundBusy}
         mainContent={mainContent}
         overlays={overlays}
-        onSetMobileTab={setMobileTab}
+        onSetMobileTab={handleSetMobileTab}
+        onSelectTasksView={(view) => {
+          if (view === "calendar") useWorkspaceView.getState().openCalendar();
+          else useWorkspaceView.getState().openToday();
+        }}
         onOpenPalette={() => setPaletteOpen(true)}
         onOpenSettings={openSettings}
         onOpenTemplatePicker={openTemplatePicker}
@@ -410,22 +550,43 @@ export function Shell({
 
   if (viewport === "tablet") {
     return (
-      <div className="relative flex h-screen w-full flex-col overflow-x-hidden bg-white dark:bg-[#141416]">
+      <div
+        onTouchStart={(e) => {
+          if (e.touches.length === 1 && e.touches[0].clientX <= 28) {
+            edgeSwipeStartX.current = e.touches[0].clientX;
+            edgeSwipeStartY.current = e.touches[0].clientY;
+          } else {
+            edgeSwipeStartX.current = null;
+          }
+        }}
+        onTouchEnd={(e) => {
+          if (edgeSwipeStartX.current === null || edgeSwipeStartY.current === null) return;
+          const touch = e.changedTouches[0];
+          const dx = touch.clientX - edgeSwipeStartX.current;
+          const dy = Math.abs(touch.clientY - edgeSwipeStartY.current);
+          edgeSwipeStartX.current = null;
+          edgeSwipeStartY.current = null;
+          if (dx >= 56 && dy < 48) {
+            setDrawerOpen(true);
+          }
+        }}
+        className="safe-pt safe-pb safe-px relative flex h-dvh w-full flex-col overflow-x-hidden bg-white dark:bg-[#141416]"
+      >
         <header
-          data-tauri-drag-region
+          data-tauri-drag-region={showWindowControls ? true : undefined}
           className={`flex h-11 shrink-0 select-none items-center justify-between border-b border-zinc-200/60 bg-white/95 ${showWindowControls ? "pl-3 pr-0" : "px-3"} dark:border-white/[0.06] dark:bg-[#141416]/95`}
         >
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
             aria-label="Mở cây trang"
-            className="inline-flex min-h-[32px] items-center gap-1.5 rounded-md border border-zinc-200/80 bg-white px-2.5 text-xs font-medium text-zinc-700 shadow-soft dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-zinc-200/80 bg-white px-2.5 text-xs font-medium text-zinc-700 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200"
           >
             <PanelLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
             Cây
           </button>
           <span
-            data-tauri-drag-region
+            data-tauri-drag-region={showWindowControls ? true : undefined}
             className="min-w-0 flex-1 truncate px-3 text-center text-[13px] font-medium text-zinc-700 dark:text-zinc-200"
           >
             {workspaceView === "today"
@@ -447,9 +608,11 @@ export function Shell({
             onClick={() => setDrawerOpen(false)}
           >
             <aside
+              role="dialog"
+              aria-modal="true"
               aria-label="Điều hướng"
               onClick={(e) => e.stopPropagation()}
-              className="flex h-full w-72 max-w-[85vw] flex-col border-r border-zinc-200/80 bg-[#f7f7f5] shadow-popover dark:border-white/[0.08] dark:bg-[#101012]"
+              className="safe-pt safe-pb safe-px flex h-full w-72 max-w-[85vw] flex-col border-r border-zinc-200/80 bg-[#f7f7f5] shadow-popover dark:border-white/[0.08] dark:bg-[#101012]"
             >
               <ShellSidebar
                 viewport={viewport}
@@ -470,7 +633,7 @@ export function Shell({
 
   return (
     <div
-      className="grid h-screen w-full overflow-x-hidden bg-white dark:bg-[#141416]"
+      className="grid h-dvh w-full overflow-x-hidden bg-white dark:bg-[#141416]"
       style={{
         gridTemplateColumns: `${leftOpen ? leftW : 0}px minmax(0,1fr)`,
       }}
@@ -494,7 +657,7 @@ export function Shell({
             title="Kéo để đổi độ rộng · Double-click để đặt lại"
             onMouseDown={() => setResizingLeft(true)}
             onDoubleClick={() => setLeftW(LEFT_DEFAULT)}
-            className="absolute inset-y-0 right-0 w-1 cursor-col-resize transition-colors hover:bg-indigo-400/50 dark:hover:bg-indigo-500/40"
+            className="absolute inset-y-0 right-0 w-1 cursor-col-resize transition-colors hover:bg-zinc-400/50 dark:hover:bg-white/20"
           />
         </aside>
       ) : (

@@ -8,7 +8,8 @@ Tài liệu này tổng hợp những phần đã tự động hóa sẵn trong 
 
 - **WebView CSP chặt chẽ** trong [`src-tauri/tauri.conf.json`](../src-tauri/tauri.conf.json): tắt inline `<script>` ở bản production (`public/theme-init.js` tách file riêng), khóa `connect-src` không cho frontend tự gửi request ra ngoài, giữ `'wasm-unsafe-eval'` cho `pdfjs-dist`, và bật `hardenedRuntime: true` cho macOS.
 - **Metadata gói cài đầy đủ** trong [`src-tauri/tauri.conf.json`](../src-tauri/tauri.conf.json): `publisher`, `homepage`, `copyright`, `license`, `category`, `shortDescription`, `longDescription`.
-- **SHA-256 & SLSA Build Provenance** trong [`.github/workflows/release.yml`](../.github/workflows/release.yml): mỗi lần release tự sinh `SHA256SUMS.txt` cho cả Windows, Linux, macOS, gắn chữ ký chứng thực `actions/attest-build-provenance@v2`, và chèn hướng dẫn kiểm tra vào Release Notes qua [`scripts/release-version.mjs`](../scripts/release-version.mjs).
+- **SHA-256 & SLSA Build Provenance** trong [`.github/workflows/release.yml`](../.github/workflows/release.yml): mỗi lần release tự sinh `SHA256SUMS.txt` cho cả Windows, Linux, macOS và Android, gắn chữ ký chứng thực `actions/attest-build-provenance@v2`, và chèn hướng dẫn kiểm tra vào Release Notes qua [`scripts/release-version.mjs`](../scripts/release-version.mjs).
+- **Android Signed Release APK (`$0`):** job `build-android` trong [`.github/workflows/release.yml`](../.github/workflows/release.yml) đồng bộ `versionName`/`versionCode`, chạy `zipalign` + `apksigner` bằng upload keystore cá nhân lưu trong GitHub Secrets và đính kèm `Mize-Notion_<version>_android-arm64.apk` trực tiếp lên Draft Release.
 - **Least-privilege permissions & Dependabot**: giới hạn `permissions` tối thiểu trong CI/Release workflows và bật [`.github/dependabot.yml`](../.github/dependabot.yml) cho `npm`, `cargo`, và `github-actions`.
 - **Chính sách bảo mật công khai**: [`SECURITY.md`](../SECURITY.md).
 
@@ -32,6 +33,20 @@ Tài liệu này tổng hợp những phần đã tự động hóa sẵn trong 
 1. **Flathub (Flatpak):**
    - Chuẩn bị manifest Flatpak dùng App ID theo chuẩn reverse-DNS: `io.github.htthong.MizeNotion`.
    - Nộp app lên [Flathub](https://flathub.org/) và xác minh quyền sở hữu GitHub repo `htthong/mize-notion` để nhận huy hiệu **Verified**.
+
+### Android (\$0 — Ký APK bằng Upload Keystore cá nhân)
+
+1. Tạo một PKCS12 keystore cá nhân miễn phí bằng `keytool` (JDK 17+):
+   ```bash
+   keytool -genkey -v -keystore mize-release.keystore -alias mize -keyalg RSA -keysize 2048 -validity 10000
+   base64 -w 0 mize-release.keystore
+   ```
+2. Lưu keystore an toàn ngoài repo (tuyệt đối không commit) và nạp 4 GitHub Secrets cho `build-android`:
+   - `ANDROID_KEYSTORE_BASE64`
+   - `ANDROID_KEYSTORE_PASSWORD`
+   - `ANDROID_KEY_ALIAS`
+   - `ANDROID_KEY_PASSWORD`
+3. Khi 4 secret đã cấu hình, release trên `production` tự xuất bản `Mize-Notion_<version>_android-arm64.apk` đã ký V2/V3 kèm `SHA256SUMS.txt` và SLSA attestation (`apksigner verify --verbose`). Nếu chưa cấu hình secret, release Desktop vẫn chạy bình thường.
 
 ### GitHub Repository Security (\$0)
 

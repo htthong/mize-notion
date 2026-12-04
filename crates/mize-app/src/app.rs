@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Instant;
 
 use tokio::sync::{watch, Mutex, Notify, RwLock};
 
@@ -10,7 +12,7 @@ use mize_domain::{
     CachedChatFileMeta, CachedDocumentPage, ChatCacheStats, ChatFileCachePort, ChatMessageRecord,
     ChatSessionSummary, CleanupResult, CreateFromTemplateInput, DocumentRenderPort,
     DocumentRenderRequest, DomainError, EventSink, FullTextHit, IndexCache, IndexView, MediaInput,
-    MediaMaintenance, MediaStore, NotificationChannel, PageAssetData, PageAssetInfo, PageDetail,
+    MediaMaintenance, MediaStore, NetworkMeteredPort, NotificationChannel, PageAssetData, PageAssetInfo, PageDetail,
     PageMeta, PageService, PageStore, PublicSettings, RandomIdGenerator, RebuildStats,
     ReminderService, RenderedDocumentImage, SecretStore, SettingsPatch, SyncState, SystemClock,
     TaskFilter, TaskIndexCache, TaskService, TaskStore, TrashEntry, UnusedAssetItem,
@@ -107,19 +109,33 @@ impl DocumentRenderPort for NoopDocumentRenderer {
     }
 }
 
+struct DefaultUnmeteredNetwork;
+
+#[async_trait::async_trait]
+impl NetworkMeteredPort for DefaultUnmeteredNetwork {
+    async fn is_metered(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Clone)]
 pub struct MizeApp {
     pub(crate) settings_mgr: SettingsManager,
-    pub(crate) settings: RwLock<AppSettings>,
+    pub(crate) settings: Arc<RwLock<AppSettings>>,
     pub(crate) secrets: Arc<dyn SecretStore>,
     pub(crate) event_sink: Arc<dyn EventSink>,
     pub(crate) write_lock: Arc<Mutex<()>>,
     pub(crate) runtime: Arc<RwLock<WorkspaceRuntime>>,
-    pub(crate) active_chats: StdMutex<HashMap<String, watch::Sender<bool>>>,
+    pub(crate) active_chats: Arc<StdMutex<HashMap<String, watch::Sender<bool>>>>,
     pub(crate) sync_state: Arc<RwLock<SyncState>>,
     pub(crate) auto_sync_notify: Arc<Notify>,
     pub(crate) reminder_notify: Arc<Notify>,
     pub(crate) notification_channels: Arc<RwLock<Vec<Arc<dyn NotificationChannel>>>>,
+    pub(crate) network_port: Arc<RwLock<Arc<dyn NetworkMeteredPort>>>,
     pub(crate) doc_renderer: Arc<dyn DocumentRenderPort>,
+    pub(crate) sync_in_flight: Arc<AtomicBool>,
+    pub(crate) sync_epoch: Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) last_sync_attempt: Arc<StdMutex<Option<Instant>>>,
 }
 
 impl MizeApp {
@@ -155,20 +171,35 @@ impl MizeApp {
         let notification_channels: Vec<Arc<dyn NotificationChannel>> =
             vec![Arc::new(InAppNotificationChannel::new(event_sink.clone()))];
 
-        Ok(Self {
+        let app = Self {
             settings_mgr,
-            settings: RwLock::new(initial_settings),
+            settings: Arc::new(RwLock::new(initial_settings)),
             secrets,
             event_sink,
             write_lock: Arc::new(Mutex::new(())),
             runtime: Arc::new(RwLock::new(rt)),
-            active_chats: StdMutex::new(HashMap::new()),
+            active_chats: Arc::new(StdMutex::new(HashMap::new())),
             sync_state: Arc::new(RwLock::new(initial_sync)),
             auto_sync_notify: Arc::new(Notify::new()),
             reminder_notify: Arc::new(Notify::new()),
             notification_channels: Arc::new(RwLock::new(notification_channels)),
+            network_port: Arc::new(RwLock::new(Arc::new(DefaultUnmeteredNetwork))),
             doc_renderer,
-        })
+            sync_in_flight: Arc::new(AtomicBool::new(false)),
+            sync_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            last_sync_attempt: Arc::new(StdMutex::new(None)),
+        };
+        let _ = app.refresh_widget_today_snapshot().await;
+        Ok(app)
+    }
+
+    pub async fn register_network_port(&self, port: Arc<dyn NetworkMeteredPort>) {
+        *self.network_port.write().await = port;
+    }
+
+    pub async fn is_network_metered(&self) -> bool {
+        let port = self.network_port.read().await.clone();
+        port.is_metered().await
     }
 
     pub async fn current_root(&self) -> PathBuf {
@@ -384,7 +415,11 @@ impl MizeApp {
             reason: "rebuild".to_string(),
             touched_ids: Vec::new(),
         });
+        let _ = self.refresh_widget_today_snapshot().await;
         self.emit_tasks_changed(reminders_changed);
+        if reminders_changed {
+            self.sync_scheduled_notifications().await;
+        }
         Ok(stats)
     }
 
@@ -491,6 +526,7 @@ impl MizeApp {
 
     pub async fn save_settings(&self, patch: SettingsPatch) -> Result<PublicSettings, DomainError> {
         let mut root_changed = false;
+        let prev_os_enabled = self.settings.read().await.notifications.os_enabled;
         let next = {
             let _guard = self.write_lock.lock().await;
             let next = {
@@ -522,7 +558,11 @@ impl MizeApp {
         };
 
         if root_changed {
+            let _ = self.refresh_widget_today_snapshot().await;
             self.emit_tasks_changed(true);
+        }
+        if root_changed || next.notifications.os_enabled != prev_os_enabled {
+            self.sync_scheduled_notifications().await;
         }
 
         self.refresh_sync_state_from_settings(&next).await;
@@ -602,7 +642,11 @@ impl MizeApp {
             reason: "watcher".to_string(),
             touched_ids: Vec::new(),
         });
+        let _ = self.refresh_widget_today_snapshot().await;
         self.emit_tasks_changed(reminders_changed);
+        if reminders_changed {
+            self.sync_scheduled_notifications().await;
+        }
         self.notify_workspace_mutated().await;
         Ok(())
     }

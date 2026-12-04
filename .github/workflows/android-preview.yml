@@ -20,6 +20,10 @@ on:
           - aarch64
           - both
 
+concurrency:
+  group: android-preview-${{ github.ref }}-${{ inputs.target || 'push' }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
 permissions:
   contents: read
 
@@ -27,10 +31,10 @@ jobs:
   build-android-preview:
     runs-on: ubuntu-22.04
     env:
-      JAVA_VERSION: "17"
+      JAVA_VERSION: "21"
       NDK_VERSION: "27.2.12479018"
-      ANDROID_API_LEVEL: "35"
-      ANDROID_BUILD_TOOLS: "35.0.0"
+      ANDROID_API_LEVEL: "37"
+      ANDROID_BUILD_TOOLS: "37.0.0"
       BUILD_TARGET: ${{ inputs.target || 'x86_64' }}
     steps:
       - name: Checkout
@@ -48,17 +52,64 @@ jobs:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android SDK & NDK
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager \
+          ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$ANDROID_HOME" ]; then
+            echo "::error::Android SDK directory not found at $ANDROID_HOME"
+            exit 1
+          fi
+          SDKMANAGER=""
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          elif command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          else
+            SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n1 || true)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found under $ANDROID_HOME/cmdline-tools"
+            exit 1
+          fi
+          SDKMANAGER_BIN_DIR="$(dirname "$SDKMANAGER")"
+          export ANDROID_HOME
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export PATH="$SDKMANAGER_BIN_DIR:$ANDROID_HOME/platform-tools:$PATH"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "$SDKMANAGER_BIN_DIR" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses > /dev/null 2>&1 || true
+
+          SDK_LIST="$("$SDKMANAGER" --sdk_root="$ANDROID_HOME" --list 2>/dev/null || true)"
+          PLATFORM_SDK="$(printf '%s\n' "$SDK_LIST" | grep -oE "platforms;android-${ANDROID_API_LEVEL}(\.[0-9]+)?([[:space:]]|\$)" | awk '{print $1}' | head -n1 || true)"
+          if [ -z "$PLATFORM_SDK" ]; then
+            PLATFORM_SDK="platforms;android-${ANDROID_API_LEVEL}"
+          fi
+
+          BUILD_TOOLS_PKG="$(printf '%s\n' "$SDK_LIST" | awk -v t="build-tools;${ANDROID_BUILD_TOOLS}" '$1 == t { print $1; exit }')"
+          if [ -z "$BUILD_TOOLS_PKG" ]; then
+            BUILD_TOOLS_PKG="$(printf '%s\n' "$SDK_LIST" | awk -v api="${ANDROID_API_LEVEL}" '$1 ~ ("^build-tools;" api "\\.") { print $1 }' | sort -V | tail -n1 || true)"
+          fi
+          if [ -z "$BUILD_TOOLS_PKG" ]; then
+            BUILD_TOOLS_PKG="$(printf '%s\n' "$SDK_LIST" | awk '$1 ~ /^build-tools;36\./ { print $1 }' | sort -V | tail -n1 || true)"
+          fi
+          if [ -z "$BUILD_TOOLS_PKG" ]; then
+            BUILD_TOOLS_PKG="build-tools;${ANDROID_BUILD_TOOLS}"
+          fi
+
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
             "platform-tools" \
-            "platforms;android-${ANDROID_API_LEVEL}" \
-            "build-tools;${ANDROID_BUILD_TOOLS}" \
+            "platforms;android-36" \
+            "$PLATFORM_SDK" \
+            "$BUILD_TOOLS_PKG" \
             "ndk;${NDK_VERSION}"
+
+          if [ ! -e "${ANDROID_HOME}/platforms/android-${ANDROID_API_LEVEL}" ] && [ -d "${ANDROID_HOME}/platforms/android-${ANDROID_API_LEVEL}.0" ]; then
+            ln -s "${ANDROID_HOME}/platforms/android-${ANDROID_API_LEVEL}.0" "${ANDROID_HOME}/platforms/android-${ANDROID_API_LEVEL}"
+          fi
+          echo "ANDROID_BUILD_TOOLS=${BUILD_TOOLS_PKG#build-tools;}" >> "$GITHUB_ENV"
           echo "NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
 
@@ -76,7 +127,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'src-tauri/tauri*.conf.json') }}
+          key: gradle-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'package-lock.json', 'scripts/apply-android-overlay.mjs', 'src-tauri/tauri*.conf.json', 'src-tauri/android-overlay/**') }}
           restore-keys: |
             gradle-${{ runner.os }}-
 
@@ -88,6 +139,9 @@ jobs:
           if [ ! -d "src-tauri/gen/android" ]; then
             npx tauri android init --ci --skip-targets-install
           fi
+
+      - name: Apply Mize Android native overlay
+        run: node scripts/apply-android-overlay.mjs
 
       - name: Build Debug APK (${{ env.BUILD_TARGET }})
         run: |

@@ -1,7 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Copy, Download, FileDiff, Upload, X } from "lucide-react";
+import {
+  BACK_PRIORITY,
+  ESCAPE_PRIORITY,
+  registerBackHandler,
+  registerEscapeHandler,
+} from "@/lib/mobile/backStack";
 import { getMizeClient } from "@/src/client";
 import type { ConflictDiffView } from "@/src/client/MizeClient";
 import { useSync } from "@/store/useSync";
@@ -11,9 +17,34 @@ export function SyncConflictModal() {
   const [diffByPath, setDiffByPath] = useState<Record<string, ConflictDiffView | null>>({});
   const [loadingDiffPath, setLoadingDiffPath] = useState<string | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
+  const visible = Boolean(conflictModalOpen && state && state.conflicts.length > 0);
+  const closeRef = useRef(closeConflicts);
+  closeRef.current = closeConflicts;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
 
-  if (!conflictModalOpen || !state || state.conflicts.length === 0) {
+  useEffect(() => {
+    if (!visible) return;
+    const unregEsc = registerEscapeHandler(ESCAPE_PRIORITY.HIGH_MODAL, () => {
+      if (!busyRef.current) closeRef.current();
+      return true;
+    });
+    const unregBack = registerBackHandler(BACK_PRIORITY.HIGH_MODAL, () => {
+      if (!busyRef.current) closeRef.current();
+      return true;
+    });
+    return () => {
+      unregEsc();
+      unregBack();
+    };
+  }, [visible]);
+
+  if (!visible || !state) {
     return null;
+  }
+
+  function handleClose() {
+    if (!busyRef.current) closeRef.current();
   }
 
   async function toggleDiff(path: string) {
@@ -37,16 +68,17 @@ export function SyncConflictModal() {
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
-      onClick={closeConflicts}
+      className="safe-pt safe-pb safe-px fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px]"
+      onClick={handleClose}
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Xung đột đồng bộ GitHub"
-        onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl border border-zinc-200/90 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#18181b]"
-      >
+      <div className="flex h-full w-full items-center justify-center p-3 sm:p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Xung đột đồng bộ GitHub"
+          onClick={(e) => e.stopPropagation()}
+          className="flex max-h-[85dvh] w-full max-w-2xl flex-col rounded-2xl border border-zinc-200/90 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#18181b]"
+        >
         <div className="flex items-center justify-between border-b border-zinc-100 pb-3 dark:border-white/[0.08]">
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 text-amber-500" strokeWidth={1.75} />
@@ -56,9 +88,10 @@ export function SyncConflictModal() {
           </div>
           <button
             type="button"
-            onClick={closeConflicts}
+            disabled={busy}
+            onClick={handleClose}
             aria-label="Đóng"
-            className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-50 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200"
           >
             <X className="h-4 w-4" strokeWidth={1.75} />
           </button>
@@ -146,7 +179,7 @@ export function SyncConflictModal() {
                     type="button"
                     disabled={busy}
                     onClick={() => void resolveConflict(c.path, "overwrite")}
-                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-medium text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-800/60 dark:bg-indigo-950/40 dark:text-indigo-300 dark:hover:bg-indigo-900/50"
+                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-zinc-100 px-2.5 py-1.5 text-xs font-medium text-zinc-800 transition hover:bg-zinc-200 disabled:opacity-50 dark:border-white/20 dark:bg-white/[0.08] dark:text-zinc-200 dark:hover:bg-white/[0.14]"
                   >
                     <Upload className="h-3.5 w-3.5" strokeWidth={1.75} />
                     Ghi đè lên GitHub
@@ -169,6 +202,7 @@ export function SyncConflictModal() {
         {(error || diffError) && (
           <p className="mt-2.5 text-xs text-rose-600 dark:text-rose-400">{error ?? diffError}</p>
         )}
+      </div>
       </div>
     </div>
   );

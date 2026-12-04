@@ -1,5 +1,6 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::RwLockReadGuard;
 
@@ -9,11 +10,34 @@ use mize_domain::{
     SyncConflictResolution, SyncRemote, SyncSettingsPatch, SyncState, SyncStatus,
 };
 use mize_sync_github::{
-    poll_device_token, start_device_flow, GithubApiClient, RawDevicePoll, SyncEngine,
+    poll_device_token, start_device_flow, GithubApiClient, RawDevicePoll, SyncEngine, SyncOptions,
 };
 
 use crate::app::{MizeApp, WorkspaceRuntime};
 use crate::secrets::SECRET_GITHUB_TOKEN;
+
+struct SyncFlightGuard {
+    flag: Arc<AtomicBool>,
+}
+
+impl SyncFlightGuard {
+    fn acquire(flag: &Arc<AtomicBool>) -> Option<Self> {
+        if flag
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            Some(Self { flag: flag.clone() })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for SyncFlightGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+    }
+}
 
 pub(crate) async fn compute_initial_sync_state(
     settings: &AppSettings,
@@ -95,7 +119,9 @@ impl MizeApp {
     }
 
     async fn emit_and_store_sync_state(&self, next: SyncState) -> SyncState {
-        *self.sync_state.write().await = next.clone();
+        let mut guard = self.sync_state.write().await;
+        self.sync_epoch.fetch_add(1, Ordering::AcqRel);
+        *guard = next.clone();
         self.event_sink.emit(AppEvent::SyncStatus(next.clone()));
         if !next.conflicts.is_empty() {
             self.event_sink
@@ -113,6 +139,10 @@ impl MizeApp {
     }
 
     pub(crate) async fn refresh_sync_state_from_settings(&self, settings: &AppSettings) {
+        if self.sync_in_flight.load(Ordering::Acquire) {
+            return;
+        }
+        let start_epoch = self.sync_epoch.load(Ordering::Acquire);
         let has_token = self
             .secrets
             .get(SECRET_GITHUB_TOKEN)
@@ -124,7 +154,30 @@ impl MizeApp {
         let rt: RwLockReadGuard<'_, WorkspaceRuntime> = self.runtime.read().await;
         let next = compute_initial_sync_state(settings, has_token, &rt).await;
         drop(rt);
-        self.emit_and_store_sync_state(next).await;
+        let mut guard = self.sync_state.write().await;
+        if self.sync_in_flight.load(Ordering::Acquire)
+            || self
+                .sync_epoch
+                .compare_exchange(
+                    start_epoch,
+                    start_epoch.wrapping_add(1),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+        {
+            return;
+        }
+        *guard = next.clone();
+        if !next.conflicts.is_empty() {
+            self.event_sink
+                .emit(AppEvent::SyncConflict(next.conflicts.clone()));
+        }
+        if !next.secret_warnings.is_empty() {
+            self.event_sink
+                .emit(AppEvent::SyncSecretWarning(next.secret_warnings.clone()));
+        }
+        self.event_sink.emit(AppEvent::SyncStatus(next));
     }
 
     pub(crate) async fn notify_workspace_mutated(&self) {
@@ -153,6 +206,7 @@ impl MizeApp {
 
         {
             let mut st = self.sync_state.write().await;
+            self.sync_epoch.fetch_add(1, Ordering::AcqRel);
             st.dirty_count = dirty_count;
             if !matches!(st.status, SyncStatus::Conflict | SyncStatus::Syncing) {
                 st.secret_warnings.clear();
@@ -306,6 +360,14 @@ impl MizeApp {
     }
 
     pub async fn sync_now(&self, allow_secrets: bool) -> Result<SyncState, DomainError> {
+        self.sync_now_with_options(allow_secrets, false).await
+    }
+
+    pub async fn sync_now_with_options(
+        &self,
+        allow_secrets: bool,
+        skip_media: bool,
+    ) -> Result<SyncState, DomainError> {
         let settings = self.settings.read().await.clone();
         let repo = settings.sync.repo.trim().to_string();
         let branch = if settings.sync.branch.trim().is_empty() {
@@ -320,8 +382,20 @@ impl MizeApp {
         }
         let token = self.resolve_github_token(None).await?;
 
+        let Some(_flight) = SyncFlightGuard::acquire(&self.sync_in_flight) else {
+            return Ok(self.get_sync_state().await);
+        };
+        {
+            let mut last = self
+                .last_sync_attempt
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *last = Some(Instant::now());
+        }
+
         {
             let mut st = self.sync_state.write().await;
+            self.sync_epoch.fetch_add(1, Ordering::AcqRel);
             st.status = SyncStatus::Syncing;
             st.repo = Some(repo.clone());
             st.branch = branch.clone();
@@ -338,7 +412,15 @@ impl MizeApp {
             let rt = self.runtime.read().await;
             let engine = SyncEngine::new(remote, rt.cache.clone());
             let out = engine
-                .sync_once(&rt.root, &repo, &branch, allow_secrets)
+                .sync_once_with_options(
+                    &rt.root,
+                    &repo,
+                    &branch,
+                    SyncOptions {
+                        allow_secrets,
+                        skip_media,
+                    },
+                )
                 .await;
             if let Ok(ref ok_out) = out {
                 if !ok_out.pulled_paths.is_empty() {
@@ -357,7 +439,11 @@ impl MizeApp {
                 reason: "sync".to_string(),
                 touched_ids: Vec::new(),
             });
+            let _ = self.refresh_widget_today_snapshot().await;
             self.emit_tasks_changed(reminders_changed);
+            if reminders_changed {
+                self.sync_scheduled_notifications().await;
+            }
         }
 
         match sync_res {
@@ -374,6 +460,48 @@ impl MizeApp {
                 Err(err)
             }
         }
+    }
+
+    pub async fn sync_on_resume(&self, min_interval: Duration, skip_media: bool) -> SyncState {
+        let within_throttle = {
+            let guard = self
+                .last_sync_attempt
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.is_some_and(|t| t.elapsed() < min_interval)
+        };
+        if within_throttle {
+            return self.get_sync_state().await;
+        }
+        if self.is_auto_sync_ready().await.is_none() {
+            return self.get_sync_state().await;
+        }
+        let _ = self.sync_now_with_options(false, skip_media).await;
+        self.get_sync_state().await
+    }
+
+    pub async fn sync_before_background(&self, timeout: Duration, skip_media: bool) -> SyncState {
+        if self.is_auto_sync_ready().await.is_none() {
+            return self.get_sync_state().await;
+        }
+        let dirty_count = {
+            let rt = self.runtime.read().await;
+            SyncEngine::count_dirty_filtered(&rt.root, rt.cache.as_ref(), skip_media)
+                .await
+                .unwrap_or(0)
+        };
+        if dirty_count == 0 {
+            return self.get_sync_state().await;
+        }
+        let app = self.clone();
+        // Run sync in a spawned task so timeout drops only our wait handle and never aborts a partial pull before cache.rebuild().
+        let mut handle =
+            tokio::spawn(async move { app.sync_now_with_options(false, skip_media).await });
+        tokio::select! {
+            _ = &mut handle => {}
+            _ = tokio::time::sleep(timeout) => {}
+        }
+        self.get_sync_state().await
     }
 
     pub async fn resolve_sync_conflict(
@@ -420,7 +548,11 @@ impl MizeApp {
                 reason: "sync".to_string(),
                 touched_ids: Vec::new(),
             });
+            let _ = self.refresh_widget_today_snapshot().await;
             self.emit_tasks_changed(reminders_changed);
+            if reminders_changed {
+                self.sync_scheduled_notifications().await;
+            }
         }
 
         let mut next = self.sync_state.read().await.clone();
@@ -486,12 +618,17 @@ impl MizeApp {
         }
         Some(sec)
     }
+    async fn should_skip_media_auto(&self) -> bool {
+        let wifi_only = self.settings.read().await.sync.wifi_only_media;
+        wifi_only && self.is_network_metered().await
+    }
 }
 
 pub async fn run_auto_sync_loop(app: Arc<MizeApp>) {
     tokio::time::sleep(Duration::from_secs(2)).await;
     if app.is_auto_sync_ready().await.is_some() {
-        let _ = app.sync_now(false).await;
+        let skip_media = app.should_skip_media_auto().await;
+        let _ = app.sync_now_with_options(false, skip_media).await;
     }
     loop {
         app.auto_sync_notify.notified().await;
@@ -508,7 +645,8 @@ pub async fn run_auto_sync_loop(app: Arc<MizeApp>) {
                     SyncStatus::Conflict | SyncStatus::BlockedSecrets
                 )
             {
-                let _ = app.sync_now(false).await;
+                let skip_media = app.should_skip_media_auto().await;
+                let _ = app.sync_now_with_options(false, skip_media).await;
             }
         }
     }

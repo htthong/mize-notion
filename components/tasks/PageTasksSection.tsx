@@ -165,12 +165,12 @@ export function PageTasksSection({ pageId }: PageTasksSectionProps) {
                   onChange={(e) => setNewTitle(e.target.value)}
                   placeholder="Tên công việc gắn trang này…"
                   aria-label="Tên công việc cho trang này"
-                  className="min-w-0 flex-1 rounded-md border border-zinc-200/90 bg-white px-2.5 py-1 text-xs text-zinc-900 outline-none focus:border-indigo-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-100"
+                  className="min-w-0 flex-1 rounded-md border border-zinc-200/90 bg-white px-2.5 py-1 text-xs text-zinc-900 outline-none focus:border-zinc-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-100 dark:focus:border-white/30"
                 />
                 <button
                   type="submit"
                   disabled={submitting || !newTitle.trim()}
-                  className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-40 dark:bg-indigo-500 dark:hover:bg-indigo-400"
+                  className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
                 >
                   Thêm
                 </button>
@@ -187,7 +187,7 @@ export function PageTasksSection({ pageId }: PageTasksSectionProps) {
                       setReminderTime(defaultReminderTimeForDate(next || today));
                     }
                   }}
-                  className="rounded-md border border-zinc-200/90 bg-white px-2 py-0.5 text-[11px] text-zinc-700 outline-none focus:border-indigo-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200"
+                  className="rounded-md border border-zinc-200/90 bg-white px-2 py-0.5 text-[11px] text-zinc-700 outline-none focus:border-zinc-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:focus:border-white/30"
                 />
                 {addDate && (
                   <button
@@ -227,7 +227,7 @@ export function PageTasksSection({ pageId }: PageTasksSectionProps) {
                     aria-label="Giờ nhắc hẹn"
                     value={reminderTime}
                     onChange={(e) => setReminderTime(e.target.value)}
-                    className="rounded-md border border-zinc-200/90 bg-white px-2 py-0.5 text-[11px] text-zinc-700 outline-none focus:border-indigo-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200"
+                    className="rounded-md border border-zinc-200/90 bg-white px-2 py-0.5 text-[11px] text-zinc-700 outline-none focus:border-zinc-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:focus:border-white/30"
                   />
                 )}
               </div>

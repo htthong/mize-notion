@@ -1,21 +1,22 @@
 pub mod ai;
 pub mod media;
+pub mod mobile;
 pub mod notifications;
 pub mod pages;
 pub mod settings;
 pub mod sync;
 pub mod tasks;
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-#[cfg(desktop)]
-use std::sync::Mutex;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use mize_app::MizeApp;
 #[cfg(desktop)]
 use mize_app::WorkspaceWatcher;
 
+use crate::android_bridge::AndroidPendingIntent;
 use crate::pdf_render::TauriDocumentRenderer;
 
 pub struct DesktopState {
@@ -27,6 +28,8 @@ pub struct DesktopState {
     pub quitting: AtomicBool,
     pub minimize_to_tray: AtomicBool,
     pub pending_open_ai_notifications: AtomicBool,
+    pub pending_notification_taps: Mutex<VecDeque<i32>>,
+    pub pending_mobile_intents: Mutex<VecDeque<AndroidPendingIntent>>,
     #[cfg(desktop)]
     pub creating_main_window: AtomicBool,
     #[cfg(desktop)]
@@ -50,6 +53,8 @@ impl DesktopState {
             quitting: AtomicBool::new(false),
             minimize_to_tray: AtomicBool::new(minimize_to_tray),
             pending_open_ai_notifications: AtomicBool::new(false),
+            pending_notification_taps: Mutex::new(VecDeque::new()),
+            pending_mobile_intents: Mutex::new(VecDeque::new()),
             #[cfg(desktop)]
             creating_main_window: AtomicBool::new(false),
             #[cfg(desktop)]

@@ -96,7 +96,7 @@ export function WindowControls({
   };
 
   const captionBtnBase =
-    "flex h-full w-[42px] items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-indigo-500";
+    "flex h-full w-[42px] items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-400";
   const neutralBtnClass = `${captionBtnBase} text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100`;
   const closeBtnClass = `${captionBtnBase} text-zinc-500 hover:bg-red-500 hover:text-white dark:text-zinc-400 dark:hover:bg-red-600 dark:hover:text-white`;
 

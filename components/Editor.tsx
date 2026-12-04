@@ -28,7 +28,7 @@ import {
   TitleNoticeBanner,
 } from "./editor/EditorBanners";
 import { EditorHeader, EditorTitleRow } from "./editor/EditorHeader";
-import { EditorFormattingToolbar } from "./editor/EditorToolbar";
+import { EditorFormattingToolbar, MobileFormattingBar } from "./editor/EditorToolbar";
 import {
   editorSchema,
   PageCardActionsCtx,
@@ -103,15 +103,6 @@ export function Editor({
     scheduleSave: sync.scheduleSave,
   });
 
-  useEffect(() => {
-    if (!iconPickerOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setIconPickerOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [iconPickerOpen]);
-
   // R-T9-orphan-ui: dangling parentId (parent trashed or turned into template).
   const orphanParentId = (() => {
     const m = pages[pageId];
@@ -158,7 +149,7 @@ export function Editor({
         removeBrokenCard: actions.removeBrokenCard,
       }}
     >
-      <div className="min-h-full">
+      <div className="flex min-h-full flex-col">
         <EditorHeader
           leftCollapsed={leftCollapsed}
           onOpenLeft={onOpenLeft}
@@ -176,11 +167,22 @@ export function Editor({
           onToggleNoSync={() => void actions.toggleNoSync()}
           onChangePageWidth={setPageWidthPref}
           onSetTocOpen={setTocOpen}
+          onCreateSubpage={() => void actions.createChildPage("Trang mới")}
+          onOpenTemplatePicker={
+            onOpenTemplatePicker && !isTemplate
+              ? () =>
+                  onOpenTemplatePicker({
+                    applyToPageId: pageId,
+                    targetParentId: pages[pageId]?.parentId ?? "root",
+                    currentTitle: sync.titleRef.current,
+                  })
+              : undefined
+          }
         />
 
         <div
           ref={editorCaptureRef}
-          className={`mx-auto w-full ${pageWidthContainerClass(pageWidthPref)} px-4 pb-28 pt-6 transition-[max-width] duration-200 sm:px-10 sm:pt-10 md:px-14`}
+          className={`mx-auto w-full flex-1 ${pageWidthContainerClass(pageWidthPref)} px-4 pb-28 pt-6 transition-[max-width] duration-200 sm:px-10 sm:pt-10 md:px-14`}
         >
           {isTemplate && (
             <TemplateEditingBanner pageId={pageId} onOpenTemplatePicker={onOpenTemplatePicker} />
@@ -304,6 +306,7 @@ export function Editor({
             onConfirm={() => void actions.confirmDeleteCard()}
           />
         )}
+        <MobileFormattingBar editor={editor} pageId={pageId} onError={sync.showInfo} />
         <CaptureOverlay containerRef={editorCaptureRef} pageTitle={sync.title} />
       </div>
     </PageCardActionsCtx.Provider>

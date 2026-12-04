@@ -15,11 +15,17 @@ use mize_domain::{
 };
 
 use crate::blob::{
-    collect_excluded_prefixes, git_blob_sha1, is_path_excluded, is_synced_rel_path,
-    read_synced_file, remove_file_and_prune, scan_local_workspace, write_file_atomic,
-    DEFAULT_GITIGNORE,
+    collect_excluded_prefixes, git_blob_sha1, is_media_asset_rel_path, is_path_excluded,
+    is_synced_rel_path, read_synced_file, remove_file_and_prune, scan_local_workspace,
+    write_file_atomic, DEFAULT_GITIGNORE,
 };
 use crate::secret_scan::scan_bytes_for_secrets;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SyncOptions {
+    pub allow_secrets: bool,
+    pub skip_media: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct SyncOutcome {
@@ -42,6 +48,14 @@ impl SyncEngine {
         root: &Path,
         store: &dyn SyncStateStore,
     ) -> Result<usize, DomainError> {
+        Self::count_dirty_filtered(root, store, false).await
+    }
+
+    pub async fn count_dirty_filtered(
+        root: &Path,
+        store: &dyn SyncStateStore,
+        skip_media: bool,
+    ) -> Result<usize, DomainError> {
         let excluded = collect_excluded_prefixes(root);
         let local_files = scan_local_workspace(root)?;
         let records = store.list_files().await?;
@@ -63,6 +77,9 @@ impl SyncEngine {
             if is_path_excluded(&path, &excluded) {
                 continue;
             }
+            if skip_media && is_media_asset_rel_path(&path) {
+                continue;
+            }
             let local_sha = local_files
                 .get(&path)
                 .map(|bytes| git_blob_sha1(&path, bytes));
@@ -81,11 +98,30 @@ impl SyncEngine {
         branch: &str,
         allow_secrets: bool,
     ) -> Result<SyncOutcome, DomainError> {
-        match self.sync_attempt(root, repo, branch, allow_secrets).await {
+        self.sync_once_with_options(
+            root,
+            repo,
+            branch,
+            SyncOptions {
+                allow_secrets,
+                skip_media: false,
+            },
+        )
+        .await
+    }
+
+    pub async fn sync_once_with_options(
+        &self,
+        root: &Path,
+        repo: &str,
+        branch: &str,
+        opts: SyncOptions,
+    ) -> Result<SyncOutcome, DomainError> {
+        match self.sync_attempt(root, repo, branch, opts).await {
             Ok(outcome) => Ok(outcome),
             Err(DomainError::NonFastForward(_)) => {
                 // Retry once against the updated remote HEAD without overwriting remote commits.
-                self.sync_attempt(root, repo, branch, allow_secrets).await
+                self.sync_attempt(root, repo, branch, opts).await
             }
             Err(e) => Err(e),
         }
@@ -96,7 +132,7 @@ impl SyncEngine {
         root: &Path,
         repo: &str,
         branch: &str,
-        allow_secrets: bool,
+        opts: SyncOptions,
     ) -> Result<SyncOutcome, DomainError> {
         let repo = repo.trim();
         let branch = branch.trim();
@@ -144,6 +180,7 @@ impl SyncEngine {
         let mut pulled_paths = Vec::new();
         let mut pending_push: Vec<(String, Option<String>, Option<Vec<u8>>)> = Vec::new();
         let mut conflicts = Vec::new();
+        let mut deferred_local_media = 0usize;
 
         for path in all_paths {
             if is_path_excluded(&path, &excluded) {
@@ -153,6 +190,13 @@ impl SyncEngine {
             let local_sha = local_bytes.map(|b| git_blob_sha1(&path, b));
             let remote_sha = remote_shas.get(&path).cloned();
             let base_sha = base_shas.get(&path).cloned().flatten();
+
+            if opts.skip_media && is_media_asset_rel_path(&path) {
+                if local_sha != base_sha {
+                    deferred_local_media += 1;
+                }
+                continue;
+            }
 
             if local_sha == remote_sha {
                 match local_sha {
@@ -219,7 +263,7 @@ impl SyncEngine {
             }
         }
 
-        if !allow_secrets && !pending_push.is_empty() {
+        if !opts.allow_secrets && !pending_push.is_empty() {
             let mut secret_warnings: Vec<SecretFinding> = Vec::new();
             for (path, _, content) in &pending_push {
                 if let Some(bytes) = content.as_deref() {
@@ -233,7 +277,7 @@ impl SyncEngine {
                         status: SyncStatus::BlockedSecrets,
                         repo: Some(repo.to_string()),
                         branch: branch.to_string(),
-                        dirty_count: pending_push.len() + conflicts.len(),
+                        dirty_count: pending_push.len() + conflicts.len() + deferred_local_media,
                         last_sync_at,
                         conflicts,
                         secret_warnings,
@@ -309,11 +353,13 @@ impl SyncEngine {
             self.store.set_meta("last_commit_sha", &sha).await?;
         }
 
-        let dirty_count = conflicts.len();
-        let status = if conflicts.is_empty() {
-            SyncStatus::Idle
-        } else {
+        let dirty_count = conflicts.len() + deferred_local_media;
+        let status = if !conflicts.is_empty() {
             SyncStatus::Conflict
+        } else if deferred_local_media > 0 {
+            SyncStatus::Dirty
+        } else {
+            SyncStatus::Idle
         };
 
         Ok(SyncOutcome {

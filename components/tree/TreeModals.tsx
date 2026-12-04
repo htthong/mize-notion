@@ -1,6 +1,13 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { FolderInput } from "lucide-react";
+import {
+  BACK_PRIORITY,
+  ESCAPE_PRIORITY,
+  registerBackHandler,
+  registerEscapeHandler,
+} from "@/lib/mobile/backStack";
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
 import { PageIcon } from "../PageIcon";
 
@@ -17,6 +24,25 @@ export function countAffected(pages: Record<string, PageMeta>, id: string): numb
   return n;
 }
 
+function useTreeModalDismiss(onCancel: () => void) {
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
+  useEffect(() => {
+    const unregEsc = registerEscapeHandler(ESCAPE_PRIORITY.MODAL, () => {
+      onCancelRef.current();
+      return true;
+    });
+    const unregBack = registerBackHandler(BACK_PRIORITY.MODAL, () => {
+      onCancelRef.current();
+      return true;
+    });
+    return () => {
+      unregEsc();
+      unregBack();
+    };
+  }, []);
+}
+
 export function MovePageModal({
   page,
   candidates,
@@ -28,9 +54,11 @@ export function MovePageModal({
   onCancel: () => void;
   onSelect: (newParentId: string) => void;
 }) {
+  useTreeModalDismiss(onCancel);
+
   return (
     <div
-      className="fixed inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px]"
+      className="safe-pt safe-pb safe-px fixed inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px]"
       onClick={onCancel}
     >
       <div
@@ -38,10 +66,7 @@ export function MovePageModal({
         aria-modal="true"
         aria-label={`Di chuyển ${page.title}`}
         onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") onCancel();
-        }}
-        className="mx-4 flex max-h-[70vh] w-full max-w-sm animate-pop-in flex-col rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#1a1a1e]"
+        className="mx-4 flex max-h-[70dvh] w-full max-w-sm animate-pop-in flex-col rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#1a1a1e]"
       >
         <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
           Di chuyển “{page.title}” tới:
@@ -101,9 +126,11 @@ export function SoftDeleteConfirm({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  useTreeModalDismiss(onCancel);
+
   return (
     <div
-      className="fixed inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px]"
+      className="safe-pt safe-pb safe-px fixed inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px]"
       onClick={onCancel}
     >
       <div
@@ -111,9 +138,6 @@ export function SoftDeleteConfirm({
         aria-modal="true"
         aria-label={`Xóa ${page.title}`}
         onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") onCancel();
-        }}
         className="mx-4 w-full max-w-sm animate-pop-in rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#1a1a1e]"
       >
         <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
@@ -165,9 +189,11 @@ export function EmptyConfirm({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  useTreeModalDismiss(onCancel);
+
   return (
     <div
-      className="fixed inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px]"
+      className="safe-pt safe-pb safe-px fixed inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px]"
       onClick={onCancel}
     >
       <div
@@ -176,9 +202,6 @@ export function EmptyConfirm({
         aria-label={`Xóa hẳn ${entry.title || entry.id}`}
         aria-describedby="empty-trash-desc"
         onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") onCancel();
-        }}
         className="mx-4 w-full max-w-sm animate-pop-in rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#1a1a1e]"
       >
         <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
