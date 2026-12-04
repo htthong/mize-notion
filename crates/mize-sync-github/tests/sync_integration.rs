@@ -13,8 +13,9 @@ use mize_domain::{
     SyncRemote, SyncStateStore, SyncStatus, TaskStatus,
 };
 use mize_sync_github::{
-    git_blob_sha1, is_synced_rel_path, parse_device_poll_json, parse_device_poll_response,
-    remove_file_and_prune, scan_local_workspace, RawDevicePoll, SyncEngine, DEFAULT_GITIGNORE,
+    build_sync_commit_message, git_blob_sha1, is_synced_rel_path, parse_device_poll_json,
+    parse_device_poll_response, remove_file_and_prune, scan_local_workspace, RawDevicePoll,
+    SyncEngine, DEFAULT_GITIGNORE, MAX_NON_FAST_FORWARD_RETRIES,
 };
 
 #[derive(Default)]
@@ -63,6 +64,23 @@ struct RemoteInner {
     trees: HashMap<String, BTreeMap<String, String>>,
     blobs: HashMap<String, Vec<u8>>,
     commit_parents: Vec<(Option<String>, String)>,
+    non_fast_forward_remaining: usize,
+    push_attempts: usize,
+    blob_delay_ms: u64,
+    active_blob_fetches: usize,
+    max_concurrent_blob_fetches: usize,
+    fail_blob_sha: Option<String>,
+    last_commit_message: Option<String>,
+}
+
+struct ActiveFetchGuard<'a>(&'a Mutex<RemoteInner>);
+
+impl Drop for ActiveFetchGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut st) = self.0.lock() {
+            st.active_blob_fetches = st.active_blob_fetches.saturating_sub(1);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -73,6 +91,30 @@ struct FakeRemote {
 impl FakeRemote {
     fn new_empty() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    fn set_non_fast_forward_remaining(&self, count: usize) {
+        self.inner.lock().unwrap().non_fast_forward_remaining = count;
+    }
+
+    fn push_attempts(&self) -> usize {
+        self.inner.lock().unwrap().push_attempts
+    }
+
+    fn set_blob_delay_ms(&self, ms: u64) {
+        self.inner.lock().unwrap().blob_delay_ms = ms;
+    }
+
+    fn set_fail_blob_sha(&self, sha: Option<String>) {
+        self.inner.lock().unwrap().fail_blob_sha = sha;
+    }
+
+    fn max_concurrent_blob_fetches(&self) -> usize {
+        self.inner.lock().unwrap().max_concurrent_blob_fetches
+    }
+
+    fn last_commit_message(&self) -> Option<String> {
+        self.inner.lock().unwrap().last_commit_message.clone()
     }
 
     fn seed_file(&self, branch: &str, path: &str, bytes: &[u8]) -> RemoteBranchHead {
@@ -209,7 +251,27 @@ impl SyncRemote for FakeRemote {
     }
 
     async fn fetch_blob(&self, _repo: &str, sha: &str) -> Result<Vec<u8>, DomainError> {
+        let (delay_ms, should_fail) = {
+            let mut st = self.inner.lock().unwrap();
+            st.active_blob_fetches += 1;
+            if st.active_blob_fetches > st.max_concurrent_blob_fetches {
+                st.max_concurrent_blob_fetches = st.active_blob_fetches;
+            }
+            let fail = st.fail_blob_sha.as_deref() == Some(sha);
+            (st.blob_delay_ms, fail)
+        };
+        let _guard = ActiveFetchGuard(&self.inner);
+
+        if delay_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        }
+
         let st = self.inner.lock().unwrap();
+        if should_fail {
+            return Err(DomainError::Network(format!(
+                "simulated blob fetch error: {sha}"
+            )));
+        }
         st.blobs
             .get(sha)
             .cloned()
@@ -222,9 +284,16 @@ impl SyncRemote for FakeRemote {
         branch: &str,
         parent: Option<&RemoteBranchHead>,
         changes: &[PendingFileChange],
-        _message: &str,
+        message: &str,
     ) -> Result<RemoteBranchHead, DomainError> {
         let mut st = self.inner.lock().unwrap();
+        st.push_attempts += 1;
+        if st.non_fast_forward_remaining > 0 {
+            st.non_fast_forward_remaining -= 1;
+            return Err(DomainError::NonFastForward(
+                "Simulated 422 non-fast-forward".into(),
+            ));
+        }
         let cur_head = st.branches.get(branch).cloned();
         if parent.map(|p| p.commit_sha.as_str())
             != cur_head.as_ref().map(|h| h.commit_sha.as_str())
@@ -263,6 +332,7 @@ impl SyncRemote for FakeRemote {
         st.branches.insert(branch.to_string(), next_head.clone());
         st.commit_parents
             .push((cur_head.map(|h| h.commit_sha), commit_sha));
+        st.last_commit_message = Some(message.to_string());
         Ok(next_head)
     }
 }
@@ -897,4 +967,213 @@ async fn tasks_push_pull_and_duplicate_conflict_resolution() {
         .filter_map(|e| e.file_name().into_string().ok())
         .any(|n| n.starts_with("local-task_l222.conflict-") && n.ends_with(".md"));
     assert!(fallback_exists);
+}
+
+#[tokio::test]
+async fn sync_once_retries_non_fast_forward_up_to_two_times_and_fails_on_third() {
+    assert_eq!(MAX_NON_FAST_FORWARD_RETRIES, 2);
+
+    // Case A: non_fast_forward_remaining = 2 -> attempt 1 (422), attempt 2 (422), attempt 3 (Ok) => Idle, push_attempts == 3.
+    let tmp_a = TempDir::new().unwrap();
+    let root_a = tmp_a.path();
+    fs::create_dir_all(root_a.join("pages/retry-a_r111")).unwrap();
+    fs::write(
+        root_a.join("pages/retry-a_r111/main.md"),
+        page_md("r111", "Retry Success", "Content A"),
+    )
+    .unwrap();
+
+    let remote_a = FakeRemote::new_empty();
+    remote_a.set_non_fast_forward_remaining(2);
+    let store_a = Arc::new(MemStore::default());
+    let engine_a = SyncEngine::new(remote_a.clone(), store_a);
+
+    let out_a = engine_a
+        .sync_once(root_a, "user/notes", "main", false)
+        .await
+        .unwrap();
+    assert_eq!(out_a.state.status, SyncStatus::Idle);
+    assert_eq!(remote_a.push_attempts(), 3);
+    assert_eq!(
+        remote_a.last_commit_message().as_deref(),
+        Some("sync: update 1 page (Retry Success)")
+    );
+
+    // Case B: non_fast_forward_remaining = 3 -> attempt 1..3 đều NonFastForward => Err(DomainError::NonFastForward(_)), push_attempts == 3.
+    let tmp_b = TempDir::new().unwrap();
+    let root_b = tmp_b.path();
+    fs::create_dir_all(root_b.join("pages/retry-b_r222")).unwrap();
+    fs::write(
+        root_b.join("pages/retry-b_r222/main.md"),
+        page_md("r222", "Retry Fail", "Content B"),
+    )
+    .unwrap();
+
+    let remote_b = FakeRemote::new_empty();
+    remote_b.set_non_fast_forward_remaining(3);
+    let store_b = Arc::new(MemStore::default());
+    let engine_b = SyncEngine::new(remote_b.clone(), store_b);
+
+    let err_b = engine_b
+        .sync_once(root_b, "user/notes", "main", false)
+        .await
+        .unwrap_err();
+    assert!(matches!(err_b, DomainError::NonFastForward(_)));
+    assert_eq!(remote_b.push_attempts(), 3);
+}
+
+#[tokio::test]
+async fn sync_once_pulls_remote_blobs_concurrently_with_bounded_limit() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let remote = FakeRemote::new_empty();
+    remote.set_blob_delay_ms(25);
+
+    for i in 1..=12 {
+        let id = format!("p{i:03}");
+        let path = format!("pages/trang-{i}_{id}/main.md");
+        remote.seed_file(
+            "main",
+            &path,
+            page_md(&id, &format!("Trang {i}"), &format!("Nội dung {i}")).as_bytes(),
+        );
+    }
+
+    let store = Arc::new(MemStore::default());
+    let engine = SyncEngine::new(remote.clone(), store.clone());
+
+    let out = engine
+        .sync_once(root, "user/notes", "main", false)
+        .await
+        .unwrap();
+    assert_eq!(out.state.status, SyncStatus::Idle);
+    assert_eq!(out.pulled_paths.len(), 12);
+
+    let max_concurrent = remote.max_concurrent_blob_fetches();
+    assert!(
+        (2..=6).contains(&max_concurrent),
+        "expected concurrent blob fetches between 2 and 6, got {max_concurrent}"
+    );
+    for i in 1..=12 {
+        assert!(root.join(format!("pages/trang-{i}_p{i:03}/main.md")).is_file());
+    }
+}
+
+#[tokio::test]
+async fn sync_once_parallel_pull_error_does_not_partially_write_disk() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let remote = FakeRemote::new_empty();
+    remote.set_blob_delay_ms(15);
+
+    let mut fail_sha = None;
+    for i in 1..=4 {
+        let id = format!("f{i:03}");
+        let path = format!("pages/page-{i}_{id}/main.md");
+        let content = page_md(&id, &format!("Page {i}"), &format!("Body {i}"));
+        let sha = git_blob_sha1(&path, content.as_bytes());
+        remote.seed_file("main", &path, content.as_bytes());
+        if i == 3 {
+            fail_sha = Some(sha);
+        }
+    }
+    remote.set_fail_blob_sha(fail_sha);
+
+    let store = Arc::new(MemStore::default());
+    let engine = SyncEngine::new(remote.clone(), store.clone());
+
+    let res = engine.sync_once(root, "user/notes", "main", false).await;
+    assert!(res.is_err());
+    assert!(!root.join("pages").exists());
+    assert!(store.list_files().await.unwrap().is_empty());
+}
+
+#[test]
+fn build_sync_commit_message_summarizes_pages_tasks_and_truncates() {
+    // 2 trang (main.md): "sync: update 2 pages (Kế hoạch Q4, Tuyển dụng)"
+    let two_pages = vec![
+        PendingFileChange {
+            path: "pages/ke-hoach-q4_p111/main.md".into(),
+            content: Some(page_md("p111", "Kế hoạch Q4", "Body 1").into_bytes()),
+        },
+        PendingFileChange {
+            path: "pages/tuyen-dung_p222/main.md".into(),
+            content: Some(page_md("p222", "Tuyển dụng", "Body 2").into_bytes()),
+        },
+    ];
+    assert_eq!(
+        build_sync_commit_message(&two_pages),
+        "sync: update 2 pages (Kế hoạch Q4, Tuyển dụng)"
+    );
+
+    // 5 trang: "sync: update 5 pages (Trang 1, Trang 2, Trang 3, +2 more)"
+    let five_pages: Vec<PendingFileChange> = (1..=5)
+        .map(|i| PendingFileChange {
+            path: format!("pages/trang-{i}_p{i:03}/main.md"),
+            content: Some(page_md(&format!("p{i:03}"), &format!("Trang {i}"), "Body").into_bytes()),
+        })
+        .collect();
+    assert_eq!(
+        build_sync_commit_message(&five_pages),
+        "sync: update 5 pages (Trang 1, Trang 2, Trang 3, +2 more)"
+    );
+
+    // 1 task + 1 trang xóa (content: None): "sync: update 1 page, 1 task"
+    let task_and_deleted_page = vec![
+        PendingFileChange {
+            path: "tasks/nop-bao-cao_t111.md".into(),
+            content: Some(task_md("t111", "Nộp báo cáo", None, "").into_bytes()),
+        },
+        PendingFileChange {
+            path: "pages/trang-cu_p999/main.md".into(),
+            content: None,
+        },
+    ];
+    assert_eq!(
+        build_sync_commit_message(&task_and_deleted_page),
+        "sync: update 1 page, 1 task"
+    );
+
+    // Chỉ có asset/gitignore: "sync: update 2 files"
+    let only_assets = vec![
+        PendingFileChange {
+            path: "pages/trang-1_p111/assets/pic.png".into(),
+            content: Some(b"png".to_vec()),
+        },
+        PendingFileChange {
+            path: ".gitignore".into(),
+            content: Some(DEFAULT_GITIGNORE.to_vec()),
+        },
+    ];
+    assert_eq!(
+        build_sync_commit_message(&only_assets),
+        "sync: update 2 files"
+    );
+
+    // Fallback slug when frontmatter cannot be parsed + <= 120 char limit on long Vietnamese titles
+    let fallback_slug = vec![PendingFileChange {
+        path: "pages/ghi-chu-nhanh_a1b2/main.md".into(),
+        content: Some(b"plain text without frontmatter".to_vec()),
+    }];
+    assert_eq!(
+        build_sync_commit_message(&fallback_slug),
+        "sync: update 1 page (ghi-chu-nhanh_a1b2)"
+    );
+
+    let long_titles: Vec<PendingFileChange> = (1..=3)
+        .map(|i| PendingFileChange {
+            path: format!("pages/long-{i}_p{i:03}/main.md"),
+            content: Some(
+                page_md(
+                    &format!("p{i:03}"),
+                    &format!("Tiêu đề rất dài tiếng Việt số {i} để kiểm tra cắt ngắn dưới 120 ký tự"),
+                    "Body",
+                )
+                .into_bytes(),
+            ),
+        })
+        .collect();
+    let long_msg = build_sync_commit_message(&long_titles);
+    assert!(long_msg.chars().count() <= 120);
+    assert!(long_msg.starts_with("sync: update 3 pages ("));
 }

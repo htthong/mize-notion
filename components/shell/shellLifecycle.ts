@@ -95,10 +95,32 @@ export function buildShellEventHandlers(opts?: {
   onPrepareClose?: () => void;
 }): MizeEventHandlers {
   return {
-    onPagesChanged: () => void usePages.getState().refresh(),
+    onPagesChanged: (payload) => {
+      void usePages.getState().refresh();
+      if (
+        payload?.reason === "sync" &&
+        typeof window !== "undefined" &&
+        typeof window.dispatchEvent === "function"
+      ) {
+        const ev =
+          typeof CustomEvent === "function"
+            ? new CustomEvent("mize:pages-synced", { detail: payload })
+            : ({ type: "mize:pages-synced", detail: payload } as unknown as Event);
+        window.dispatchEvent(ev);
+      }
+    },
     onSyncStatus: (syncState) => useSync.getState().applyState(syncState),
     onSyncConflict: () => useSync.getState().openConflicts(),
     onSyncSecretWarning: () => useSync.getState().openSecretWarnings(),
+    onSyncCloseBlocked: (payload) => {
+      const syncStore = useSync.getState();
+      syncStore.setCloseBlocked(true, payload.reason);
+      if (payload.reason === "conflict") {
+        syncStore.openConflicts();
+      } else if (payload.reason === "secrets") {
+        syncStore.openSecretWarnings();
+      }
+    },
     onPdfRenderRequest: (req) => {
       void handlePdfRenderRequest(req).then((res) => getMizeClient().respondPdfRender?.(res));
     },
@@ -110,6 +132,14 @@ export function buildShellEventHandlers(opts?: {
     ...(opts?.onPrepareClose ? { onPrepareClose: opts.onPrepareClose } : {}),
     onTasksChanged: () => void useTasks.getState().refresh(),
   };
+}
+
+function triggerFocusSync(client: MizeClient): void {
+  const fn = client.syncOnFocus;
+  if (!fn) return;
+  void Promise.resolve(fn()).catch((e) => {
+    console.warn("[shellLifecycle] syncOnFocus failed:", e);
+  });
 }
 
 export function subscribeShellRuntimeEvents(
@@ -126,9 +156,38 @@ export function subscribeShellRuntimeEvents(
       void client.signalCloseReady?.();
     });
   };
-  return client.subscribeEvents?.(
+  const unsubClient = client.subscribeEvents?.(
     buildShellEventHandlers({ onOpenAiNotifications, onPrepareClose })
   );
+
+  const onFocus = () => triggerFocusSync(client);
+  const onVisibilityChange = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "visible") {
+      triggerFocusSync(client);
+    }
+  };
+
+  const hasWindowListeners =
+    typeof window !== "undefined" && typeof window.addEventListener === "function";
+  const hasDocListeners =
+    typeof document !== "undefined" && typeof document.addEventListener === "function";
+
+  if (hasWindowListeners) {
+    window.addEventListener("focus", onFocus);
+  }
+  if (hasDocListeners) {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+
+  return () => {
+    unsubClient?.();
+    if (hasWindowListeners && typeof window.removeEventListener === "function") {
+      window.removeEventListener("focus", onFocus);
+    }
+    if (hasDocListeners && typeof document.removeEventListener === "function") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
+  };
 }
 
 export function useShellAiStatus() {

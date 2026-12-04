@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -5,13 +7,16 @@ use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue, USER_AGENT}
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 use mize_domain::{
-    DomainError, GithubRepoSummary, GithubUserProfile, GithubVerifyResult, PendingFileChange,
-    RemoteBranchHead, RemoteTreeEntry, RemoteTreeSnapshot, SyncRemote,
+    DomainError, GithubRepoSummary, GithubUserProfile, GithubVerifyResult, PageVersionEntry,
+    PendingFileChange, RemoteBranchHead, RemoteTreeEntry, RemoteTreeSnapshot, SyncRemote,
 };
 
 use crate::blob::{is_synced_rel_path, normalize_for_hash, DEFAULT_GITIGNORE};
+use crate::engine::MAX_BLOB_CONCURRENCY;
 
 const DEFAULT_API_BASE: &str = "https://api.github.com";
 
@@ -86,7 +91,7 @@ impl GithubApiClient {
         format!("{}{}", self.api_base, path)
     }
 
-    async fn send_get(&self, path: &str) -> Result<reqwest::Response, DomainError> {
+    pub(crate) async fn send_get(&self, path: &str) -> Result<reqwest::Response, DomainError> {
         let auth = self.auth_header()?;
         self.client
             .get(self.url(path))
@@ -96,7 +101,7 @@ impl GithubApiClient {
             .map_err(|e| DomainError::Network(format!("Lỗi kết nối GitHub: {e}")))
     }
 
-    async fn read_error_message(resp: reqwest::Response) -> (StatusCode, String) {
+    pub(crate) async fn read_error_message(resp: reqwest::Response) -> (StatusCode, String) {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         let msg = serde_json::from_str::<GhErrBody>(&body)
@@ -112,7 +117,7 @@ impl GithubApiClient {
         (status, msg)
     }
 
-    fn map_http_error(status: StatusCode, msg: String) -> DomainError {
+    pub(crate) fn map_http_error(status: StatusCode, msg: String) -> DomainError {
         match status {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
                 DomainError::AuthRequired(format!("GitHub từ chối xác thực/quyền: {msg}"))
@@ -413,48 +418,58 @@ impl SyncRemote for GithubApiClient {
         let eff_branch = branch.trim();
         let auth = self.auth_header()?;
 
-        let mut base_head = parent.cloned();
-        if base_head.is_none() {
-            base_head = Some(self.bootstrap_branch(owner, name, eff_branch).await?);
-        }
-        let base_head = base_head.expect("bootstrapped above");
+        let base_head = match parent {
+            Some(head) => head.clone(),
+            None => self.bootstrap_branch(owner, name, eff_branch).await?,
+        };
 
         if changes.is_empty() {
             return Ok(base_head);
         }
 
-        let mut tree_entries = Vec::with_capacity(changes.len());
-        for ch in changes {
+        let mut tree_entries: Vec<Option<serde_json::Value>> = vec![None; changes.len()];
+        let semaphore = Arc::new(Semaphore::new(MAX_BLOB_CONCURRENCY));
+        let mut join_set = JoinSet::new();
+        let blob_url = Arc::new(self.url(&format!("/repos/{owner}/{name}/git/blobs")));
+        let auth_header = Arc::new(auth.clone());
+
+        for (idx, ch) in changes.iter().enumerate() {
             if let Some(raw) = &ch.content {
                 let normalized = normalize_for_hash(&ch.path, raw);
                 let b64 = BASE64.encode(normalized.as_ref());
-                let blob_resp = self
-                    .client
-                    .post(self.url(&format!("/repos/{owner}/{name}/git/blobs")))
-                    .header(AUTHORIZATION, &auth)
-                    .json(&json!({
-                        "content": b64,
-                        "encoding": "base64",
-                    }))
-                    .send()
-                    .await
-                    .map_err(|e| DomainError::Network(format!("Lỗi upload blob GitHub: {e}")))?;
-                if !blob_resp.status().is_success() {
-                    let (st, msg) = Self::read_error_message(blob_resp).await;
-                    return Err(Self::map_http_error(st, msg));
-                }
-                let created: GhShaResp = blob_resp
-                    .json()
-                    .await
-                    .map_err(|e| DomainError::Network(format!("JSON create blob lỗi: {e}")))?;
-                tree_entries.push(json!({
-                    "path": ch.path,
-                    "mode": "100644",
-                    "type": "blob",
-                    "sha": created.sha,
-                }));
+                let path = ch.path.clone();
+                let client = self.client.clone();
+                let semaphore = Arc::clone(&semaphore);
+                let blob_url = Arc::clone(&blob_url);
+                let auth_header = Arc::clone(&auth_header);
+
+                join_set.spawn(async move {
+                    let _permit = semaphore
+                        .acquire_owned()
+                        .await
+                        .map_err(|_| DomainError::Io("Semaphore upload blob đã đóng".to_string()))?;
+                    let blob_resp = client
+                        .post(blob_url.as_str())
+                        .header(AUTHORIZATION, auth_header.as_str())
+                        .json(&json!({
+                            "content": b64,
+                            "encoding": "base64",
+                        }))
+                        .send()
+                        .await
+                        .map_err(|e| DomainError::Network(format!("Lỗi upload blob GitHub: {e}")))?;
+                    if !blob_resp.status().is_success() {
+                        let (st, msg) = Self::read_error_message(blob_resp).await;
+                        return Err(Self::map_http_error(st, msg));
+                    }
+                    let created: GhShaResp = blob_resp
+                        .json()
+                        .await
+                        .map_err(|e| DomainError::Network(format!("JSON create blob lỗi: {e}")))?;
+                    Ok::<_, DomainError>((idx, path, created.sha))
+                });
             } else {
-                tree_entries.push(json!({
+                tree_entries[idx] = Some(json!({
                     "path": ch.path,
                     "mode": "100644",
                     "type": "blob",
@@ -462,6 +477,31 @@ impl SyncRemote for GithubApiClient {
                 }));
             }
         }
+
+        while let Some(joined) = join_set.join_next().await {
+            match joined {
+                Ok(Ok((idx, path, sha))) => {
+                    tree_entries[idx] = Some(json!({
+                        "path": path,
+                        "mode": "100644",
+                        "type": "blob",
+                        "sha": sha,
+                    }));
+                }
+                Ok(Err(err)) => {
+                    join_set.abort_all();
+                    return Err(err);
+                }
+                Err(join_err) => {
+                    join_set.abort_all();
+                    return Err(DomainError::Network(format!(
+                        "Tác vụ upload blob bị hủy: {join_err}"
+                    )));
+                }
+            }
+        }
+
+        let tree_entries: Vec<serde_json::Value> = tree_entries.into_iter().flatten().collect();
 
         let tree_resp = self
             .client
@@ -527,6 +567,27 @@ impl SyncRemote for GithubApiClient {
             commit_sha: new_commit.sha,
             tree_sha: new_tree.sha,
         })
+    }
+
+    async fn list_file_commits(
+        &self,
+        repo: &str,
+        branch: &str,
+        rel_path: &str,
+        limit: usize,
+    ) -> Result<Vec<PageVersionEntry>, DomainError> {
+        self.list_file_commits_remote(repo, branch, rel_path, limit)
+            .await
+    }
+
+    async fn fetch_file_at_commit(
+        &self,
+        repo: &str,
+        commit_sha: &str,
+        rel_path: &str,
+    ) -> Result<Vec<u8>, DomainError> {
+        self.fetch_file_at_commit_remote(repo, commit_sha, rel_path)
+            .await
     }
 }
 
@@ -606,4 +667,280 @@ struct GhTreeResp {
 struct GhBlobResp {
     content: String,
     encoding: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use super::*;
+
+    struct MockServerState {
+        blob_delay_ms: u64,
+        fail_on_blob_call: Option<usize>,
+        blob_calls: AtomicUsize,
+        active_blobs: AtomicUsize,
+        max_concurrent_blobs: AtomicUsize,
+        tree_calls: AtomicUsize,
+        last_tree_entries: Mutex<Vec<serde_json::Value>>,
+        last_ref_patch: Mutex<Option<serde_json::Value>>,
+    }
+
+    struct ActiveBlobGuard<'a>(&'a AtomicUsize);
+
+    impl Drop for ActiveBlobGuard<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    struct MockServer {
+        addr: String,
+        stop: Arc<AtomicBool>,
+        state: Arc<MockServerState>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for MockServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        let header_end = loop {
+            let n = stream.read(&mut chunk).ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let header_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let mut lines = header_str.split("\r\n");
+        let req_line = lines.next()?;
+        let mut parts = req_line.split_whitespace();
+        let method = parts.next()?.to_string();
+        let path = parts.next()?.to_string();
+        let mut content_len = 0usize;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("content-length") {
+                    content_len = v.trim().parse().unwrap_or(0);
+                }
+            }
+        }
+        while buf.len() < header_end + content_len {
+            let n = stream.read(&mut chunk).ok()?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        let body = buf[header_end..header_end + content_len].to_vec();
+        Some((method, path, body))
+    }
+
+    fn write_http_response(stream: &mut TcpStream, status: u16, reason: &str, body: &str) {
+        let resp = format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.flush();
+    }
+
+    fn start_mock_server(blob_delay_ms: u64, fail_on_blob_call: Option<usize>) -> MockServer {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(MockServerState {
+            blob_delay_ms,
+            fail_on_blob_call,
+            blob_calls: AtomicUsize::new(0),
+            active_blobs: AtomicUsize::new(0),
+            max_concurrent_blobs: AtomicUsize::new(0),
+            tree_calls: AtomicUsize::new(0),
+            last_tree_entries: Mutex::new(Vec::new()),
+            last_ref_patch: Mutex::new(None),
+        });
+
+        let stop_bg = Arc::clone(&stop);
+        let state_bg = Arc::clone(&state);
+        let handle = std::thread::spawn(move || {
+            let mut workers = Vec::new();
+            while !stop_bg.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let st = Arc::clone(&state_bg);
+                        workers.push(std::thread::spawn(move || {
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let Some((method, path, body)) = read_http_request(&mut stream) else {
+                                return;
+                            };
+                            match (method.as_str(), path.as_str()) {
+                                ("POST", "/repos/u/r/git/blobs") => {
+                                    let idx = st.blob_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                                    let cur = st.active_blobs.fetch_add(1, Ordering::SeqCst) + 1;
+                                    st.max_concurrent_blobs.fetch_max(cur, Ordering::SeqCst);
+                                    let _guard = ActiveBlobGuard(&st.active_blobs);
+                                    if st.blob_delay_ms > 0 {
+                                        std::thread::sleep(Duration::from_millis(st.blob_delay_ms));
+                                    }
+                                    if st.fail_on_blob_call == Some(idx) {
+                                        write_http_response(
+                                            &mut stream,
+                                            500,
+                                            "Internal Server Error",
+                                            r#"{"message":"simulated upload failure"}"#,
+                                        );
+                                    } else {
+                                        let payload = format!(r#"{{"sha":"blob_{idx}"}}"#);
+                                        write_http_response(&mut stream, 201, "Created", &payload);
+                                    }
+                                }
+                                ("POST", "/repos/u/r/git/trees") => {
+                                    st.tree_calls.fetch_add(1, Ordering::SeqCst);
+                                    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body) {
+                                        if let Some(arr) = val.get("tree").and_then(|v| v.as_array()) {
+                                            *st.last_tree_entries.lock().unwrap() = arr.clone();
+                                        }
+                                    }
+                                    write_http_response(
+                                        &mut stream,
+                                        201,
+                                        "Created",
+                                        r#"{"sha":"tree_new"}"#,
+                                    );
+                                }
+                                ("POST", "/repos/u/r/git/commits") => {
+                                    write_http_response(
+                                        &mut stream,
+                                        201,
+                                        "Created",
+                                        r#"{"sha":"commit_new"}"#,
+                                    );
+                                }
+                                ("PATCH", "/repos/u/r/git/refs/heads/main") => {
+                                    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body) {
+                                        *st.last_ref_patch.lock().unwrap() = Some(val);
+                                    }
+                                    write_http_response(
+                                        &mut stream,
+                                        200,
+                                        "OK",
+                                        r#"{"object":{"sha":"commit_new"}}"#,
+                                    );
+                                }
+                                _ => {
+                                    write_http_response(
+                                        &mut stream,
+                                        404,
+                                        "Not Found",
+                                        r#"{"message":"unexpected route"}"#,
+                                    );
+                                }
+                            }
+                        }));
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            for w in workers {
+                let _ = w.join();
+            }
+        });
+
+        MockServer {
+            addr,
+            stop,
+            state,
+            handle: Some(handle),
+        }
+    }
+
+    #[tokio::test]
+    async fn push_commit_uploads_blobs_in_bounded_parallel_and_preserves_order() {
+        let server = start_mock_server(25, None);
+        let client = GithubApiClient::with_base_url("ghp_testtoken", &server.addr);
+        let parent = RemoteBranchHead {
+            commit_sha: "commit_0".into(),
+            tree_sha: "tree_0".into(),
+        };
+
+        let mut changes: Vec<PendingFileChange> = (1..=12)
+            .map(|i| PendingFileChange {
+                path: format!("pages/p{i:02}_id{i}/main.md"),
+                content: Some(format!("content {i}").into_bytes()),
+            })
+            .collect();
+        changes.push(PendingFileChange {
+            path: "pages/deleted_del/main.md".into(),
+            content: None,
+        });
+
+        let head = client
+            .push_commit("u/r", "main", Some(&parent), &changes, "sync: update 13 pages")
+            .await
+            .unwrap();
+        assert_eq!(head.commit_sha, "commit_new");
+        assert_eq!(head.tree_sha, "tree_new");
+
+        let max_c = server.state.max_concurrent_blobs.load(Ordering::SeqCst);
+        assert!(
+            (2..=MAX_BLOB_CONCURRENCY).contains(&max_c),
+            "expected 2..={MAX_BLOB_CONCURRENCY} concurrent uploads, got {max_c}"
+        );
+
+        let entries = server.state.last_tree_entries.lock().unwrap();
+        assert_eq!(entries.len(), 13);
+        assert_eq!(entries[0]["path"], "pages/p01_id1/main.md");
+        assert_eq!(entries[11]["path"], "pages/p12_id12/main.md");
+        assert_eq!(entries[12]["path"], "pages/deleted_del/main.md");
+        assert!(entries[12]["sha"].is_null());
+
+        let patch = server.state.last_ref_patch.lock().unwrap().clone().unwrap();
+        assert_eq!(patch["force"], false);
+    }
+
+    #[tokio::test]
+    async fn push_commit_aborts_early_when_parallel_blob_upload_fails() {
+        let server = start_mock_server(20, Some(2));
+        let client = GithubApiClient::with_base_url("ghp_testtoken", &server.addr);
+        let parent = RemoteBranchHead {
+            commit_sha: "commit_0".into(),
+            tree_sha: "tree_0".into(),
+        };
+
+        let changes: Vec<PendingFileChange> = (1..=10)
+            .map(|i| PendingFileChange {
+                path: format!("pages/p{i:02}_id{i}/main.md"),
+                content: Some(format!("content {i}").into_bytes()),
+            })
+            .collect();
+
+        let err = client
+            .push_commit("u/r", "main", Some(&parent), &changes, "sync: update 10 pages")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DomainError::Network(_)));
+        assert_eq!(server.state.tree_calls.load(Ordering::SeqCst), 0);
+    }
 }

@@ -10,6 +10,7 @@ import {
   Copy,
   FolderInput,
   FolderPen,
+  History,
   LayoutTemplate,
   MoreHorizontal,
   Pencil,
@@ -59,6 +60,8 @@ export interface TreePageRowProps {
   onCreateChild: (parentId: string) => void;
   onSetMoveTarget: (page: PageMeta) => void;
   onSaveAsTemplate: (page: PageMeta) => void;
+  canShowHistory?: boolean;
+  onOpenHistory?: (page: PageMeta) => void;
   onToggleNoSync: (page: PageMeta) => void;
   onCopyId: (page: PageMeta) => void;
   onSetSoftDeleteTarget: (page: PageMeta) => void;
@@ -98,6 +101,8 @@ export function TreePageRow(props: TreePageRowProps) {
     onCreateChild,
     onSetMoveTarget,
     onSaveAsTemplate,
+    canShowHistory,
+    onOpenHistory,
     onToggleNoSync,
     onCopyId,
     onSetSoftDeleteTarget,
@@ -345,6 +350,20 @@ export function TreePageRow(props: TreePageRowProps) {
               >
                 <Bookmark className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
                 <span>Lưu thành mẫu</span>
+              </button>
+            )}
+            {canShowHistory && onOpenHistory && !page.noSync && !page.isTemplate && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onSetMenuOpen(null);
+                  onOpenHistory(page);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+              >
+                <History className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+                <span>Lịch sử phiên bản</span>
               </button>
             )}
             <button

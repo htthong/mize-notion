@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod app;
+pub mod history;
 pub mod notifications;
 pub mod secrets;
 pub mod settings;
@@ -22,4 +23,4 @@ pub use mize_storage::{
 pub use notifications::{run_reminder_loop, InAppNotificationChannel};
 pub use secrets::{InMemorySecretStore, NoopEventSink, SECRET_AI_API_KEY, SECRET_GITHUB_TOKEN};
 pub use settings::SettingsManager;
-pub use sync::run_auto_sync_loop;
+pub use sync::{run_auto_sync_loop, CloseSyncOutcome};

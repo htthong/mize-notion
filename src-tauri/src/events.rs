@@ -6,6 +6,7 @@ pub const EVENT_PAGES_CHANGED: &str = "pages:changed";
 pub const EVENT_SYNC_STATUS: &str = "sync:status";
 pub const EVENT_SYNC_CONFLICT: &str = "sync:conflict";
 pub const EVENT_SYNC_SECRET_WARNING: &str = "sync:secret-warning";
+pub const EVENT_SYNC_CLOSE_BLOCKED: &str = "sync:close-blocked";
 pub const EVENT_NOTIFICATIONS_CHANGED: &str = "notifications:changed";
 pub const EVENT_NOTIFICATIONS_TRIGGERED: &str = "notifications:triggered";
 pub const EVENT_TASKS_CHANGED: &str = "tasks:changed";

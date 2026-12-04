@@ -32,6 +32,8 @@ import type {
   PageDetail,
   PagePatch,
   PagesChangedEvent,
+  PageVersionDiffView,
+  PageVersionEntry,
   PublicSettings,
   RebuildResult,
   ReminderItem,
@@ -281,11 +283,35 @@ export function createTauriClient(): MizeClient {
     syncNow: (allowSecrets = false) =>
       invoke<SyncState>("sync_now", { allowSecrets: Boolean(allowSecrets) }),
 
+    syncOnFocus: () => invoke<SyncState | null>("sync_on_focus"),
+
+    forceCloseApp: () => invoke<void>("app_force_close"),
+
+    resetCloseHold: () => invoke<void>("app_reset_close_hold"),
+
     resolveSyncConflict: (path: string, resolution: SyncConflictResolution) =>
       invoke<SyncState>("sync_resolve_conflict", { path, resolution }),
 
     getConflictDiff: (path: string) =>
       invoke<ConflictDiffView>("sync_get_conflict_diff", { path }),
+
+    listPageVersions: (pageId: string, limit?: number) =>
+      invoke<PageVersionEntry[]>("sync_list_page_versions", {
+        pageId,
+        limit: limit ?? null,
+      }),
+
+    getPageVersionDiff: (pageId: string, commitSha: string) =>
+      invoke<PageVersionDiffView>("sync_get_page_version_diff", {
+        pageId,
+        commitSha,
+      }),
+
+    restorePageVersion: (pageId: string, commitSha: string) =>
+      invoke<PageDetail>("sync_restore_page_version", {
+        pageId,
+        commitSha,
+      }),
 
     listGithubRepos: (token?: string) =>
       invoke<GithubRepoSummary[]>("sync_github_list_repos", {
@@ -392,6 +418,10 @@ export function createTauriClient(): MizeClient {
       bind<SyncState>("sync:status", handlers.onSyncStatus);
       bind<SyncConflict[]>("sync:conflict", handlers.onSyncConflict);
       bind<SecretFinding[]>("sync:secret-warning", handlers.onSyncSecretWarning);
+      bind<{ reason: "conflict" | "secrets" }>(
+        "sync:close-blocked",
+        handlers.onSyncCloseBlocked
+      );
       bind<DocumentRenderRequest>("ai:render-pdf-request", handlers.onPdfRenderRequest);
       bind<unknown>(
         "notifications:changed",

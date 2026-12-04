@@ -8,11 +8,86 @@ import { extractToc, type TocItem } from "@/lib/pages/toc";
 import type { PageMeta } from "@/lib/pages/types";
 import { getLocalTemplateDateContext, loadBuiltinTemplates } from "@/lib/templates/vars";
 import { getMizeClient, type BuiltinTemplate, type PageDetail } from "@/src/client";
+import { useSync } from "@/store/useSync";
 import type { EditorToastState } from "./EditorBanners";
 import type { SaveStatus } from "./EditorHeader";
 import type { EditorInstance } from "./PageCardBlock";
 
 const AUTOSAVE_MS = 800;
+
+export interface PagesSyncedContext {
+  currentPageId: string;
+  lastSaved: { title: string; body: string; updated: string };
+  dirty: boolean;
+  setTitle: (title: string) => void;
+  setTitleRef: (title: string) => void;
+  setLastSavedTitle: (title: string) => void;
+  setLastSavedUpdated: (updated: string) => void;
+  setIcon: (icon: string | undefined) => void;
+  applyBody: (body: string) => void;
+  setDiskChange: (change: {
+    title: string;
+    body: string;
+    updated: string;
+    icon?: string;
+  }) => void;
+}
+
+export function reconcilePagesSyncedDetail(
+  expectedPageId: string,
+  detail: PageDetail,
+  ctx: PagesSyncedContext
+): "ignored" | "applied" | "deferred" {
+  if (ctx.currentPageId !== expectedPageId) return "ignored";
+  if (
+    detail.body === ctx.lastSaved.body &&
+    detail.meta.title === ctx.lastSaved.title
+  ) {
+    return "ignored";
+  }
+  if (!ctx.dirty) {
+    if (detail.meta.title !== ctx.lastSaved.title) {
+      ctx.setTitleRef(detail.meta.title);
+      ctx.setTitle(detail.meta.title);
+      ctx.setLastSavedTitle(detail.meta.title);
+    }
+    ctx.setIcon(detail.meta.icon);
+    ctx.setLastSavedUpdated(detail.meta.updated ?? ctx.lastSaved.updated);
+    if (detail.body !== ctx.lastSaved.body) {
+      ctx.applyBody(detail.body);
+    }
+    return "applied";
+  }
+  ctx.setDiskChange({
+    title: detail.meta.title,
+    body: detail.body,
+    updated: detail.meta.updated,
+    icon: detail.meta.icon,
+  });
+  return "deferred";
+}
+
+export async function triggerSaveAndSync(
+  saveFn: () => Promise<boolean>
+): Promise<void> {
+  const ok = await saveFn();
+  if (!ok) return;
+  const syncStore = useSync.getState();
+  const status = syncStore.state?.status;
+  if (status === "conflict") {
+    syncStore.openConflicts();
+  } else if (status === "blockedSecrets") {
+    syncStore.openSecretWarnings();
+  } else if (
+    getMizeClient().syncNow &&
+    status &&
+    status !== "unconfigured" &&
+    status !== "syncing" &&
+    !syncStore.busy
+  ) {
+    await syncStore.syncNow();
+  }
+}
 
 export function isBlockNoteDocEmpty(
   blocks: ReadonlyArray<{ type?: string; content?: unknown; children?: unknown[] }>
@@ -149,10 +224,11 @@ export function useEditorSync({
 
   const serializeDoc = useCallback((ed: EditorInstance) => serializeEditorDoc(ed), []);
 
-  const saveNow = useCallback(async () => {
+  const saveNow = useCallback(async (): Promise<boolean> => {
     const id = pageIdRef.current;
     const ed = editorRef.current;
-    if (!ed || !id || suppressSaveForApplyRef.current) return;
+    if (!ed || !id) return false;
+    if (suppressSaveForApplyRef.current) return true;
     if (timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
@@ -166,7 +242,7 @@ export function useEditorSync({
     if (!titleChanged && !bodyChanged && removed.length === 0) {
       dirtyRef.current = false;
       setSaveStatus("saved");
-      return;
+      return true;
     }
     setSaveStatus("saving");
     try {
@@ -175,7 +251,8 @@ export function useEditorSync({
       if (bodyChanged) payload.body = body;
       if (payload.title !== undefined || payload.body !== undefined) {
         const savedMeta = await getMizeClient().updatePage(id, payload);
-        if (suppressSaveForApplyRef.current || pageIdRef.current !== id) return;
+        if (pageIdRef.current !== id) return false;
+        if (suppressSaveForApplyRef.current) return true;
         prev.title = titleRef.current;
         prev.body = body;
         if (savedMeta?.updated) prev.updated = savedMeta.updated;
@@ -198,9 +275,11 @@ export function useEditorSync({
       dirtyRef.current = false;
       setSavedAt(new Date());
       setSaveStatus("saved");
+      return true;
     } catch (e) {
       setSaveStatus("error");
       showInfo((e as Error).message);
+      return false;
     }
   }, [refresh, showInfo, pages]);
 
@@ -208,7 +287,7 @@ export function useEditorSync({
   saveRef.current = saveNow;
 
   useEffect(() => {
-    const onSaveNow = () => void saveRef.current();
+    const onSaveNow = () => void triggerSaveAndSync(() => saveRef.current());
     const onUnloadFlush = () => {
       if (dirtyRef.current && pageIdRef.current) {
         void saveRef.current();
@@ -405,6 +484,43 @@ export function useEditorSync({
     [scheduleSave]
   );
 
+  useEffect(() => {
+    const onPagesSynced = () => {
+      const id = pageIdRef.current;
+      if (!id || !lastSavedRef.current.updated) return;
+      void getMizeClient()
+        .getPage(id)
+        .then((detail) => {
+          reconcilePagesSyncedDetail(id, detail, {
+            currentPageId: pageIdRef.current,
+            lastSaved: lastSavedRef.current,
+            dirty: dirtyRef.current,
+            setTitle,
+            setTitleRef: (nextTitle) => {
+              titleRef.current = nextTitle;
+            },
+            setLastSavedTitle: (nextTitle) => {
+              lastSavedRef.current.title = nextTitle;
+            },
+            setLastSavedUpdated: (nextUpdated) => {
+              lastSavedRef.current.updated = nextUpdated;
+            },
+            setIcon,
+            applyBody: (nextBody) => {
+              const ed = editorRef.current;
+              if (ed) applyRemoteBody(ed, nextBody, id);
+            },
+            setDiskChange,
+          });
+        })
+        .catch((e) => {
+          console.warn("[useEditorSync] pages-synced refresh failed:", e);
+        });
+    };
+    window.addEventListener("mize:pages-synced", onPagesSynced);
+    return () => window.removeEventListener("mize:pages-synced", onPagesSynced);
+  }, [applyRemoteBody]);
+
   const applyPendingAi = useCallback(() => {
     const ed = editorRef.current;
     const body = pendingAiRef.current;
@@ -458,7 +574,9 @@ export function useEditorSync({
     };
     editorRemote.isDirty = (id: string) => dirtyRef.current && pageIdRef.current === id;
     editorRemote.flushSave = () =>
-      dirtyRef.current && pageIdRef.current ? saveRef.current() : Promise.resolve();
+      dirtyRef.current && pageIdRef.current
+        ? saveRef.current().then(() => undefined)
+        : Promise.resolve();
     return () => {
       editorRemote.setBody = null;
       editorRemote.setTitle = null;
@@ -484,7 +602,7 @@ export function useEditorSync({
     };
   }, [isTemplate, bodyEmpty, builtinTemplates.length]);
 
-  const applyTemplateDetail = useCallback((detail: PageDetail) => {
+  const applyFullPageDetail = useCallback((detail: PageDetail) => {
     const ed = editorRef.current;
     if (!ed || pageIdRef.current !== detail.meta.id) return;
     if (timerRef.current) {
@@ -521,7 +639,7 @@ export function useEditorSync({
   }, []);
 
   useEffect(() => {
-    const onTemplateApplying = (ev: Event) => {
+    const onExternalApplyStarting = (ev: Event) => {
       const targetId = (ev as CustomEvent<{ pageId?: string }>).detail?.pageId;
       if (!targetId || targetId !== pageIdRef.current) return;
       if (timerRef.current) {
@@ -532,7 +650,7 @@ export function useEditorSync({
       dirtyRef.current = false;
       suppressSaveForApplyRef.current = true;
     };
-    const onTemplateApplyFailed = (ev: Event) => {
+    const onExternalApplyFailed = (ev: Event) => {
       const targetId = (ev as CustomEvent<{ pageId?: string }>).detail?.pageId;
       if (!targetId || targetId !== pageIdRef.current) return;
       suppressSaveForApplyRef.current = false;
@@ -542,21 +660,30 @@ export function useEditorSync({
         scheduleSave();
       }
     };
-    const onTemplateApplied = (ev: Event) => {
+    const onExternalApplyCompleted = (ev: Event) => {
       const detail = (ev as CustomEvent<PageDetail>).detail;
       if (detail?.meta?.id === pageIdRef.current) {
-        applyTemplateDetail(detail);
+        applyFullPageDetail(detail);
+        if (ev.type === "mize:page-history-restored") {
+          showInfo("Đã khôi phục phiên bản từ GitHub");
+        }
       }
     };
-    window.addEventListener("mize:page-template-applying", onTemplateApplying);
-    window.addEventListener("mize:page-template-apply-failed", onTemplateApplyFailed);
-    window.addEventListener("mize:page-template-applied", onTemplateApplied);
+    window.addEventListener("mize:page-template-applying", onExternalApplyStarting);
+    window.addEventListener("mize:page-history-restoring", onExternalApplyStarting);
+    window.addEventListener("mize:page-template-apply-failed", onExternalApplyFailed);
+    window.addEventListener("mize:page-history-restore-failed", onExternalApplyFailed);
+    window.addEventListener("mize:page-template-applied", onExternalApplyCompleted);
+    window.addEventListener("mize:page-history-restored", onExternalApplyCompleted);
     return () => {
-      window.removeEventListener("mize:page-template-applying", onTemplateApplying);
-      window.removeEventListener("mize:page-template-apply-failed", onTemplateApplyFailed);
-      window.removeEventListener("mize:page-template-applied", onTemplateApplied);
+      window.removeEventListener("mize:page-template-applying", onExternalApplyStarting);
+      window.removeEventListener("mize:page-history-restoring", onExternalApplyStarting);
+      window.removeEventListener("mize:page-template-apply-failed", onExternalApplyFailed);
+      window.removeEventListener("mize:page-history-restore-failed", onExternalApplyFailed);
+      window.removeEventListener("mize:page-template-applied", onExternalApplyCompleted);
+      window.removeEventListener("mize:page-history-restored", onExternalApplyCompleted);
     };
-  }, [applyTemplateDetail, scheduleSave]);
+  }, [applyFullPageDetail, scheduleSave, showInfo]);
 
   const handleQuickApplyBuiltin = useCallback(
     async (tpl: BuiltinTemplate) => {
@@ -583,7 +710,7 @@ export function useEditorSync({
           localDate: ctx.localDate,
           weekLabel: ctx.weekLabel,
         });
-        applyTemplateDetail(detail);
+        applyFullPageDetail(detail);
         await refresh();
       } catch (e) {
         suppressSaveForApplyRef.current = false;
@@ -596,7 +723,7 @@ export function useEditorSync({
         setApplyingTemplate(false);
       }
     },
-    [applyingTemplate, applyTemplateDetail, refresh, scheduleSave, showInfo]
+    [applyingTemplate, applyFullPageDetail, refresh, scheduleSave, showInfo]
   );
 
   return {
@@ -626,6 +753,7 @@ export function useEditorSync({
     builtinTemplates,
     applyingTemplate,
     serializeDoc,
+    saveNow,
     scheduleSave,
     reloadFromDisk,
     applyPendingAi,
