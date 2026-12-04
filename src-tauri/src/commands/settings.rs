@@ -11,6 +11,21 @@ pub struct MkdirOut {
     pub path: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformInfo {
+    pub is_mobile: bool,
+    pub os: &'static str,
+}
+
+#[tauri::command]
+pub fn app_platform_info() -> PlatformInfo {
+    PlatformInfo {
+        is_mobile: cfg!(mobile),
+        os: std::env::consts::OS,
+    }
+}
+
 #[tauri::command]
 pub async fn settings_get(state: State<'_, DesktopState>) -> Result<PublicSettings, String> {
     state.app.get_settings().await.map_err(err_str)
@@ -35,20 +50,34 @@ pub async fn settings_update(
 
 #[tauri::command]
 pub async fn fs_browse(
-    state: State<'_, DesktopState>,
-    path: String,
+    #[cfg_attr(mobile, allow(unused_variables))] state: State<'_, DesktopState>,
+    #[cfg_attr(mobile, allow(unused_variables))] path: String,
 ) -> Result<BrowseResponse, String> {
-    state.app.browse_dir(&path).await.map_err(err_str)
+    #[cfg(desktop)]
+    {
+        state.app.browse_dir(&path).await.map_err(err_str)
+    }
+    #[cfg(mobile)]
+    {
+        Err("Duyệt thư mục đĩa không hỗ trợ trên thiết bị di động.".to_string())
+    }
 }
 
 #[tauri::command]
 pub async fn fs_mkdir(
-    state: State<'_, DesktopState>,
-    path: String,
-    name: String,
+    #[cfg_attr(mobile, allow(unused_variables))] state: State<'_, DesktopState>,
+    #[cfg_attr(mobile, allow(unused_variables))] path: String,
+    #[cfg_attr(mobile, allow(unused_variables))] name: String,
 ) -> Result<MkdirOut, String> {
-    let created = state.app.make_dir(&path, &name).await.map_err(err_str)?;
-    Ok(MkdirOut { path: created })
+    #[cfg(desktop)]
+    {
+        let created = state.app.make_dir(&path, &name).await.map_err(err_str)?;
+        Ok(MkdirOut { path: created })
+    }
+    #[cfg(mobile)]
+    {
+        Err("Tạo thư mục tùy ý không hỗ trợ trên thiết bị di động.".to_string())
+    }
 }
 
 const INVALID_URL_ERR: &str = "Chỉ cho phép mở URL hợp lệ (http, https hoặc mailto)";
@@ -149,9 +178,19 @@ pub(crate) fn validate_external_url(raw: &str) -> Result<&str, String> {
 }
 
 #[tauri::command]
-pub async fn open_external_url(url: String) -> Result<(), String> {
+pub async fn open_external_url(
+    #[cfg_attr(desktop, allow(unused_variables))] app: tauri::AppHandle,
+    url: String,
+) -> Result<(), String> {
     let trimmed = validate_external_url(&url)?;
 
+    #[cfg(mobile)]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener()
+            .open_url(trimmed, None::<&str>)
+            .map_err(err_str)?;
+    }
     #[cfg(target_os = "windows")]
     {
         win_shell::open_url(trimmed)?;
@@ -163,7 +202,7 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
             .spawn()
             .map_err(err_str)?;
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(desktop, unix, not(target_os = "macos")))]
     {
         std::process::Command::new("xdg-open")
             .arg(trimmed)
@@ -270,6 +309,7 @@ mod win_dwm {
     }
 }
 
+#[cfg(desktop)]
 pub fn apply_window_theme(window: &tauri::WebviewWindow, is_dark: bool) {
     let target = if is_dark {
         tauri::Theme::Dark
@@ -282,14 +322,25 @@ pub fn apply_window_theme(window: &tauri::WebviewWindow, is_dark: bool) {
 }
 
 #[tauri::command]
-pub fn window_set_theme(window: tauri::WebviewWindow, theme: String) -> Result<(), String> {
+pub fn window_set_theme(
+    #[cfg_attr(mobile, allow(unused_variables))] window: tauri::WebviewWindow,
+    #[cfg_attr(mobile, allow(unused_variables))] theme: String,
+) -> Result<(), String> {
+    #[cfg(desktop)]
     apply_window_theme(&window, theme.trim().eq_ignore_ascii_case("dark"));
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::validate_external_url;
+    use super::{app_platform_info, validate_external_url};
+
+    #[test]
+    fn app_platform_info_matches_compile_target() {
+        let info = app_platform_info();
+        assert_eq!(info.is_mobile, cfg!(mobile));
+        assert!(!info.os.is_empty());
+    }
 
     #[test]
     fn validate_external_url_allows_http_https_and_mailto() {

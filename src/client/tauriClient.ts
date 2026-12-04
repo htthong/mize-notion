@@ -2,6 +2,7 @@ import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
+import { detectMobileUserAgent, type PlatformInfo } from "./platform";
 import type {
   AiChatRequest,
   AiStreamEvent,
@@ -162,6 +163,7 @@ export function createTauriClient(): MizeClient {
     makeDir: (path, name) => invoke<{ path: string }>("fs_mkdir", { path, name }),
 
     pickFolder: async () => {
+      if (detectMobileUserAgent().isMobile) return null;
       const picked = await open({
         directory: true,
         multiple: false,
@@ -174,6 +176,8 @@ export function createTauriClient(): MizeClient {
 
     setWindowTheme: (theme: "light" | "dark") =>
       invoke<void>("window_set_theme", { theme }),
+
+    getPlatformInfo: () => invoke<PlatformInfo>("app_platform_info"),
 
     hasAiKey: () => invoke<boolean>("ai_has_key"),
 

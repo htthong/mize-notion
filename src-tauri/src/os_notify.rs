@@ -107,7 +107,7 @@ fn dispatch_os_notification(title: &str, body: &str) {
         .status();
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(desktop, unix, not(target_os = "macos")))]
 fn dispatch_os_notification(title: &str, body: &str) {
     use std::process::{Command, Stdio};
 
@@ -122,11 +122,20 @@ fn dispatch_os_notification(title: &str, body: &str) {
 /// Phase 2 `NotificationChannel` sending OS toast notifications when `os_enabled` is true.
 pub struct OsNotificationChannel {
     app: Arc<MizeApp>,
+    #[cfg(mobile)]
+    app_handle: tauri::AppHandle,
 }
 
 impl OsNotificationChannel {
-    pub fn new(app: Arc<MizeApp>) -> Self {
-        Self { app }
+    pub fn new(
+        app: Arc<MizeApp>,
+        #[cfg_attr(desktop, allow(unused_variables))] app_handle: tauri::AppHandle,
+    ) -> Self {
+        Self {
+            app,
+            #[cfg(mobile)]
+            app_handle,
+        }
     }
 
     async fn is_enabled(&self) -> bool {
@@ -141,10 +150,24 @@ impl OsNotificationChannel {
         if !self.is_enabled().await {
             return;
         }
-        // Detach the JoinHandle so OS toast/PowerShell/osascript spawning never stalls the reminder tick loop.
-        drop(tauri::async_runtime::spawn_blocking(move || {
-            dispatch_os_notification(&title, &body);
-        }));
+        #[cfg(desktop)]
+        {
+            // Detach the JoinHandle so OS toast/PowerShell/osascript spawning never stalls the reminder tick loop.
+            drop(tauri::async_runtime::spawn_blocking(move || {
+                dispatch_os_notification(&title, &body);
+            }));
+        }
+        #[cfg(mobile)]
+        {
+            use tauri_plugin_notification::NotificationExt;
+            let _ = self
+                .app_handle
+                .notification()
+                .builder()
+                .title(title)
+                .body(body)
+                .show();
+        }
     }
 }
 

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { PanelLeft } from "lucide-react";
 import { LEFT_DEFAULT, clampLeftWidth } from "@/lib/layout";
 import { readUiStorage, writeUiStorage } from "@/lib/ui-storage";
-import { getMizeClient, isTauriRuntime } from "@/src/client";
+import { getMizeClient, getPlatformCapabilities } from "@/src/client";
 import { useAiCapture } from "@/store/useAiCapture";
 import { usePages } from "@/store/usePages";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
@@ -54,7 +54,7 @@ export function Shell({
   initialLeftOpen = true,
   forceWindowControls,
 }: ShellProps) {
-  const showWindowControls = forceWindowControls ?? isTauriRuntime();
+  const showWindowControls = forceWindowControls ?? getPlatformCapabilities().supportsWindowControls;
   const { pages, currentId, refresh, select } = usePages();
   const workspaceView = useWorkspaceView((s) => s.view);
   const [viewport, setViewport] = useState<ViewportMode>(initialViewport);

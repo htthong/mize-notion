@@ -1,4 +1,7 @@
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
+import type { PlatformInfo } from "./platform";
+
+export type { PlatformInfo } from "./platform";
 
 export interface UnusedAssetItem {
   pageId: string;
@@ -541,6 +544,7 @@ export interface SettingsClient {
   pickFolder?: () => Promise<string | null>;
   openExternalUrl?: (url: string) => Promise<void>;
   setWindowTheme?: (theme: "light" | "dark") => Promise<void>;
+  getPlatformInfo?: () => Promise<PlatformInfo>;
 }
 
 export interface AiClient {

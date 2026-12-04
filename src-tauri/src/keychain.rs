@@ -4,14 +4,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+#[cfg(desktop)]
 use keyring::Entry;
 
 use mize_domain::{DomainError, SecretStore};
 
+#[cfg(desktop)]
 const SERVICE_NAME: &str = "mize-notion";
 
 pub struct KeychainSecretStore {
     fallback_path: PathBuf,
+    #[cfg_attr(mobile, allow(dead_code))]
     prefer_file: bool,
     file_lock: Arc<Mutex<()>>,
 }
@@ -134,20 +137,28 @@ impl SecretStore for KeychainSecretStore {
                 prefer_file,
                 file_lock,
             };
-            if store.prefer_file {
+            #[cfg(mobile)]
+            {
+                // Phase 0 Spike: sandboxed app_data_dir secrets file (0o600); Phase 1 upgrades to Android Keystore / iOS Keychain.
                 return store.file_get(&key);
             }
-            match Entry::new(SERVICE_NAME, &key) {
-                Ok(entry) => match entry.get_password() {
-                    Ok(pw) => Ok(Some(pw)),
-                    Err(keyring::Error::NoEntry) => match store.file_get(&key) {
-                        Ok(Some(v)) => Ok(Some(v)),
-                        Ok(None) => Ok(None),
-                        Err(e) => Err(e),
+            #[cfg(desktop)]
+            {
+                if store.prefer_file {
+                    return store.file_get(&key);
+                }
+                match Entry::new(SERVICE_NAME, &key) {
+                    Ok(entry) => match entry.get_password() {
+                        Ok(pw) => Ok(Some(pw)),
+                        Err(keyring::Error::NoEntry) => match store.file_get(&key) {
+                            Ok(Some(v)) => Ok(Some(v)),
+                            Ok(None) => Ok(None),
+                            Err(e) => Err(e),
+                        },
+                        Err(_) => store.file_get(&key),
                     },
                     Err(_) => store.file_get(&key),
-                },
-                Err(_) => store.file_get(&key),
+                }
             }
         })
         .await
@@ -166,15 +177,22 @@ impl SecretStore for KeychainSecretStore {
                 prefer_file,
                 file_lock,
             };
-            if store.prefer_file {
+            #[cfg(mobile)]
+            {
                 return store.file_set(&key, &value);
             }
-            match Entry::new(SERVICE_NAME, &key) {
-                Ok(entry) => match entry.set_password(&value) {
-                    Ok(()) => Ok(()),
+            #[cfg(desktop)]
+            {
+                if store.prefer_file {
+                    return store.file_set(&key, &value);
+                }
+                match Entry::new(SERVICE_NAME, &key) {
+                    Ok(entry) => match entry.set_password(&value) {
+                        Ok(()) => Ok(()),
+                        Err(_) => store.file_set(&key, &value),
+                    },
                     Err(_) => store.file_set(&key, &value),
-                },
-                Err(_) => store.file_set(&key, &value),
+                }
             }
         })
         .await
@@ -192,15 +210,22 @@ impl SecretStore for KeychainSecretStore {
                 prefer_file,
                 file_lock,
             };
-            if store.prefer_file {
+            #[cfg(mobile)]
+            {
                 return store.file_delete(&key);
             }
-            match Entry::new(SERVICE_NAME, &key) {
-                Ok(entry) => match entry.delete_credential() {
-                    Ok(()) | Err(keyring::Error::NoEntry) => store.file_delete(&key),
+            #[cfg(desktop)]
+            {
+                if store.prefer_file {
+                    return store.file_delete(&key);
+                }
+                match Entry::new(SERVICE_NAME, &key) {
+                    Ok(entry) => match entry.delete_credential() {
+                        Ok(()) | Err(keyring::Error::NoEntry) => store.file_delete(&key),
+                        Err(_) => store.file_delete(&key),
+                    },
                     Err(_) => store.file_delete(&key),
-                },
-                Err(_) => store.file_delete(&key),
+                }
             }
         })
         .await

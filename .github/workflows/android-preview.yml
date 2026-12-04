@@ -1,0 +1,119 @@
+name: Android Preview APK
+
+on:
+  push:
+    branches:
+      - feat/bl-10-android-mobile
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Kiến trúc APK cần build: x86_64 (giả lập/BlueStacks), aarch64 (điện thoại Android thật), hoặc both (cả hai)"
+        type: choice
+        required: true
+        default: "x86_64"
+        options:
+          - x86_64
+          - aarch64
+          - both
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-preview:
+    runs-on: ubuntu-22.04
+    env:
+      JAVA_VERSION: "17"
+      NDK_VERSION: "27.2.12479018"
+      ANDROID_API_LEVEL: "35"
+      ANDROID_BUILD_TOOLS: "35.0.0"
+      BUILD_TARGET: ${{ inputs.target || 'x86_64' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK & NDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-${ANDROID_API_LEVEL}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" \
+            "ndk;${NDK_VERSION}"
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Setup Rust with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'src-tauri/tauri*.conf.json') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Initialize Tauri Android project
+        run: |
+          if [ ! -d "src-tauri/gen/android" ]; then
+            npx tauri android init --ci --skip-targets-install
+          fi
+
+      - name: Build Debug APK (${{ env.BUILD_TARGET }})
+        run: |
+          case "${BUILD_TARGET}" in
+            x86_64)
+              npx tauri android build --debug --apk --target x86_64 --ci
+              ;;
+            aarch64)
+              npx tauri android build --debug --apk --target aarch64 --ci
+              ;;
+            both)
+              npx tauri android build --debug --apk --target aarch64 x86_64 --ci
+              ;;
+            *)
+              echo "Unsupported target: ${BUILD_TARGET}" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: List built APK files
+        run: find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" -ls
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mize-android-preview-${{ env.BUILD_TARGET }}
+          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          retention-days: 14
+          if-no-files-found: error

@@ -8,21 +8,30 @@ pub mod tasks;
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+#[cfg(desktop)]
+use std::sync::Mutex;
+use std::sync::Arc;
 
-use mize_app::{MizeApp, WorkspaceWatcher};
+use mize_app::MizeApp;
+#[cfg(desktop)]
+use mize_app::WorkspaceWatcher;
 
 use crate::pdf_render::TauriDocumentRenderer;
 
 pub struct DesktopState {
     pub app: Arc<MizeApp>,
     pub pdf_renderer: Arc<TauriDocumentRenderer>,
+    #[cfg(desktop)]
     watcher: Mutex<Option<WorkspaceWatcher>>,
+    #[cfg(desktop)]
     pub quitting: AtomicBool,
     pub minimize_to_tray: AtomicBool,
     pub pending_open_ai_notifications: AtomicBool,
+    #[cfg(desktop)]
     pub creating_main_window: AtomicBool,
+    #[cfg(desktop)]
     pub closing_main_window: AtomicBool,
+    #[cfg(desktop)]
     pub reopen_after_close: AtomicBool,
 }
 
@@ -35,16 +44,22 @@ impl DesktopState {
         Self {
             app,
             pdf_renderer,
+            #[cfg(desktop)]
             watcher: Mutex::new(None),
+            #[cfg(desktop)]
             quitting: AtomicBool::new(false),
             minimize_to_tray: AtomicBool::new(minimize_to_tray),
             pending_open_ai_notifications: AtomicBool::new(false),
+            #[cfg(desktop)]
             creating_main_window: AtomicBool::new(false),
+            #[cfg(desktop)]
             closing_main_window: AtomicBool::new(false),
+            #[cfg(desktop)]
             reopen_after_close: AtomicBool::new(false),
         }
     }
 
+    #[cfg(desktop)]
     pub fn restart_watcher(&self, root: &Path) {
         let app_c = self.app.clone();
         let next = WorkspaceWatcher::start(root, move |paths| {
@@ -57,6 +72,9 @@ impl DesktopState {
         let mut guard = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
         *guard = next;
     }
+
+    #[cfg(mobile)]
+    pub fn restart_watcher(&self, _root: &Path) {}
 }
 
 pub(crate) fn err_str<E: std::fmt::Display>(e: E) -> String {

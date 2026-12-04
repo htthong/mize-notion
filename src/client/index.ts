@@ -18,6 +18,16 @@ export function resetMizeClient(): void {
 }
 
 export { createTauriClient, isTauriRuntime };
+export {
+  buildPlatformCapabilities,
+  detectMobileUserAgent,
+  getPlatformCapabilities,
+  resetPlatformInfoOverride,
+  setPlatformInfoOverride,
+  type PlatformCapabilities,
+  type PlatformInfo,
+  type PlatformOs,
+} from "./platform";
 export { createTauriWindowActions, type WindowControlActions } from "./windowControls";
 export type {
   ActiveReminderContext,

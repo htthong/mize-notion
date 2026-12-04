@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import {
   createTauriWindowActions,
+  getPlatformCapabilities,
   isTauriRuntime,
   type WindowControlActions,
 } from "@/src/client";
@@ -22,7 +23,7 @@ export function WindowControls({
   forceShow,
   actions,
 }: WindowControlsProps) {
-  const enabled = forceShow ?? isTauriRuntime();
+  const enabled = forceShow ?? getPlatformCapabilities().supportsWindowControls;
   const [maximized, setMaximized] = useState(() =>
     actions || !isTauriRuntime() ? false : cachedMaximized
   );
