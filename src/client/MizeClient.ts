@@ -422,6 +422,26 @@ export interface ConflictDiffView {
   stats: { added: number; removed: number };
 }
 
+export interface PageVersionEntry {
+  commitSha: string;
+  shortSha: string;
+  message: string;
+  authorName: string;
+  committedAt: string;
+  htmlUrl?: string;
+}
+
+export interface PageVersionDiffView {
+  commitSha: string;
+  path: string;
+  versionTitle: string;
+  versionBody: string;
+  currentTitle: string;
+  currentBody: string;
+  diff: DiffLine[];
+  stats: { added: number; removed: number };
+}
+
 export type ReminderStatus = "scheduled" | "fired" | "missed" | "dismissed";
 
 export type ReminderTargetKind = "task" | "page";
@@ -552,6 +572,7 @@ export interface MizeEventHandlers {
   onSyncStatus?: (payload: SyncState) => void;
   onSyncConflict?: (payload: SyncConflict[]) => void;
   onSyncSecretWarning?: (payload: SecretFinding[]) => void;
+  onSyncCloseBlocked?: (payload: { reason: "conflict" | "secrets" }) => void;
   onPdfRenderRequest?: (payload: DocumentRenderRequest) => void;
   onNotificationsChanged?: () => void;
   onReminderTriggered?: (payload: ReminderItem) => void;
@@ -639,8 +660,14 @@ export interface SyncClient {
   syncNow?: (allowSecrets?: boolean, forceMedia?: boolean) => Promise<SyncState>;
   syncOnResume?: (minIntervalSec?: number) => Promise<SyncState>;
   syncOnBackground?: (timeoutMs?: number) => Promise<SyncState>;
+  syncOnFocus?: () => Promise<SyncState | null>;
+  forceCloseApp?: () => Promise<void>;
+  resetCloseHold?: () => Promise<void>;
   resolveSyncConflict?: (path: string, resolution: SyncConflictResolution) => Promise<SyncState>;
   getConflictDiff?: (path: string) => Promise<ConflictDiffView>;
+  listPageVersions?: (pageId: string, limit?: number) => Promise<PageVersionEntry[]>;
+  getPageVersionDiff?: (pageId: string, commitSha: string) => Promise<PageVersionDiffView>;
+  restorePageVersion?: (pageId: string, commitSha: string) => Promise<PageDetail>;
   listGithubRepos?: (token?: string) => Promise<GithubRepoSummary[]>;
   verifyGithubRepo?: (repo: string, branch: string, token?: string) => Promise<GithubVerifyResult>;
   getGithubUser?: () => Promise<GithubUserProfile | null>;

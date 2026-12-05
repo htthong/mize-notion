@@ -182,6 +182,15 @@ impl<R: tauri::Runtime> mize_domain::NetworkMeteredPort for TauriNetworkMeteredP
     }
 }
 
+#[cfg(any(desktop, test))]
+fn should_prevent_exit_on_request(
+    quitting: bool,
+    minimize_to_tray: bool,
+    pending_quit_sync: bool,
+) -> bool {
+    pending_quit_sync || (!quitting && minimize_to_tray)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -309,6 +318,12 @@ pub fn run() {
             commands::sync::sync_github_create_repo,
             commands::sync::sync_github_device_start,
             commands::sync::sync_github_device_poll,
+            commands::sync::sync_on_focus,
+            commands::sync::sync_list_page_versions,
+            commands::sync::sync_get_page_version_diff,
+            commands::sync::sync_restore_page_version,
+            commands::sync::app_force_close,
+            commands::sync::app_reset_close_hold,
             commands::notifications::notifications_snapshot,
             commands::notifications::notifications_upsert_reminder,
             commands::notifications::notifications_snooze,
@@ -339,9 +354,11 @@ pub fn run() {
                 match event {
                     tauri::RunEvent::ExitRequested { api, code, .. } if code.is_none() => {
                         let st = app_handle.state::<DesktopState>();
-                        if !st.quitting.load(Ordering::SeqCst)
-                            && st.minimize_to_tray.load(Ordering::Relaxed)
-                        {
+                        if should_prevent_exit_on_request(
+                            st.quitting.load(Ordering::SeqCst),
+                            st.minimize_to_tray.load(Ordering::Relaxed),
+                            st.pending_quit_sync.load(Ordering::SeqCst),
+                        ) {
                             api.prevent_exit();
                         }
                     }
@@ -491,5 +508,14 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn exit_request_is_prevented_for_tray_or_pending_quit_sync() {
+        assert!(should_prevent_exit_on_request(false, true, false));
+        assert!(!should_prevent_exit_on_request(true, true, false));
+        assert!(should_prevent_exit_on_request(true, true, true));
+        assert!(!should_prevent_exit_on_request(false, false, false));
+        assert!(should_prevent_exit_on_request(false, false, true));
     }
 }

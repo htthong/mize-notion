@@ -19,6 +19,15 @@ use mize_app::WorkspaceWatcher;
 use crate::android_bridge::AndroidPendingIntent;
 use crate::pdf_render::TauriDocumentRenderer;
 
+#[cfg(any(desktop, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosePhase {
+    Idle,
+    Closing,
+    HoldOnce,
+    ForceClose,
+}
+
 pub struct DesktopState {
     pub app: Arc<MizeApp>,
     pub pdf_renderer: Arc<TauriDocumentRenderer>,
@@ -36,6 +45,12 @@ pub struct DesktopState {
     pub closing_main_window: AtomicBool,
     #[cfg(desktop)]
     pub reopen_after_close: AtomicBool,
+    #[cfg(desktop)]
+    pub close_phase: Mutex<ClosePhase>,
+    #[cfg(desktop)]
+    pub(crate) hiding_to_tray: AtomicBool,
+    #[cfg(desktop)]
+    pub(crate) pending_quit_sync: AtomicBool,
 }
 
 impl DesktopState {
@@ -61,6 +76,12 @@ impl DesktopState {
             closing_main_window: AtomicBool::new(false),
             #[cfg(desktop)]
             reopen_after_close: AtomicBool::new(false),
+            #[cfg(desktop)]
+            close_phase: Mutex::new(ClosePhase::Idle),
+            #[cfg(desktop)]
+            hiding_to_tray: AtomicBool::new(false),
+            #[cfg(desktop)]
+            pending_quit_sync: AtomicBool::new(false),
         }
     }
 

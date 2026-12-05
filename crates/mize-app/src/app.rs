@@ -45,13 +45,31 @@ impl WorkspaceRuntime {
         let fs_tasks = Arc::new(FsTaskStore::new(&root));
         let cache = Arc::new(SqliteIndexCache::open(&root)?);
 
-        // Seamless upgrade from v2: if SQLite cache is empty while disk folders exist, rebuild once.
+        // Seamless upgrade from v2 or incomplete pull recovery: rebuild SQLite cache when needed.
         let view = cache.get_view().await?;
-        if view.pages.is_empty() && view.trash.is_empty() {
-            let has_pages = !fs_pages.list_folders().await?.is_empty();
-            let has_trash = !fs_pages.list_trash().await?.is_empty();
-            if has_pages || has_trash {
-                cache.rebuild().await?;
+        let rebuild_pending = mize_domain::SyncStateStore::get_meta(
+            cache.as_ref(),
+            mize_sync_github::META_CACHE_REBUILD_PENDING,
+        )
+        .await
+        .ok()
+        .flatten()
+        .as_deref()
+            == Some("1");
+        let needs_page_rebuild = rebuild_pending
+            || (view.pages.is_empty()
+                && view.trash.is_empty()
+                && (!fs_pages.list_folders().await?.is_empty()
+                    || !fs_pages.list_trash().await?.is_empty()));
+        if needs_page_rebuild {
+            cache.rebuild().await?;
+            if rebuild_pending {
+                let _ = mize_domain::SyncStateStore::set_meta(
+                    cache.as_ref(),
+                    mize_sync_github::META_CACHE_REBUILD_PENDING,
+                    "0",
+                )
+                .await;
             }
         }
 
@@ -128,14 +146,17 @@ pub struct MizeApp {
     pub(crate) runtime: Arc<RwLock<WorkspaceRuntime>>,
     pub(crate) active_chats: Arc<StdMutex<HashMap<String, watch::Sender<bool>>>>,
     pub(crate) sync_state: Arc<RwLock<SyncState>>,
+    pub(crate) sync_in_flight: Arc<AtomicBool>,
+    pub(crate) sync_mutex: Arc<Mutex<()>>,
+    pub(crate) last_sync_finished_at: Arc<StdMutex<Option<Instant>>>,
     pub(crate) auto_sync_notify: Arc<Notify>,
     pub(crate) reminder_notify: Arc<Notify>,
     pub(crate) notification_channels: Arc<RwLock<Vec<Arc<dyn NotificationChannel>>>>,
     pub(crate) network_port: Arc<RwLock<Arc<dyn NetworkMeteredPort>>>,
     pub(crate) doc_renderer: Arc<dyn DocumentRenderPort>,
-    pub(crate) sync_in_flight: Arc<AtomicBool>,
-    pub(crate) sync_epoch: Arc<std::sync::atomic::AtomicU64>,
-    pub(crate) last_sync_attempt: Arc<StdMutex<Option<Instant>>>,
+    pub(crate) sync_config_gen: Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) sync_refresh_pending: Arc<AtomicBool>,
+    pub(crate) sync_state_epoch: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl MizeApp {
@@ -180,14 +201,17 @@ impl MizeApp {
             runtime: Arc::new(RwLock::new(rt)),
             active_chats: Arc::new(StdMutex::new(HashMap::new())),
             sync_state: Arc::new(RwLock::new(initial_sync)),
+            sync_in_flight: Arc::new(AtomicBool::new(false)),
+            sync_mutex: Arc::new(Mutex::new(())),
+            last_sync_finished_at: Arc::new(StdMutex::new(None)),
             auto_sync_notify: Arc::new(Notify::new()),
             reminder_notify: Arc::new(Notify::new()),
             notification_channels: Arc::new(RwLock::new(notification_channels)),
             network_port: Arc::new(RwLock::new(Arc::new(DefaultUnmeteredNetwork))),
             doc_renderer,
-            sync_in_flight: Arc::new(AtomicBool::new(false)),
-            sync_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            last_sync_attempt: Arc::new(StdMutex::new(None)),
+            sync_config_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            sync_refresh_pending: Arc::new(AtomicBool::new(false)),
+            sync_state_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
         let _ = app.refresh_widget_today_snapshot().await;
         Ok(app)
@@ -293,7 +317,7 @@ impl MizeApp {
             let rt = self.runtime.read().await;
             rt.pages.set_no_sync(id, no_sync).await?
         };
-        self.notify_workspace_mutated().await;
+        self.notify_page_no_sync_changed(id, no_sync).await;
         Ok(res)
     }
 
@@ -527,16 +551,27 @@ impl MizeApp {
     pub async fn save_settings(&self, patch: SettingsPatch) -> Result<PublicSettings, DomainError> {
         let mut root_changed = false;
         let prev_os_enabled = self.settings.read().await.notifications.os_enabled;
-        let next = {
+        let next_res: Result<AppSettings, DomainError> = async {
             let _guard = self.write_lock.lock().await;
             let next = {
                 let mut settings = self.settings.write().await;
-                let updated = self
+                let patch_res = self
                     .settings_mgr
                     .apply_patch(&settings, patch, self.secrets.as_ref())
-                    .await?;
-                *settings = updated.clone();
-                updated
+                    .await;
+                match patch_res {
+                    Ok(updated) => {
+                        *settings = updated.clone();
+                        self.sync_config_gen
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        updated
+                    }
+                    Err(err) => {
+                        self.sync_config_gen
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        return Err(err);
+                    }
+                }
             };
 
             let next_root = self.settings_mgr.resolve_root(&next);
@@ -548,13 +583,24 @@ impl MizeApp {
                 let mut rt_guard = self.runtime.write().await;
                 *rt_guard = new_rt;
                 drop(rt_guard);
+                self.sync_config_gen
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 root_changed = true;
                 self.event_sink.emit(AppEvent::PagesChanged {
                     reason: "dataDir".to_string(),
                     touched_ids: Vec::new(),
                 });
             }
-            next
+            Ok(next)
+        }
+        .await;
+
+        let next = match next_res {
+            Ok(next) => next,
+            Err(err) => {
+                self.refresh_sync_state_from_current_settings().await;
+                return Err(err);
+            }
         };
 
         if root_changed {
@@ -565,7 +611,7 @@ impl MizeApp {
             self.sync_scheduled_notifications().await;
         }
 
-        self.refresh_sync_state_from_settings(&next).await;
+        self.refresh_sync_state_from_current_settings().await;
         self.settings_mgr
             .to_public(&next, self.secrets.as_ref())
             .await

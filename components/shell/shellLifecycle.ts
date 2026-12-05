@@ -199,10 +199,32 @@ export function buildShellEventHandlers(opts?: {
   onPrepareClose?: () => void;
 }): MizeEventHandlers {
   return {
-    onPagesChanged: () => void usePages.getState().refresh(),
+    onPagesChanged: (payload) => {
+      void usePages.getState().refresh();
+      if (
+        payload?.reason === "sync" &&
+        typeof window !== "undefined" &&
+        typeof window.dispatchEvent === "function"
+      ) {
+        const ev =
+          typeof CustomEvent === "function"
+            ? new CustomEvent("mize:pages-synced", { detail: payload })
+            : ({ type: "mize:pages-synced", detail: payload } as unknown as Event);
+        window.dispatchEvent(ev);
+      }
+    },
     onSyncStatus: (syncState) => useSync.getState().applyState(syncState),
     onSyncConflict: () => useSync.getState().openConflicts(),
     onSyncSecretWarning: () => useSync.getState().openSecretWarnings(),
+    onSyncCloseBlocked: (payload) => {
+      const syncStore = useSync.getState();
+      syncStore.setCloseBlocked(true, payload.reason);
+      if (payload.reason === "conflict") {
+        syncStore.openConflicts();
+      } else if (payload.reason === "secrets") {
+        syncStore.openSecretWarnings();
+      }
+    },
     onPdfRenderRequest: (req) => {
       void handlePdfRenderRequest(req)
         .then((res) => Promise.resolve(getMizeClient().respondPdfRender?.(res)))
@@ -216,6 +238,14 @@ export function buildShellEventHandlers(opts?: {
     ...(opts?.onPrepareClose ? { onPrepareClose: opts.onPrepareClose } : {}),
     onTasksChanged: () => void useTasks.getState().refresh(),
   };
+}
+
+function triggerFocusSync(client: MizeClient): void {
+  const fn = client.syncOnFocus;
+  if (!fn) return;
+  void Promise.resolve(fn()).catch((e) => {
+    console.warn("[shellLifecycle] syncOnFocus failed:", e);
+  });
 }
 
 export function subscribeShellRuntimeEvents(
@@ -252,22 +282,39 @@ export function subscribeShellRuntimeEvents(
     buildShellEventHandlers({ onOpenAiNotifications, onPrepareClose })
   );
 
-  if (typeof document === "undefined" || typeof window === "undefined") {
-    return unsubEvents;
-  }
+  const hasWindowListeners =
+    typeof window !== "undefined" && typeof window.addEventListener === "function";
+  const hasDocListeners =
+    typeof document !== "undefined" && typeof document.addEventListener === "function";
 
   let hiddenSince = 0;
+  let backgroundSyncDispatched = false;
+  const flushAndSyncOnBackground = (label: string) => {
+    if (backgroundSyncDispatched) {
+      void editorRemote.flushSave?.();
+      return;
+    }
+    backgroundSyncDispatched = true;
+    void Promise.resolve(editorRemote.flushSave?.()).finally(() => {
+      if (getPlatformCapabilities().isMobile) {
+        void Promise.resolve(client.syncOnBackground?.(4000)).catch((err) => {
+          console.warn(label, err);
+        });
+      }
+    });
+  };
+  const onFocus = () => {
+    if (!getPlatformCapabilities().isMobile) {
+      triggerFocusSync(client);
+    }
+  };
   const onVisibilityChange = () => {
+    if (typeof document === "undefined") return;
     if (document.visibilityState === "hidden") {
       hiddenSince = Date.now();
-      void Promise.resolve(editorRemote.flushSave?.()).finally(() => {
-        if (getPlatformCapabilities().isMobile) {
-          void Promise.resolve(client.syncOnBackground?.(4000)).catch((err) => {
-            console.warn("[shell] Mobile background sync failed:", err);
-          });
-        }
-      });
+      flushAndSyncOnBackground("[shell] Mobile background sync failed:");
     } else if (document.visibilityState === "visible") {
+      backgroundSyncDispatched = false;
       void drainMobileIntentsAndNotifications(client, onOpenAiNotifications, extra);
       if (getPlatformCapabilities().isMobile) {
         if (hiddenSince > 0 && Date.now() - hiddenSince > 60_000) {
@@ -285,34 +332,40 @@ export function subscribeShellRuntimeEvents(
         void Promise.resolve(client.syncOnResume?.(30)).catch((err) => {
           console.warn("[shell] Mobile resume sync failed:", err);
         });
+      } else {
+        triggerFocusSync(client);
       }
       hiddenSince = 0;
     }
   };
 
   const onPageHide = () => {
-    void Promise.resolve(editorRemote.flushSave?.()).finally(() => {
-      if (getPlatformCapabilities().isMobile) {
-        void Promise.resolve(client.syncOnBackground?.(4000)).catch((err) => {
-          console.warn("[shell] Mobile background sync on pagehide failed:", err);
-        });
-      }
-    });
+    flushAndSyncOnBackground("[shell] Mobile background sync on pagehide failed:");
   };
 
   const onAndroidIntent = () => {
     void drainMobileIntentsAndNotifications(client, onOpenAiNotifications, extra);
   };
 
-  document.addEventListener("visibilitychange", onVisibilityChange);
-  window.addEventListener("pagehide", onPageHide);
-  window.addEventListener("mize:android-intent", onAndroidIntent);
+  if (hasWindowListeners) {
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("mize:android-intent", onAndroidIntent);
+  }
+  if (hasDocListeners) {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
 
   return () => {
-    document.removeEventListener("visibilitychange", onVisibilityChange);
-    window.removeEventListener("pagehide", onPageHide);
-    window.removeEventListener("mize:android-intent", onAndroidIntent);
     unsubEvents?.();
+    if (hasWindowListeners && typeof window.removeEventListener === "function") {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("mize:android-intent", onAndroidIntent);
+    }
+    if (hasDocListeners && typeof document.removeEventListener === "function") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
   };
 }
 

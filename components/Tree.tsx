@@ -14,7 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { usePages } from "@/store/usePages";
-import { useSync } from "@/store/useSync";
+import { isSyncConfiguredForHistory, useSync } from "@/store/useSync";
 import { useTasks } from "@/store/useTasks";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
 import { getMizeClient, getPlatformCapabilities } from "@/src/client";
@@ -58,9 +58,11 @@ export interface TreeProps {
 
 export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreeProps = {}) {
   const { pages, trash, currentId, loading, error, refresh, select } = usePages();
+  const syncState = useSync((s) => s.state);
+  const openPageHistory = useSync((s) => s.openPageHistory);
+  const canShowHistory = isSyncConfiguredForHistory(syncState);
   const tasks = useTasks((s) => s.tasks);
   const workspaceView = useWorkspaceView((s) => s.view);
-  const syncState = useSync((s) => s.state);
   const syncBusy = useSync((s) => s.busy);
   const { effective: resolvedTheme, setPref: setThemePref } = useTheme();
   const caps = getPlatformCapabilities();
@@ -407,6 +409,8 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
       onCreateChild={(parentId) => void createChild(parentId)}
       onSetMoveTarget={setMoveTarget}
       onSaveAsTemplate={(target) => void saveAsTemplate(target)}
+      canShowHistory={canShowHistory}
+      onOpenHistory={(target) => openPageHistory(target.id)}
       onToggleNoSync={(target) => void toggleNoSync(target)}
       onCopyId={(target) => void copyId(target)}
       onSetSoftDeleteTarget={setSoftDeleteTarget}

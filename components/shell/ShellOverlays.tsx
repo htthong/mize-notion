@@ -4,6 +4,8 @@ import { Suspense, lazy, useEffect } from "react";
 import { nextThemePref, useTheme } from "@/lib/theme";
 import { getMizeClient } from "@/src/client";
 import { useAiCapture } from "@/store/useAiCapture";
+import { usePages } from "@/store/usePages";
+import { useSync } from "@/store/useSync";
 import { useWorkspaceView, type WorkspaceViewKind } from "@/store/useWorkspaceView";
 import { CommandPalette } from "../CommandPalette";
 import { SettingsDialog, type SettingsTab } from "../SettingsDialog";
@@ -13,6 +15,10 @@ import type { TemplatePickerRequest } from "../TemplatePickerModal";
 import { MobileBiometricGate } from "./MobileBiometricGate";
 import { ShareIntentSheet } from "./ShareIntentSheet";
 import type { MobileTab, ViewportMode } from "./shellLifecycle";
+
+const LazyPageHistoryModal = lazy(() =>
+  import("../PageHistoryModal").then((m) => ({ default: m.PageHistoryModal }))
+);
 
 const LazyTemplatePickerModal = lazy(() =>
   import("../TemplatePickerModal").then((m) => ({ default: m.TemplatePickerModal }))
@@ -64,6 +70,11 @@ export function ShellOverlays({
   onRefreshPages: () => Promise<void>;
 }) {
   const { pref: themePref, effective: effectiveTheme, setPref: setThemePref } = useTheme();
+  const historyPageId = useSync((s) => s.historyPageId);
+  const closePageHistory = useSync((s) => s.closePageHistory);
+  const historyPageTitle = usePages((s) =>
+    historyPageId ? s.pages[historyPageId]?.title : undefined
+  );
 
   useEffect(() => {
     void getMizeClient().setWindowTheme?.(effectiveTheme);
@@ -134,6 +145,20 @@ export function ShellOverlays({
             onApplied={async (detail) => {
               window.dispatchEvent(new CustomEvent("mize:page-template-applied", { detail }));
               await onRefreshPages();
+            }}
+          />
+        </Suspense>
+      )}
+      {historyPageId && (
+        <Suspense fallback={null}>
+          <LazyPageHistoryModal
+            key={historyPageId}
+            pageId={historyPageId}
+            pageTitle={historyPageTitle}
+            onClose={closePageHistory}
+            onRestored={async () => {
+              await onRefreshPages();
+              void useSync.getState().refresh();
             }}
           />
         </Suspense>
