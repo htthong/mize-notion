@@ -288,9 +288,38 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'package-lock.json', 'scripts/apply-android-overlay.mjs', 'src-tauri/tauri*.conf.json', 'src-tauri/android-overlay/**') }}
+          key: gradle-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'package-lock.json', 'src-tauri/tauri*.conf.json') }}
           restore-keys: |
             gradle-${{ runner.os }}-
+
+      - name: Configure Gradle Maven Central mirror
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat <<'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          gradle.beforeSettings { settings ->
+              settings.pluginManagement.repositories { repos ->
+                  repos.maven {
+                      name = "GoogleMavenCentralMirror"
+                      url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                  }
+                  repos.google()
+                  repos.gradlePluginPortal()
+                  repos.mavenCentral()
+              }
+          }
+
+          gradle.allprojects { proj ->
+              proj.buildscript.repositories.maven {
+                  name = "GoogleMavenCentralMirror"
+                  url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+              }
+              proj.repositories.maven {
+                  name = "GoogleMavenCentralMirror"
+                  url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+              }
+          }
+          EOF
 
       - name: Install frontend dependencies
         if: steps.signing-secrets.outputs.enabled == 'true'
@@ -310,7 +339,28 @@ jobs:
 
       - name: Build Android release APK (aarch64)
         if: steps.signing-secrets.outputs.enabled == 'true'
-        run: npx tauri android build --apk --target aarch64 --ci
+        run: |
+          run_with_retry() {
+            local attempt=1
+            local max_attempts=3
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge "$max_attempts" ]; then
+                return 1
+              fi
+              if [ -x src-tauri/gen/android/gradlew ]; then
+                src-tauri/gen/android/gradlew --stop || true
+              fi
+              local wait_sec=$((attempt * 15))
+              echo "::warning::Android release build failed on attempt ${attempt}/${max_attempts}; retrying in ${wait_sec}s..."
+              sleep "$wait_sec"
+              attempt=$((attempt + 1))
+            done
+          }
+
+          run_with_retry npx tauri android build --apk --target aarch64 --ci
 
       - name: Sign & verify Android APK
         if: steps.signing-secrets.outputs.enabled == 'true'
