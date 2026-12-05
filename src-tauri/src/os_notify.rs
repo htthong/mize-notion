@@ -224,6 +224,11 @@ pub(crate) fn content_digest(title: &str, body: &str) -> u64 {
     hash
 }
 
+#[cfg(mobile)]
+type ScheduledReminderEntry = (i32, i64, u64);
+#[cfg(mobile)]
+type ScheduledStateMap = std::sync::Mutex<HashMap<String, ScheduledReminderEntry>>;
+
 /// Phase 2 `NotificationChannel` sending OS toast notifications and syncing scheduled alarms on mobile.
 pub struct OsNotificationChannel {
     app: Arc<MizeApp>,
@@ -232,7 +237,7 @@ pub struct OsNotificationChannel {
     #[cfg(mobile)]
     sync_lock: tokio::sync::Mutex<()>,
     #[cfg(mobile)]
-    scheduled_state: Arc<std::sync::Mutex<HashMap<String, (i32, i64, u64)>>>,
+    scheduled_state: Arc<ScheduledStateMap>,
     #[cfg(target_os = "android")]
     android_synced_once: std::sync::atomic::AtomicBool,
 }
@@ -333,6 +338,12 @@ impl NotificationChannel for OsNotificationChannel {
     }
 
     async fn notify_missed_batch(&self, count: usize) -> Result<(), DomainError> {
+        #[cfg(target_os = "android")]
+        if self.android_synced_once.load(Ordering::SeqCst) {
+            // MizeReminderReceiver already delivered individual OS notifications for synced alarms;
+            // the in-app missed popup handles catch-up on resume without a duplicate summary toast.
+            return Ok(());
+        }
         let Some((title, body)) = format_missed_payload(count) else {
             return Ok(());
         };
@@ -366,7 +377,7 @@ impl NotificationChannel for OsNotificationChannel {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
 
-            let full_state: HashMap<String, (i32, i64, u64)> = desired
+            let full_state: HashMap<String, ScheduledReminderEntry> = desired
                 .iter()
                 .map(|(rid, (nid, fire_at_ms, title, body))| {
                     (rid.clone(), (*nid, *fire_at_ms, content_digest(title, body)))
@@ -444,7 +455,7 @@ impl NotificationChannel for OsNotificationChannel {
                 }
             }
 
-            let mut next_state: HashMap<String, (i32, i64, u64)> = HashMap::new();
+            let mut next_state: HashMap<String, ScheduledReminderEntry> = HashMap::new();
             let mut to_schedule: Vec<(String, i32, OffsetDateTime, String, String, u64)> =
                 Vec::new();
             for (rid, (nid, dt, title, body)) in desired {

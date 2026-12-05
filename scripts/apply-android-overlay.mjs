@@ -92,10 +92,11 @@ export function patchAndroidManifest(rawXml) {
     );
   }
 
-  // 2. Disable backup on <application> so Keystore-encrypted prefs stay device-bound
-  xml = replaceFirstUncommented(xml, /<application\b[^>]*>/, (tag) =>
-    upsertXmlAttribute(tag, "android:allowBackup", "false")
-  );
+  // 2. Disable cloud backup & D2D transfer so Keystore-encrypted prefs stay device-bound
+  xml = replaceFirstUncommented(xml, /<application\b[^>]*>/, (tag) => {
+    const withoutBackup = upsertXmlAttribute(tag, "android:allowBackup", "false");
+    return upsertXmlAttribute(withoutBackup, "android:dataExtractionRules", "@xml/data_extraction_rules");
+  });
 
   // 3. Configure MainActivity attributes + intent filters + shortcuts meta-data
   const mainActivityRegex =

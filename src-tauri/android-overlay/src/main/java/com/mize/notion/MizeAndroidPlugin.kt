@@ -86,6 +86,7 @@ class MizeAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     private const val MASTER_KEY_ALIAS = "mize_master_aes_gcm_v1"
     private const val PREFS_NAME = "mize_secure_vault"
     private const val MAX_SHARED_BYTES = 25L * 1024L * 1024L
+    private const val MAX_SHARED_FILES = 20
     private const val EXTRA_NOTIFICATION_ID = "NotificationId"
     private const val EXTRA_MIZE_INTENT_HANDLED = "com.mize.notion.INTENT_HANDLED"
     private const val GCM_TAG_BITS = 128
@@ -185,7 +186,8 @@ class MizeAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         val multiUris = pendingMultipleUris
         val mime = defaultShareMime
         shareExecutor.execute {
-          val uris = if (singleUri != null) listOf(singleUri) else multiUris
+          pruneOldSharedFiles(appCtx)
+          val uris = (if (singleUri != null) listOf(singleUri) else multiUris).take(MAX_SHARED_FILES)
           val paths = mutableListOf<String>()
           val mimes = mutableListOf<String>()
           for (uri in uris) {
@@ -266,7 +268,14 @@ class MizeAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         return null
       }
       val resolvedPkg = try {
-        context.packageManager.resolveContentProvider(cleanAuthority, 0)?.packageName
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          context.packageManager
+            .resolveContentProvider(cleanAuthority, PackageManager.ComponentInfoFlags.of(0L))
+            ?.packageName
+        } else {
+          @Suppress("DEPRECATION")
+          context.packageManager.resolveContentProvider(cleanAuthority, 0)?.packageName
+        }
       } catch (_: Exception) {
         null
       }
@@ -303,14 +312,6 @@ class MizeAndroidPlugin(private val activity: Activity) : Plugin(activity) {
       val sharedDir = File(context.cacheDir, "shared")
       if (!sharedDir.exists()) sharedDir.mkdirs()
 
-      // Prune shared temp files older than 24h to keep cache lean.
-      val cutoffMs = System.currentTimeMillis() - 86_400_000L
-      sharedDir.listFiles()?.forEach { old ->
-        if (old.isFile && old.lastModified() < cutoffMs) {
-          old.delete()
-        }
-      }
-
       val destFile = File(sharedDir, "${UUID.randomUUID()}.$safeExt")
       return try {
         resolver.openInputStream(uri)?.use { input ->
@@ -339,6 +340,18 @@ class MizeAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         null
       }
     }
+
+    private fun pruneOldSharedFiles(context: Context) {
+      val sharedDir = File(context.cacheDir, "shared")
+      if (!sharedDir.isDirectory) return
+      // Prune shared temp files older than 24h to keep cache lean.
+      val cutoffMs = System.currentTimeMillis() - 86_400_000L
+      sharedDir.listFiles()?.forEach { old ->
+        if (old.isFile && old.lastModified() < cutoffMs) {
+          old.delete()
+        }
+      }
+    }
   }
 
   private var backCallbackRegistered = false
@@ -358,7 +371,15 @@ class MizeAndroidPlugin(private val activity: Activity) : Plugin(activity) {
       )
       backCallbackRegistered = true
     }
-    handleIncomingIntent(activity, activity.intent)
+    val hasPending = synchronized(queueLock) { pendingIntents.isNotEmpty() }
+    if (hasPending) {
+      webView.post {
+        webView.evaluateJavascript(
+          "window.dispatchEvent(new CustomEvent('mize:android-intent'));",
+          null
+        )
+      }
+    }
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -514,8 +535,14 @@ class MizeAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     val args = invoke.parseArgs(ThemeArgs::class.java)
     activity.runOnUiThread {
       val window = activity.window
-      window.statusBarColor = Color.TRANSPARENT
-      window.navigationBarColor = Color.TRANSPARENT
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        if (args.isDark || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          @Suppress("DEPRECATION")
+          window.navigationBarColor = Color.TRANSPARENT
+        }
+      }
       val controller = WindowCompat.getInsetsController(window, window.decorView)
       controller.isAppearanceLightStatusBars = !args.isDark
       controller.isAppearanceLightNavigationBars = !args.isDark
@@ -537,9 +564,17 @@ class MizeAndroidPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun openNotificationSettings(invoke: Invoke) {
     try {
-      val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-        putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+          putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      } else {
+        Intent("android.settings.APP_NOTIFICATION_SETTINGS").apply {
+          putExtra("app_package", activity.packageName)
+          putExtra("app_uid", activity.applicationInfo.uid)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
       }
       activity.startActivity(intent)
       invoke.resolve()
@@ -584,12 +619,12 @@ class MizeAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         enrolled = (status == BiometricManager.BIOMETRIC_SUCCESS) || deviceSecure
       } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
         val hasFp = activity.packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
-        @Suppress("DEPRECATION")
         val fpEnrolled = if (hasFp) {
-          val fpMgr = activity.getSystemService(android.hardware.fingerprint.FingerprintManager::class.java)
           try {
-            @Suppress("DEPRECATION")
-            fpMgr?.hasEnrolledFingerprints() == true
+            // FingerprintManager was removed from compileSdk 36 stubs, but still exists at runtime on API 28 devices.
+            @Suppress("WrongConstant")
+            val fpMgr = activity.getSystemService("fingerprint")
+            fpMgr?.javaClass?.getMethod("hasEnrolledFingerprints")?.invoke(fpMgr) == true
           } catch (_: Exception) {
             false
           }

@@ -37,6 +37,7 @@ describe("apply-android-overlay", () => {
     expect(first).toContain('android.permission.RECEIVE_BOOT_COMPLETED');
     expect(first).toContain('android:allowBackup="false"');
     expect(first).not.toContain('android:allowBackup="true"');
+    expect(first).toContain('android:dataExtractionRules="@xml/data_extraction_rules"');
     expect(first).toContain('android:windowSoftInputMode="adjustResize"');
     expect(first).toContain('android:launchMode="singleTask"');
     expect(first).toContain('android.intent.action.SEND');
@@ -67,6 +68,7 @@ describe("apply-android-overlay", () => {
     );
     expect(patched).toContain('<uses-permission android:name="android.permission.USE_BIOMETRIC" />');
     expect(patched).toContain('android:allowBackup="false"');
+    expect(patched).toContain('android:dataExtractionRules="@xml/data_extraction_rules"');
     expect(patched).toContain('android:launchMode="singleTask"');
     expect(patched).toContain('<action android:name="android.intent.action.SEND" />');
     expect(patched).toContain('android:name=".MizeTodayWidgetProvider"');
@@ -83,7 +85,7 @@ describe("apply-android-overlay", () => {
 
       const overlayDir = path.resolve(process.cwd(), "src-tauri", "android-overlay");
       const res1 = applyAndroidOverlay(genDir, overlayDir);
-      expect(res1.copiedCount).toBeGreaterThanOrEqual(12);
+      expect(res1.copiedCount).toBeGreaterThanOrEqual(14);
 
       const ktPlugin = fs.readFileSync(
         path.join(appMain, "java", "com", "mize", "notion", "MizeAndroidPlugin.kt"),
@@ -96,6 +98,8 @@ describe("apply-android-overlay", () => {
       expect(ktPlugin).toContain("isActiveNetworkMetered");
       expect(ktPlugin).toContain("BiometricPrompt");
       expect(ktPlugin).toContain("OnBackPressedCallback");
+      expect(ktPlugin).not.toContain("android.hardware.fingerprint.FingerprintManager");
+      expect(ktPlugin).not.toContain("handleIncomingIntent(activity, activity.intent)");
 
       const ktReceiver = fs.readFileSync(
         path.join(appMain, "java", "com", "mize", "notion", "MizeReminderReceiver.kt"),
@@ -103,6 +107,9 @@ describe("apply-android-overlay", () => {
       );
       expect(ktReceiver).toContain("ACTION_BOOT_COMPLETED");
       expect(ktReceiver).toContain("AlarmManager");
+      expect(ktReceiver).toContain("R.drawable.ic_stat_mize");
+      expect(ktReceiver).toContain(".commit()");
+      expect(ktReceiver).toContain("catch (_: SecurityException)");
 
       const ktActivity = fs.readFileSync(
         path.join(appMain, "java", "com", "mize", "notion", "MainActivity.kt"),
@@ -110,6 +117,7 @@ describe("apply-android-overlay", () => {
       );
       expect(ktActivity).toContain("WindowCompat.setDecorFitsSystemWindows");
       expect(ktActivity).toContain("onNewIntent");
+      expect(ktActivity).toContain("if (savedInstanceState == null)");
 
       const xmlShortcuts = fs.readFileSync(
         path.join(appMain, "res", "xml", "shortcuts.xml"),
@@ -121,6 +129,19 @@ describe("apply-android-overlay", () => {
         "utf8"
       );
       expect(xmlWidget).toContain("appwidget-provider");
+
+      const xmlKeep = fs.readFileSync(
+        path.join(appMain, "res", "raw", "mize_keep.xml"),
+        "utf8"
+      );
+      expect(xmlKeep).toContain("@drawable/ic_stat_mize");
+
+      const xmlExtraction = fs.readFileSync(
+        path.join(appMain, "res", "xml", "data_extraction_rules.xml"),
+        "utf8"
+      );
+      expect(xmlExtraction).toContain("mize_secure_vault.xml");
+      expect(xmlExtraction).toContain("mize_reminder_alarms_v1.xml");
 
       const manifestAfter1 = fs.readFileSync(path.join(appMain, "AndroidManifest.xml"), "utf8");
       const res2 = applyAndroidOverlay(genDir, overlayDir);

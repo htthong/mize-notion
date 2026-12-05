@@ -29,7 +29,7 @@ permissions:
 
 jobs:
   build-android-preview:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     env:
       JAVA_VERSION: "21"
       NDK_VERSION: "27.2.12479018"
@@ -83,12 +83,12 @@ jobs:
           yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses > /dev/null 2>&1 || true
 
           SDK_LIST="$("$SDKMANAGER" --sdk_root="$ANDROID_HOME" --list 2>/dev/null || true)"
-          PLATFORM_SDK="$(printf '%s\n' "$SDK_LIST" | grep -oE "platforms;android-${ANDROID_API_LEVEL}(\.[0-9]+)?([[:space:]]|\$)" | awk '{print $1}' | head -n1 || true)"
+          PLATFORM_SDK="$(printf '%s\n' "$SDK_LIST" | grep -oE "platforms;android-${ANDROID_API_LEVEL}(\.[0-9]+)?([[:space:]]|\$)" | awk '!found { print $1; found = 1 }' || true)"
           if [ -z "$PLATFORM_SDK" ]; then
             PLATFORM_SDK="platforms;android-${ANDROID_API_LEVEL}"
           fi
 
-          BUILD_TOOLS_PKG="$(printf '%s\n' "$SDK_LIST" | awk -v t="build-tools;${ANDROID_BUILD_TOOLS}" '$1 == t { print $1; exit }')"
+          BUILD_TOOLS_PKG="$(printf '%s\n' "$SDK_LIST" | awk -v t="build-tools;${ANDROID_BUILD_TOOLS}" '$1 == t && !found { print $1; found = 1 }' || true)"
           if [ -z "$BUILD_TOOLS_PKG" ]; then
             BUILD_TOOLS_PKG="$(printf '%s\n' "$SDK_LIST" | awk -v api="${ANDROID_API_LEVEL}" '$1 ~ ("^build-tools;" api "\\.") { print $1 }' | sort -V | tail -n1 || true)"
           fi
@@ -106,8 +106,9 @@ jobs:
             "$BUILD_TOOLS_PKG" \
             "ndk;${NDK_VERSION}"
 
-          if [ ! -e "${ANDROID_HOME}/platforms/android-${ANDROID_API_LEVEL}" ] && [ -d "${ANDROID_HOME}/platforms/android-${ANDROID_API_LEVEL}.0" ]; then
-            ln -s "${ANDROID_HOME}/platforms/android-${ANDROID_API_LEVEL}.0" "${ANDROID_HOME}/platforms/android-${ANDROID_API_LEVEL}"
+          PLATFORM_DIR="${PLATFORM_SDK#platforms;}"
+          if [ ! -e "${ANDROID_HOME}/platforms/android-${ANDROID_API_LEVEL}" ] && [ -d "${ANDROID_HOME}/platforms/${PLATFORM_DIR}" ]; then
+            ln -s "${ANDROID_HOME}/platforms/${PLATFORM_DIR}" "${ANDROID_HOME}/platforms/android-${ANDROID_API_LEVEL}"
           fi
           echo "ANDROID_BUILD_TOOLS=${BUILD_TOOLS_PKG#build-tools;}" >> "$GITHUB_ENV"
           echo "NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
@@ -163,6 +164,48 @@ jobs:
 
       - name: List built APK files
         run: find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" -ls
+
+      - name: Verify 16 KB ELF alignment
+        run: |
+          READELF="${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          if [ ! -x "$READELF" ]; then
+            echo "::error::llvm-readelf not found at $READELF"
+            exit 1
+          fi
+          apk_count=0
+          while IFS= read -r -d '' apk; do
+            apk_count=$((apk_count + 1))
+            rm -rf "$RUNNER_TEMP/apk-elf-check"
+            mkdir -p "$RUNNER_TEMP/apk-elf-check"
+            unzip -q -o "$apk" 'lib/*/*.so' -d "$RUNNER_TEMP/apk-elf-check" || true
+            so_count=0
+            while IFS= read -r -d '' so_file; do
+              so_count=$((so_count + 1))
+              load_count=0
+              while read -r align_val; do
+                load_count=$((load_count + 1))
+                if ! [[ "$align_val" =~ ^0[xX][0-9a-fA-F]+$ || "$align_val" =~ ^[0-9]+$ ]] || [ $((align_val)) -lt 16384 ]; then
+                  echo "::error::ELF LOAD segment alignment ${align_val} < 16384 in ${so_file} (APK: ${apk})"
+                  rm -rf "$RUNNER_TEMP/apk-elf-check"
+                  exit 1
+                fi
+              done < <("$READELF" -lW "$so_file" | awk '$1 == "LOAD" { print $NF }')
+              if [ "$load_count" -eq 0 ]; then
+                echo "::error::No LOAD segments found in ${so_file}"
+                rm -rf "$RUNNER_TEMP/apk-elf-check"
+                exit 1
+              fi
+            done < <(find "$RUNNER_TEMP/apk-elf-check" -type f -name '*.so' -print0)
+            rm -rf "$RUNNER_TEMP/apk-elf-check"
+            if [ "$so_count" -eq 0 ]; then
+              echo "::error::No native .so files found inside ${apk}"
+              exit 1
+            fi
+          done < <(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -print0)
+          if [ "$apk_count" -eq 0 ]; then
+            echo "::error::No built APK files found"
+            exit 1
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

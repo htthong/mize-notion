@@ -70,14 +70,14 @@ class MizeReminderReceiver : BroadcastReceiver() {
     ) {
       val appCtx = context.applicationContext
       ensureNotificationChannel(appCtx)
-      val nowMs = System.currentTimeMillis()
-      val desiredMap = LinkedHashMap<Int, AlarmRecord>()
-      for (alarm in alarms) {
-        if (alarm.id > 0 && alarm.fireAtMillis > nowMs) {
-          desiredMap[alarm.id] = alarm
-        }
-      }
       synchronized(storeLock) {
+        val nowMs = System.currentTimeMillis()
+        val desiredMap = LinkedHashMap<Int, AlarmRecord>()
+        for (alarm in alarms) {
+          if (alarm.id > 0 && alarm.fireAtMillis > nowMs) {
+            desiredMap[alarm.id] = alarm
+          }
+        }
         val prevMap = loadStoredMapLocked(appCtx)
         for ((prevId, prevAlarm) in prevMap) {
           val nextAlarm = desiredMap[prevId]
@@ -123,6 +123,7 @@ class MizeReminderReceiver : BroadcastReceiver() {
     private fun reschedulePersistedAlarms(appCtx: Context) {
       ensureNotificationChannel(appCtx)
       val nowMs = System.currentTimeMillis()
+      val missedToNotify = mutableListOf<AlarmRecord>()
       synchronized(storeLock) {
         val map = loadStoredMapLocked(appCtx)
         val iterator = map.entries.iterator()
@@ -130,15 +131,28 @@ class MizeReminderReceiver : BroadcastReceiver() {
         while (iterator.hasNext()) {
           val entry = iterator.next()
           if (entry.value.fireAtMillis <= nowMs) {
+            missedToNotify.add(entry.value)
             iterator.remove()
             dirty = true
           } else {
-            scheduleAlarmIntent(appCtx, entry.value)
+            try {
+              scheduleAlarmIntent(appCtx, entry.value)
+            } catch (_: Exception) {
+              // Isolate individual scheduling failures so remaining alarms still reschedule.
+            }
           }
         }
         if (dirty) {
           saveStoredMapLocked(appCtx, map)
         }
+      }
+      for (rec in missedToNotify) {
+        showReminderNotification(
+          appCtx,
+          rec.id,
+          rec.title.ifBlank { "Mize — Nhắc hẹn" },
+          rec.body.ifBlank { "Bạn có nhắc hẹn mới" }
+        )
       }
     }
 
@@ -180,7 +194,7 @@ class MizeReminderReceiver : BroadcastReceiver() {
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .edit()
         .putString(KEY_ALARMS_JSON, arr.toString())
-        .apply()
+        .commit()
     }
 
     private fun buildAlarmIntent(appCtx: Context, id: Int): Intent {
@@ -205,7 +219,11 @@ class MizeReminderReceiver : BroadcastReceiver() {
       )
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         if (alarmMgr.canScheduleExactAlarms()) {
-          alarmMgr.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, alarm.fireAtMillis, pi)
+          try {
+            alarmMgr.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, alarm.fireAtMillis, pi)
+          } catch (_: SecurityException) {
+            alarmMgr.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, alarm.fireAtMillis, pi)
+          }
         } else {
           alarmMgr.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, alarm.fireAtMillis, pi)
         }
@@ -267,11 +285,8 @@ class MizeReminderReceiver : BroadcastReceiver() {
         @Suppress("DEPRECATION")
         Notification.Builder(appCtx)
       }
-      val smallIcon = appCtx.resources
-        .getIdentifier("ic_stat_mize", "drawable", appCtx.packageName)
-        .takeIf { it != 0 } ?: appCtx.applicationInfo.icon
       val notification = builder
-        .setSmallIcon(smallIcon)
+        .setSmallIcon(R.drawable.ic_stat_mize)
         .setContentTitle(title)
         .setContentText(body)
         .setStyle(Notification.BigTextStyle().bigText(body))

@@ -341,8 +341,14 @@ function runCli() {
   throw new Error("Usage: node scripts/release-version.mjs [--resolve | --apply <version>]");
 }
 
-const isDirectEntry =
-  process.argv[1] && path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1]);
+const resolvedModulePath = path.resolve(fileURLToPath(import.meta.url));
+const resolvedArgPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
+const isDirectEntry = Boolean(
+  resolvedArgPath &&
+    (process.platform === "win32"
+      ? resolvedModulePath.toLowerCase() === resolvedArgPath.toLowerCase()
+      : resolvedModulePath === resolvedArgPath)
+);
 
 if (isDirectEntry) {
   runCli();
