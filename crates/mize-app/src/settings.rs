@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use mize_domain::{
-    AiSettings, AppSettings, DomainError, NotificationSettings, PublicAiSettings, PublicSettings,
-    PublicSyncSettings, SecretStore, SettingsPatch, SyncSettings,
+    AiSettings, AppSettings, DomainError, MobileSettings, NotificationSettings, PublicAiSettings,
+    PublicSettings, PublicSyncSettings, SecretStore, SettingsPatch, SyncSettings,
 };
 use mize_storage::atomic_write_bytes;
 
@@ -13,6 +13,7 @@ use crate::secrets::{SECRET_AI_API_KEY, SECRET_GITHUB_TOKEN};
 
 const SETTINGS_FILE: &str = "settings.json";
 
+#[derive(Clone)]
 pub struct SettingsManager {
     config_dir: PathBuf,
 }
@@ -134,6 +135,9 @@ impl SettingsManager {
             if let Some(cid) = sync.oauth_client_id {
                 next.sync.oauth_client_id = cid.trim().to_string();
             }
+            if let Some(wifi_only) = sync.wifi_only_media {
+                next.sync.wifi_only_media = wifi_only;
+            }
             if let Some(token) = sync.github_token {
                 let trimmed = token.trim();
                 if trimmed.is_empty() {
@@ -153,6 +157,12 @@ impl SettingsManager {
             }
             if let Some(minimize_to_tray) = notifications.minimize_to_tray {
                 next.notifications.minimize_to_tray = minimize_to_tray;
+            }
+        }
+
+        if let Some(mobile) = patch.mobile {
+            if let Some(biometric_lock) = mobile.biometric_lock {
+                next.mobile.biometric_lock = biometric_lock;
             }
         }
 
@@ -190,9 +200,11 @@ impl SettingsManager {
                 branch: settings.sync.branch.clone(),
                 auto_sync_sec: settings.sync.auto_sync_sec,
                 oauth_client_id: settings.sync.oauth_client_id.clone(),
+                wifi_only_media: settings.sync.wifi_only_media,
             },
             github_token_configured,
             notifications: settings.notifications.clone(),
+            mobile: settings.mobile.clone(),
         })
     }
 }
@@ -231,6 +243,10 @@ fn normalize_raw(val: &Value) -> AppSettings {
             .max(10),
         oauth_client_id: clean_str(sync_obj.and_then(|s| s.get("oauthClientId")))
             .unwrap_or_default(),
+        wifi_only_media: sync_obj
+            .and_then(|s| s.get("wifiOnlyMedia"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
     };
 
     let notif_obj = obj.get("notifications").and_then(|v| v.as_object());
@@ -249,11 +265,20 @@ fn normalize_raw(val: &Value) -> AppSettings {
             .unwrap_or(false),
     };
 
+    let mobile_obj = obj.get("mobile").and_then(|v| v.as_object());
+    let mobile = MobileSettings {
+        biometric_lock: mobile_obj
+            .and_then(|m| m.get("biometricLock"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+    };
+
     AppSettings {
         version: 2,
         ai,
         data_dir: clean_str(obj.get("dataDir")).unwrap_or_default(),
         sync,
         notifications,
+        mobile,
     }
 }

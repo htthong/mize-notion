@@ -1,18 +1,40 @@
 "use client";
 
-import { getMizeClient, type MizeClient, type MizeEventHandlers } from "@/src/client";
+import {
+  BACK_PRIORITY,
+  ESCAPE_PRIORITY,
+  highestEscapePriority,
+  installAndroidBackBridge,
+  registerBackHandler,
+  registerEscapeHandler,
+} from "@/lib/mobile/backStack";
+export { ESCAPE_PRIORITY, highestEscapePriority, registerEscapeHandler };
+import {
+  getMizeClient,
+  getPlatformCapabilities,
+  setPlatformInfoOverride,
+  type MizeClient,
+  type MizeEventHandlers,
+} from "@/src/client";
 import { handlePdfRenderRequest } from "@/lib/ai/pdf-renderer";
 import { editorRemote } from "@/lib/editor/editorRemote";
 import { formatUnreadBadgeCount } from "@/lib/notifications/format";
 import { hasActiveAiStreams, useChatRuntime } from "@/store/useChatRuntime";
+import { useMobileIntent } from "@/store/useMobileIntent";
 import { selectAiLauncherPreview, useNotifications } from "@/store/useNotifications";
 import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
 import { useTasks } from "@/store/useTasks";
-import type { WorkspaceViewKind } from "@/store/useWorkspaceView";
+import { useWorkspaceView, type WorkspaceViewKind } from "@/store/useWorkspaceView";
 
 export type ViewportMode = "desktop" | "tablet" | "mobile";
-export type MobileTab = "tree" | "page" | "ai";
+export type MobileTab = "tree" | "page" | "tasks" | "ai";
+
+export interface ShellRuntimeExtra {
+  onOpenTodayTasks?: (taskId?: string | null) => void;
+  onQuickNote?: () => void;
+  onOpenAiChat?: () => void;
+}
 
 export function detectViewport(): ViewportMode {
   if (typeof window === "undefined") return "desktop";
@@ -21,22 +43,101 @@ export function detectViewport(): ViewportMode {
   return "desktop";
 }
 
+let drainChain: Promise<void> = Promise.resolve();
+
+export function drainMobileIntentsAndNotifications(
+  client: MizeClient,
+  onOpenAiNotifications?: () => void,
+  extra?: ShellRuntimeExtra
+): Promise<void> {
+  const run = drainChain.then(async () => {
+    let openedNotifications = false;
+    if (client.consumeNotificationOpenTarget) {
+      try {
+        const target = await client.consumeNotificationOpenTarget();
+        if (target?.openThread) {
+          openedNotifications = true;
+          if (target.targetKind === "task" && target.targetId) {
+            useWorkspaceView.getState().setFocusedTask(target.targetId);
+          }
+          onOpenAiNotifications?.();
+        }
+      } catch {
+        // Optional target lookup on non-Android platforms.
+      }
+    }
+    if (!openedNotifications && client.consumeTrayOpenNotifications) {
+      try {
+        const shouldOpen = await client.consumeTrayOpenNotifications();
+        if (shouldOpen) onOpenAiNotifications?.();
+      } catch {
+        // Tray popup intent is optional; ignore startup read errors.
+      }
+    }
+
+    if (client.consumeMobilePendingIntents) {
+      try {
+        const intents = await client.consumeMobilePendingIntents();
+        for (const item of intents) {
+          if (item.kind === "shareText") {
+            useMobileIntent.getState().setPendingShare({
+              kind: "text",
+              text: item.text,
+              subject: item.subject,
+            });
+          } else if (item.kind === "shareFiles") {
+            useMobileIntent.getState().setPendingShare({
+              kind: "files",
+              files: item.files,
+            });
+          } else if (item.kind === "shortcut") {
+            if (item.action === "com.mize.notion.SHORTCUT_QUICK_NOTE") {
+              extra?.onQuickNote?.();
+            } else if (
+              item.action === "com.mize.notion.SHORTCUT_TODAY_TASKS" ||
+              item.action === "com.mize.notion.OPEN_TODAY"
+            ) {
+              extra?.onOpenTodayTasks?.();
+            } else if (item.action === "com.mize.notion.SHORTCUT_ASK_AI") {
+              extra?.onOpenAiChat?.();
+            }
+          }
+        }
+      } catch {
+        // Desktop / browser clients do not implement mobile pending intents.
+      }
+    }
+  });
+  drainChain = run.catch(() => {
+    // Keep drainChain healthy after any unexpected rejection.
+  });
+  return run;
+}
+
+async function lockMobileIfBiometricsReady(client: MizeClient): Promise<void> {
+  if (!getPlatformCapabilities().isMobile) return;
+  try {
+    const bio = await client.getBiometricStatus?.();
+    if (bio && (!bio.available || !bio.enrolled)) return;
+  } catch {
+    // Non-fatal probe; MobileBiometricGate re-checks availability on mount.
+  }
+  useMobileIntent.getState().setBiometricLocked(true);
+}
+
 export function initShellNotifications(
   client: MizeClient,
-  onOpenAiNotifications?: () => void
+  onOpenAiNotifications?: () => void,
+  opts?: { skipDrain?: boolean }
 ): void {
   if (client.getNotificationSnapshot) {
     void useNotifications.getState().refresh();
   }
-  if (client.consumeTrayOpenNotifications) {
-    void client
-      .consumeTrayOpenNotifications()
-      .then((shouldOpen) => {
-        if (shouldOpen) onOpenAiNotifications?.();
-      })
-      .catch(() => {
-        // Tray popup intent is optional; ignore startup read errors.
-      });
+  if (
+    !opts?.skipDrain &&
+    (client.consumeNotificationOpenTarget || client.consumeTrayOpenNotifications)
+  ) {
+    void drainMobileIntentsAndNotifications(client, onOpenAiNotifications);
   }
   void client
     .getSettings?.()
@@ -44,9 +145,12 @@ export function initShellNotifications(
       if (typeof s.notifications?.soundEnabled === "boolean") {
         useNotifications.getState().setSoundEnabled(s.notifications.soundEnabled);
       }
+      if (getPlatformCapabilities().isMobile && s.mobile?.biometricLock) {
+        void lockMobileIfBiometricsReady(client);
+      }
     })
     .catch(() => {
-      // Optional sound preference; defaults handled by notifications store.
+      // Optional settings lookup; defaults handled by stores.
     });
 }
 
@@ -122,7 +226,9 @@ export function buildShellEventHandlers(opts?: {
       }
     },
     onPdfRenderRequest: (req) => {
-      void handlePdfRenderRequest(req).then((res) => getMizeClient().respondPdfRender?.(res));
+      void handlePdfRenderRequest(req)
+        .then((res) => Promise.resolve(getMizeClient().respondPdfRender?.(res)))
+        .catch((err) => console.warn("[shell] PDF render response failed:", err));
     },
     onNotificationsChanged: () => void useNotifications.getState().refresh(),
     onReminderTriggered: (item) => useNotifications.getState().handleTriggered(item),
@@ -144,49 +250,146 @@ function triggerFocusSync(client: MizeClient): void {
 
 export function subscribeShellRuntimeEvents(
   client: MizeClient,
-  onOpenAiNotifications: () => void
+  onOpenAiNotifications: () => void,
+  extra?: ShellRuntimeExtra
 ): (() => void) | undefined {
+  if (client.getPlatformInfo) {
+    void client
+      .getPlatformInfo()
+      .then((info) => {
+        setPlatformInfoOverride(info);
+      })
+      .catch(() => {
+        // Non-fatal; UA detection remains active.
+      });
+  }
+  if (typeof client.listPages === "function") {
+    void usePages.getState().refresh();
+  }
   if (client.getSyncState) {
     void useSync.getState().refresh();
   }
-  initShellNotifications(client, onOpenAiNotifications);
+  initShellNotifications(client, onOpenAiNotifications, { skipDrain: true });
   initShellTasks(client);
+  void drainMobileIntentsAndNotifications(client, onOpenAiNotifications, extra);
+
   const onPrepareClose = () => {
     void Promise.resolve(editorRemote.flushSave?.()).finally(() => {
       void client.signalCloseReady?.();
     });
   };
-  const unsubClient = client.subscribeEvents?.(
+  const unsubEvents = client.subscribeEvents?.(
     buildShellEventHandlers({ onOpenAiNotifications, onPrepareClose })
   );
-
-  const onFocus = () => triggerFocusSync(client);
-  const onVisibilityChange = () => {
-    if (typeof document !== "undefined" && document.visibilityState === "visible") {
-      triggerFocusSync(client);
-    }
-  };
 
   const hasWindowListeners =
     typeof window !== "undefined" && typeof window.addEventListener === "function";
   const hasDocListeners =
     typeof document !== "undefined" && typeof document.addEventListener === "function";
 
+  let hiddenSince = 0;
+  let backgroundSyncDispatched = false;
+  const flushAndSyncOnBackground = (label: string) => {
+    if (backgroundSyncDispatched) {
+      void editorRemote.flushSave?.();
+      return;
+    }
+    backgroundSyncDispatched = true;
+    void Promise.resolve(editorRemote.flushSave?.()).finally(() => {
+      if (getPlatformCapabilities().isMobile) {
+        void Promise.resolve(client.syncOnBackground?.(4000)).catch((err) => {
+          console.warn(label, err);
+        });
+      }
+    });
+  };
+  const onFocus = () => {
+    if (!getPlatformCapabilities().isMobile) {
+      triggerFocusSync(client);
+    }
+  };
+  const onVisibilityChange = () => {
+    if (typeof document === "undefined") return;
+    if (document.visibilityState === "hidden") {
+      hiddenSince = Date.now();
+      flushAndSyncOnBackground("[shell] Mobile background sync failed:");
+    } else if (document.visibilityState === "visible") {
+      backgroundSyncDispatched = false;
+      void drainMobileIntentsAndNotifications(client, onOpenAiNotifications, extra);
+      if (getPlatformCapabilities().isMobile) {
+        if (hiddenSince > 0 && Date.now() - hiddenSince > 60_000) {
+          void client
+            .getSettings?.()
+            .then((s) => {
+              if (s.mobile?.biometricLock) {
+                void lockMobileIfBiometricsReady(client);
+              }
+            })
+            .catch(() => {
+              // Optional biometric setting check on resume.
+            });
+        }
+        void Promise.resolve(client.syncOnResume?.(30)).catch((err) => {
+          console.warn("[shell] Mobile resume sync failed:", err);
+        });
+      } else {
+        triggerFocusSync(client);
+      }
+      hiddenSince = 0;
+    }
+  };
+
+  const onPageHide = () => {
+    flushAndSyncOnBackground("[shell] Mobile background sync on pagehide failed:");
+  };
+
+  const onAndroidIntent = () => {
+    void drainMobileIntentsAndNotifications(client, onOpenAiNotifications, extra);
+  };
+
   if (hasWindowListeners) {
     window.addEventListener("focus", onFocus);
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("mize:android-intent", onAndroidIntent);
   }
   if (hasDocListeners) {
     document.addEventListener("visibilitychange", onVisibilityChange);
   }
 
   return () => {
-    unsubClient?.();
+    unsubEvents?.();
     if (hasWindowListeners && typeof window.removeEventListener === "function") {
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("mize:android-intent", onAndroidIntent);
     }
     if (hasDocListeners && typeof document.removeEventListener === "function") {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     }
+  };
+}
+
+export function bindShellBackNavigation(opts: {
+  closeModalsIfOpen: () => boolean;
+  navigateBackToTree: () => boolean;
+}): () => void {
+  let hintTimer: ReturnType<typeof setTimeout> | null = null;
+  const unregModal = registerBackHandler(BACK_PRIORITY.MODAL, opts.closeModalsIfOpen);
+  const unregNav = registerBackHandler(BACK_PRIORITY.NAVIGATION, opts.navigateBackToTree);
+  const unregBridge = installAndroidBackBridge({
+    onExitHint: () => {
+      useMobileIntent.getState().setBackExitHintVisible(true);
+      if (hintTimer) clearTimeout(hintTimer);
+      hintTimer = setTimeout(() => {
+        useMobileIntent.getState().setBackExitHintVisible(false);
+      }, 2000);
+    },
+  });
+  return () => {
+    unregModal();
+    unregNav();
+    unregBridge();
+    if (hintTimer) clearTimeout(hintTimer);
   };
 }
 

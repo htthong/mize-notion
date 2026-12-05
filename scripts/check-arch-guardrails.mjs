@@ -234,12 +234,13 @@ export function stripRustTestSection(source) {
 }
 
 function resolveInternalImport(normFile, spec) {
-  if (spec.startsWith("@/")) {
-    return toPosix(spec.slice(2));
+  const cleanSpec = spec.split(/[?#]/, 1)[0];
+  if (cleanSpec.startsWith("@/")) {
+    return toPosix(cleanSpec.slice(2));
   }
-  if (spec.startsWith("./") || spec.startsWith("../")) {
+  if (cleanSpec.startsWith("./") || cleanSpec.startsWith("../")) {
     const dir = path.posix.dirname(normFile);
-    return path.posix.normalize(dir === "." ? spec : path.posix.join(dir, spec));
+    return path.posix.normalize(dir === "." ? cleanSpec : path.posix.join(dir, cleanSpec));
   }
   return null;
 }
@@ -299,7 +300,7 @@ export function extractDeclaredModuleSpecifiers(commentFreeLines, codeOnlyLines)
     }
   }
 
-  const dynRe = /\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)/g;
+  const dynRe = /\b(?:import|require)\s*\(\s*["'`]([^"'`$]+)["'`]\s*\)/g;
   for (const m of joinedCommentFree.matchAll(dynRe)) {
     const kwIdx = m.index ?? 0;
     if (!/^(?:import|require)\b/.test(joinedCodeOnly.slice(kwIdx))) continue;
@@ -351,7 +352,7 @@ export function checkFileContent(relPath, content, options = {}) {
         const resolved = resolveInternalImport(normPath, spec);
         if (
           resolved &&
-          /^src\/client\/(?:tauriClient|windowControls)(?:\.[cm]?tsx?)?$/.test(resolved)
+          /^src\/client\/(?:tauriClient|windowControls|platform)(?:\.[cm]?tsx?)?$/.test(resolved)
         ) {
           violations.push({
             rule: "fe-client-public-entry",
@@ -365,6 +366,7 @@ export function checkFileContent(relPath, content, options = {}) {
         }
       }
 
+      const sniffLines = new Set();
       for (let i = 0; i < rawLines.length; i += 1) {
         if (/\blocalStorage\b/.test(codeOnlyLines[i])) {
           violations.push({
@@ -374,6 +376,39 @@ export function checkFileContent(relPath, content, options = {}) {
             message: "Direct localStorage access in UI component — use readUiStorage/writeUiStorage from lib/ui-storage.ts",
           });
         }
+      }
+
+      const joinedCommentFree = commentFreeLines.join("\n");
+      const joinedCodeOnly = codeOnlyLines.join("\n");
+      const dotSniffRe = /\bnavigator\s*(?:\?\.|\.)\s*(?:userAgentData|userAgent|platform)\b/g;
+      for (const m of joinedCodeOnly.matchAll(dotSniffRe)) {
+        const line = lineNumberAt(joinedCodeOnly, m.index ?? 0);
+        if (sniffLines.has(line)) continue;
+        sniffLines.add(line);
+        violations.push({
+          rule: "ui-no-direct-platform-sniff",
+          file: normPath,
+          line,
+          message:
+            "Direct navigator userAgent/platform check in UI component — use getPlatformCapabilities() from '@/src/client'",
+        });
+      }
+
+      const bracketSniffRe =
+        /\bnavigator\s*(?:\?\.\s*)?\[\s*(?:"(?:userAgentData|userAgent|platform)"|'(?:userAgentData|userAgent|platform)'|`(?:userAgentData|userAgent|platform)`)\s*\]/g;
+      for (const m of joinedCommentFree.matchAll(bracketSniffRe)) {
+        const idx = m.index ?? 0;
+        if (!/^navigator\b/.test(joinedCodeOnly.slice(idx))) continue;
+        const line = lineNumberAt(joinedCommentFree, idx);
+        if (sniffLines.has(line)) continue;
+        sniffLines.add(line);
+        violations.push({
+          rule: "ui-no-direct-platform-sniff",
+          file: normPath,
+          line,
+          message:
+            "Direct navigator userAgent/platform check in UI component — use getPlatformCapabilities() from '@/src/client'",
+        });
       }
 
       if (internalRuntimeDeps.size > maxUiFanOut) {

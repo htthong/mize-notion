@@ -2,6 +2,12 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, ExternalLink, History, RotateCcw, X } from "lucide-react";
+import {
+  BACK_PRIORITY,
+  ESCAPE_PRIORITY,
+  registerBackHandler,
+  registerEscapeHandler,
+} from "@/lib/mobile/backStack";
 import { editorRemote } from "@/lib/editor/editorRemote";
 import {
   getMizeClient,
@@ -103,6 +109,12 @@ function openExternalCommitUrl(url: string): void {
   });
 }
 
+function formatErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) return err.message;
+  if (typeof err === "string" && err.trim()) return err;
+  return fallback;
+}
+
 function RetryErrorAlert({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
     <div
@@ -116,7 +128,7 @@ function RetryErrorAlert({ message, onRetry }: { message: string; onRetry: () =>
       <button
         type="button"
         onClick={onRetry}
-        className="rounded-md border border-rose-300/90 bg-white px-2.5 py-1 text-[11.5px] font-medium text-rose-800 transition hover:bg-rose-100/70 dark:border-rose-800/70 dark:bg-white/[0.06] dark:text-rose-200 dark:hover:bg-white/[0.12]"
+        className="min-h-[36px] rounded-md border border-rose-300/90 bg-white px-2.5 py-1 text-[11.5px] font-medium text-rose-800 transition hover:bg-rose-100/70 dark:border-rose-800/70 dark:bg-white/[0.06] dark:text-rose-200 dark:hover:bg-white/[0.12] sm:min-h-0"
       >
         Thử lại
       </button>
@@ -144,17 +156,31 @@ export function PageHistoryModal({ pageId, pageTitle, onClose, onRestored }: Pag
 
   const listSeqRef = useRef(0);
   const diffSeqRef = useRef(0);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const restoringRef = useRef(restoring);
+  restoringRef.current = restoring;
+  const confirmRestoreRef = useRef(confirmRestore);
+  confirmRestoreRef.current = confirmRestore;
 
   useEffect(() => {
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape" && !restoring) {
-        ev.preventDefault();
-        onClose();
+    const handleDismiss = () => {
+      if (restoringRef.current) return true;
+      if (confirmRestoreRef.current) {
+        setConfirmRestore(false);
+        setRestoreError(null);
+        return true;
       }
+      onCloseRef.current();
+      return true;
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [restoring, onClose]);
+    const unregEsc = registerEscapeHandler(ESCAPE_PRIORITY.HIGH_MODAL, handleDismiss);
+    const unregBack = registerBackHandler(BACK_PRIORITY.HIGH_MODAL, handleDismiss);
+    return () => {
+      unregEsc();
+      unregBack();
+    };
+  }, []);
 
   useEffect(() => {
     const seq = ++listSeqRef.current;
@@ -188,7 +214,7 @@ export function PageHistoryModal({ pageId, pageTitle, onClose, onRestored }: Pag
       })
       .catch((err) => {
         if (cancelled || seq !== listSeqRef.current) return;
-        setListError(err instanceof Error ? err.message : "Không tải được lịch sử phiên bản");
+        setListError(formatErrorMessage(err, "Không tải được lịch sử phiên bản"));
         setLoadingList(false);
       });
 
@@ -227,7 +253,7 @@ export function PageHistoryModal({ pageId, pageTitle, onClose, onRestored }: Pag
       })
       .catch((err) => {
         if (cancelled || seq !== diffSeqRef.current) return;
-        setDiffError(err instanceof Error ? err.message : "Không tải được nội dung phiên bản");
+        setDiffError(formatErrorMessage(err, "Không tải được nội dung phiên bản"));
         setLoadingDiff(false);
       });
 
@@ -251,9 +277,7 @@ export function PageHistoryModal({ pageId, pageTitle, onClose, onRestored }: Pag
       await performPageHistoryRestore(pageId, selectedCommit.commitSha, onRestored);
       onClose();
     } catch (err) {
-      setRestoreError(
-        err instanceof Error ? err.message : "Không thể khôi phục phiên bản này"
-      );
+      setRestoreError(formatErrorMessage(err, "Không thể khôi phục phiên bản này"));
     } finally {
       setRestoring(false);
     }
@@ -261,68 +285,70 @@ export function PageHistoryModal({ pageId, pageTitle, onClose, onRestored }: Pag
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+      className="safe-pt safe-pb safe-px fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px]"
       onClick={() => {
         if (!restoring) onClose();
       }}
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Lịch sử phiên bản"
-        onClick={(e) => e.stopPropagation()}
-        className="flex h-[82vh] max-h-[680px] w-full max-w-4xl animate-pop-in flex-col overflow-hidden rounded-2xl border border-zinc-200/90 bg-white shadow-popover dark:border-white/[0.1] dark:bg-[#18181b]"
-      >
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-200/70 px-5 py-3.5 dark:border-white/[0.08]">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <History className="h-4 w-4 shrink-0 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />
-            <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Lịch sử phiên bản</h2>
-              <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">
-                {pageTitle ? pageTitle : `Trang ${pageId}`}
-              </p>
+      <div className="flex h-full w-full items-center justify-center p-0 sm:p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Lịch sử phiên bản"
+          onClick={(e) => e.stopPropagation()}
+          className="flex h-full w-full max-w-4xl animate-pop-in flex-col overflow-hidden rounded-none border-0 bg-white shadow-popover dark:bg-[#18181b] sm:h-[min(100%,82dvh)] sm:max-h-[min(100%,680px)] sm:rounded-2xl sm:border sm:border-zinc-200/90 sm:dark:border-white/[0.1]"
+        >
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-200/70 px-4 py-3.5 dark:border-white/[0.08] sm:px-5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <History className="h-4 w-4 shrink-0 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Lịch sử phiên bản</h2>
+                <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">
+                  {pageTitle ? pageTitle : `Trang ${pageId}`}
+                </p>
+              </div>
             </div>
+            <button
+              type="button"
+              disabled={restoring}
+              onClick={onClose}
+              aria-label="Đóng lịch sử phiên bản"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100 sm:h-8 sm:w-8"
+            >
+              <X className="h-4 w-4" strokeWidth={1.75} />
+            </button>
           </div>
-          <button
-            type="button"
-            disabled={restoring}
-            onClick={onClose}
-            aria-label="Đóng lịch sử phiên bản"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
-          >
-            <X className="h-4 w-4" strokeWidth={1.75} />
-          </button>
-        </div>
 
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
-          <PageHistoryListPane
-            commits={commits}
-            selectedSha={selectedSha}
-            loadingList={loadingList}
-            listError={listError}
-            restoring={restoring}
-            onSelectSha={setSelectedSha}
-            onRetryList={() => setListReloadNonce((n) => n + 1)}
-          />
-          <PageHistoryInspector
-            selectedCommit={selectedCommit}
-            selectedDiff={selectedDiff}
-            loadingList={loadingList}
-            listError={listError}
-            loadingDiff={loadingDiff}
-            diffError={diffError}
-            viewMode={viewMode}
-            confirmRestore={confirmRestore}
-            restoring={restoring}
-            restoreError={restoreError}
-            hasUnsavedEditorChanges={hasUnsavedEditorChanges}
-            onChangeViewMode={setViewMode}
-            onRetryDiff={() => setDiffReloadNonce((n) => n + 1)}
-            onStartConfirm={() => { setRestoreError(null); setConfirmRestore(true); }}
-            onCancelConfirm={() => { setConfirmRestore(false); setRestoreError(null); }}
-            onConfirmRestore={() => void handleConfirmRestore()}
-            onClose={onClose}
-          />
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
+            <PageHistoryListPane
+              commits={commits}
+              selectedSha={selectedSha}
+              loadingList={loadingList}
+              listError={listError}
+              restoring={restoring}
+              onSelectSha={setSelectedSha}
+              onRetryList={() => setListReloadNonce((n) => n + 1)}
+            />
+            <PageHistoryInspector
+              selectedCommit={selectedCommit}
+              selectedDiff={selectedDiff}
+              loadingList={loadingList}
+              listError={listError}
+              loadingDiff={loadingDiff}
+              diffError={diffError}
+              viewMode={viewMode}
+              confirmRestore={confirmRestore}
+              restoring={restoring}
+              restoreError={restoreError}
+              hasUnsavedEditorChanges={hasUnsavedEditorChanges}
+              onChangeViewMode={setViewMode}
+              onRetryDiff={() => setDiffReloadNonce((n) => n + 1)}
+              onStartConfirm={() => { setRestoreError(null); setConfirmRestore(true); }}
+              onCancelConfirm={() => { setConfirmRestore(false); setRestoreError(null); }}
+              onConfirmRestore={() => void handleConfirmRestore()}
+              onClose={onClose}
+            />
+          </div>
         </div>
       </div>
     </div>
@@ -332,7 +358,7 @@ export function PageHistoryModal({ pageId, pageTitle, onClose, onRestored }: Pag
 export function PageHistoryListPane(props: PageHistoryListPaneProps) {
   const { commits, selectedSha, loadingList, listError, restoring, onSelectSha, onRetryList } = props;
   return (
-    <div className="flex min-h-0 w-full shrink-0 flex-col border-b border-zinc-200/70 bg-[#f7f7f5] dark:border-white/[0.08] dark:bg-[#121215] md:w-72 md:border-b-0 md:border-r">
+    <div className="flex max-h-[34%] min-h-0 w-full flex-col overflow-hidden border-b border-zinc-200/70 bg-[#f7f7f5] dark:border-white/[0.08] dark:bg-[#121215] md:max-h-none md:w-72 md:shrink-0 md:border-b-0 md:border-r">
       <div className="border-b border-zinc-200/60 px-3.5 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:border-white/[0.06] dark:text-zinc-500">
         Các mốc đã đồng bộ ({commits.length})
       </div>
@@ -387,7 +413,7 @@ export function PageHistoryListPane(props: PageHistoryListPaneProps) {
                       onClick={() => openExternalCommitUrl(commitUrl)}
                       title="Mở commit trên GitHub"
                       aria-label={`Mở commit ${entry.shortSha} trên GitHub`}
-                      className="mr-1.5 mt-2 flex h-6 w-6 shrink-0 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.06] hover:text-zinc-700 dark:hover:bg-white/[0.1] dark:hover:text-zinc-200"
+                      className="mr-1.5 mt-1.5 flex h-9 w-9 shrink-0 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.06] hover:text-zinc-700 dark:hover:bg-white/[0.1] dark:hover:text-zinc-200 md:mt-2 md:h-6 md:w-6"
                     >
                       <ExternalLink className="h-3 w-3" strokeWidth={1.75} />
                     </button>
@@ -405,7 +431,7 @@ export function PageHistoryListPane(props: PageHistoryListPaneProps) {
 export function PageHistoryDiffBody(props: PageHistoryDiffBodyProps) {
   const { selectedDiff, loadingDiff, diffError, viewMode, onRetryDiff } = props;
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+    <div className="grow px-4 py-4 sm:px-5 [@media(min-width:768px)_and_(min-height:600px)]:min-h-0 [@media(min-width:768px)_and_(min-height:600px)]:flex-1 [@media(min-width:768px)_and_(min-height:600px)]:overflow-y-auto">
       {loadingDiff && !selectedDiff ? (
         <div className="space-y-2">
           {[0, 1, 2, 3, 4].map((idx) => (
@@ -428,7 +454,7 @@ export function PageHistoryDiffBody(props: PageHistoryDiffBodyProps) {
                 Nội dung trang trùng khớp với bản hiện tại.
               </p>
             ) : (
-              <div className="overflow-auto rounded-xl border border-zinc-200 bg-white p-2 font-mono text-[11.5px] leading-relaxed dark:border-white/[0.08] dark:bg-zinc-950">
+              <div className="overflow-x-auto rounded-xl border border-zinc-200 bg-white p-2 font-mono text-[11.5px] leading-relaxed dark:border-white/[0.08] dark:bg-zinc-950">
                 {selectedDiff.diff.map((line, idx) => (
                   <div
                     key={idx}
@@ -468,7 +494,7 @@ export function PageHistoryFooter(props: PageHistoryFooterProps) {
   const { selectedCommit, loadingList, confirmRestore, restoring, restoreError, hasUnsavedEditorChanges } = props;
   if (!selectedCommit && !hasUnsavedEditorChanges) return null;
   return (
-    <div className="shrink-0 space-y-2.5 border-t border-zinc-200/70 bg-zinc-50/80 px-5 py-3 dark:border-white/[0.07] dark:bg-white/[0.02]">
+    <div className="shrink-0 space-y-2.5 border-t border-zinc-200/70 bg-zinc-50/80 px-4 py-3 dark:border-white/[0.07] dark:bg-white/[0.02] sm:px-5">
       {hasUnsavedEditorChanges && (
         <div
           role="status"
@@ -493,7 +519,7 @@ export function PageHistoryFooter(props: PageHistoryFooterProps) {
                   type="button"
                   disabled={restoring}
                   onClick={props.onCancelConfirm}
-                  className="rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-white/[0.06] dark:text-zinc-200 dark:hover:bg-white/[0.12]"
+                  className="min-h-[36px] rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-white/[0.06] dark:text-zinc-200 dark:hover:bg-white/[0.12] sm:min-h-0"
                 >
                   Hủy
                 </button>
@@ -501,7 +527,7 @@ export function PageHistoryFooter(props: PageHistoryFooterProps) {
                   type="button"
                   disabled={restoring}
                   onClick={props.onConfirmRestore}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white sm:min-h-0"
                 >
                   <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
                   {restoring ? "Đang khôi phục…" : "Xác nhận khôi phục"}
@@ -514,7 +540,7 @@ export function PageHistoryFooter(props: PageHistoryFooterProps) {
                 type="button"
                 disabled={restoring}
                 onClick={props.onClose}
-                className="rounded-lg border border-zinc-200/90 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+                className="min-h-[36px] rounded-lg border border-zinc-200/90 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08] sm:min-h-0"
               >
                 Đóng
               </button>
@@ -522,7 +548,7 @@ export function PageHistoryFooter(props: PageHistoryFooterProps) {
                 type="button"
                 disabled={!selectedCommit || restoring || loadingList}
                 onClick={props.onStartConfirm}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-zinc-900 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white sm:min-h-0"
               >
                 <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
                 Khôi phục phiên bản này
@@ -540,10 +566,10 @@ export function PageHistoryInspector(props: PageHistoryInspectorProps) {
   const commitUrl = selectedCommit?.htmlUrl;
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-white dark:bg-[#141416]">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-white dark:bg-[#141416] [@media(min-width:768px)_and_(min-height:600px)]:overflow-hidden">
       {selectedCommit ? (
         <>
-          <div className="shrink-0 space-y-2.5 border-b border-zinc-200/70 px-5 py-3.5 dark:border-white/[0.07]">
+          <div className="shrink-0 space-y-2.5 border-b border-zinc-200/70 px-4 py-3.5 dark:border-white/[0.07] sm:px-5">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -562,7 +588,7 @@ export function PageHistoryInspector(props: PageHistoryInspectorProps) {
                 <button
                   type="button"
                   onClick={() => openExternalCommitUrl(commitUrl)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-[11.5px] font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:bg-white/[0.05] dark:text-zinc-200 dark:hover:bg-white/[0.09]"
+                  className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-[11.5px] font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:bg-white/[0.05] dark:text-zinc-200 dark:hover:bg-white/[0.09] sm:min-h-0"
                 >
                   <ExternalLink className="h-3 w-3" strokeWidth={1.75} />
                   GitHub
@@ -584,7 +610,7 @@ export function PageHistoryInspector(props: PageHistoryInspectorProps) {
                       key={mode}
                       type="button"
                       onClick={() => onChangeViewMode(mode)}
-                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                      className={`min-h-[36px] rounded-md px-2.5 py-1 text-xs font-medium transition sm:min-h-0 ${
                         viewMode === mode
                           ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
                           : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"

@@ -97,6 +97,26 @@ pub fn is_synced_rel_path(rel_path: &str) -> bool {
     matches!(segs[0], "pages" | ".trash") && segs.len() >= 2
 }
 
+/// Returns `true` when `rel_path` points to a binary/media asset under
+/// `pages/<folder>/assets/...` or `.trash/<folder>/assets/...`.
+pub fn is_media_asset_rel_path(rel_path: &str) -> bool {
+    let norm = rel_path.replace('\\', "/");
+    let mut segs = norm.split('/');
+    let Some(area) = segs.next() else {
+        return false;
+    };
+    if area != "pages" && area != ".trash" {
+        return false;
+    }
+    let Some(folder) = segs.next() else {
+        return false;
+    };
+    let Some(sub) = segs.next() else {
+        return false;
+    };
+    !folder.is_empty() && sub == "assets" && segs.any(|s| !s.is_empty())
+}
+
 fn resolve_safe_rel_path(root: &Path, rel_path: &str) -> Result<PathBuf, DomainError> {
     if !is_synced_rel_path(rel_path) {
         return Err(DomainError::Validation(format!(
@@ -269,4 +289,21 @@ pub fn remove_file_and_prune(root: &Path, rel_path: &str) -> Result<(), DomainEr
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_media_asset_rel_path;
+
+    #[test]
+    fn media_asset_rel_path_matches_only_asset_subtrees() {
+        assert!(is_media_asset_rel_path("pages/note_ab12/assets/pic.webp"));
+        assert!(is_media_asset_rel_path("pages/note_ab12/assets/sub/pic.png"));
+        assert!(is_media_asset_rel_path(".trash/ab12_note/assets/cam.jpg"));
+        assert!(!is_media_asset_rel_path("pages/note_ab12/main.md"));
+        assert!(!is_media_asset_rel_path("pages/assets_ab12/main.md"));
+        assert!(!is_media_asset_rel_path("tasks/assets_t1.md"));
+        assert!(!is_media_asset_rel_path(".gitignore"));
+        assert!(!is_media_asset_rel_path("pages/note_ab12/assets/"));
+    }
 }

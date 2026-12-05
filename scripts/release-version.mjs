@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)$/;
 const STRICT_TAG_RE = /^v\d+\.\d+\.\d+$/;
 const DEFAULT_INSTALLER_NOTE =
-  "Bộ cài đặt tự động build từ nhánh `production` (Windows `.exe`/`.msi`, Linux `.AppImage`/`.deb`, macOS `.dmg`).";
+  "Bộ cài đặt tự động build từ nhánh `production` (Windows `.exe`/`.msi`, Linux `.AppImage`/`.deb`, macOS `.dmg`, Android `.apk`).";
 const DEFAULT_VERIFICATION_NOTE = [
   "### Xác minh bộ cài (Verification)",
   "",
@@ -45,6 +45,17 @@ export function parseSemver(raw) {
 
 export function formatSemver(parts) {
   return `${parts.major}.${parts.minor}.${parts.patch}`;
+}
+
+export function computeAndroidVersionCode(rawVersion) {
+  const parts = parseSemver(rawVersion);
+  if (parts.major === 0 && parts.minor === 0 && parts.patch === 0) {
+    throw new Error(`Version "${rawVersion}" cannot produce a positive Android versionCode.`);
+  }
+  if (parts.major > 2000 || parts.minor >= 1000 || parts.patch >= 1000) {
+    throw new Error(`Version "${rawVersion}" exceeds Android versionCode component bounds.`);
+  }
+  return parts.major * 1_000_000 + parts.minor * 1_000 + parts.patch;
 }
 
 export function compareSemver(a, b) {
@@ -213,6 +224,20 @@ export function applyVersionToFiles(rootDir, rawVersion) {
   fs.writeFileSync(cargoPath, nextCargo, "utf8");
   updated.push("Cargo.toml");
 
+  const androidConfPath = path.join(rootDir, "src-tauri", "tauri.android.conf.json");
+  if (fs.existsSync(androidConfPath)) {
+    const versionCode = computeAndroidVersionCode(version);
+    const androidConf = fs.readFileSync(androidConfPath, "utf8");
+    const nextAndroidConf = replaceOrThrow(
+      androidConf,
+      /^(\s*"versionCode":\s*)\d+/m,
+      `$1${versionCode}`,
+      "src-tauri/tauri.android.conf.json"
+    );
+    fs.writeFileSync(androidConfPath, nextAndroidConf, "utf8");
+    updated.push("src-tauri/tauri.android.conf.json");
+  }
+
   return { version, updated };
 }
 
@@ -316,8 +341,14 @@ function runCli() {
   throw new Error("Usage: node scripts/release-version.mjs [--resolve | --apply <version>]");
 }
 
-const isDirectEntry =
-  process.argv[1] && path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1]);
+const resolvedModulePath = path.resolve(fileURLToPath(import.meta.url));
+const resolvedArgPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
+const isDirectEntry = Boolean(
+  resolvedArgPath &&
+    (process.platform === "win32"
+      ? resolvedModulePath.toLowerCase() === resolvedArgPath.toLowerCase()
+      : resolvedModulePath === resolvedArgPath)
+);
 
 if (isDirectEntry) {
   runCli();

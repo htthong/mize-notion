@@ -15,7 +15,8 @@ use mize_domain::{
 use mize_sync_github::{
     build_sync_commit_message, git_blob_sha1, is_synced_rel_path, parse_device_poll_json,
     parse_device_poll_response, remove_file_and_prune, scan_local_workspace, RawDevicePoll,
-    SyncEngine, DEFAULT_GITIGNORE, MAX_NON_FAST_FORWARD_RETRIES,
+    SyncEngine, SyncOptions, DEFAULT_GITIGNORE, MAX_NON_FAST_FORWARD_RETRIES,
+    META_CACHE_REBUILD_PENDING,
 };
 
 #[derive(Default)]
@@ -65,8 +66,10 @@ struct RemoteInner {
     blobs: HashMap<String, Vec<u8>>,
     commit_parents: Vec<(Option<String>, String)>,
     non_fast_forward_remaining: usize,
+    bootstrap_then_nff_once: bool,
     push_attempts: usize,
     blob_delay_ms: u64,
+    blob_fetch_calls: usize,
     active_blob_fetches: usize,
     max_concurrent_blob_fetches: usize,
     fail_blob_sha: Option<String>,
@@ -97,6 +100,10 @@ impl FakeRemote {
         self.inner.lock().unwrap().non_fast_forward_remaining = count;
     }
 
+    fn set_bootstrap_then_nff_once(&self, enable: bool) {
+        self.inner.lock().unwrap().bootstrap_then_nff_once = enable;
+    }
+
     fn push_attempts(&self) -> usize {
         self.inner.lock().unwrap().push_attempts
     }
@@ -111,6 +118,10 @@ impl FakeRemote {
 
     fn max_concurrent_blob_fetches(&self) -> usize {
         self.inner.lock().unwrap().max_concurrent_blob_fetches
+    }
+
+    fn blob_fetch_calls(&self) -> usize {
+        self.inner.lock().unwrap().blob_fetch_calls
     }
 
     fn last_commit_message(&self) -> Option<String> {
@@ -155,6 +166,10 @@ impl FakeRemote {
         };
         st.branches.insert(branch.to_string(), head);
         st.commit_parents.push((Some(parent), commit_sha));
+    }
+
+    fn clear_branch(&self, branch: &str) {
+        self.inner.lock().unwrap().branches.remove(branch);
     }
 
     fn remote_file(&self, branch: &str, path: &str) -> Option<Vec<u8>> {
@@ -253,6 +268,7 @@ impl SyncRemote for FakeRemote {
     async fn fetch_blob(&self, _repo: &str, sha: &str) -> Result<Vec<u8>, DomainError> {
         let (delay_ms, should_fail) = {
             let mut st = self.inner.lock().unwrap();
+            st.blob_fetch_calls += 1;
             st.active_blob_fetches += 1;
             if st.active_blob_fetches > st.max_concurrent_blob_fetches {
                 st.max_concurrent_blob_fetches = st.active_blob_fetches;
@@ -288,6 +304,26 @@ impl SyncRemote for FakeRemote {
     ) -> Result<RemoteBranchHead, DomainError> {
         let mut st = self.inner.lock().unwrap();
         st.push_attempts += 1;
+        if parent.is_none() && st.bootstrap_then_nff_once {
+            st.bootstrap_then_nff_once = false;
+            let mut tree = BTreeMap::new();
+            let gi_sha = git_blob_sha1(".gitignore", DEFAULT_GITIGNORE);
+            st.blobs.insert(gi_sha.clone(), DEFAULT_GITIGNORE.to_vec());
+            tree.insert(".gitignore".to_string(), gi_sha);
+            st.commits += 1;
+            let commit_sha = format!("commit_{}", st.commits);
+            let tree_sha = format!("tree_{}", st.commits);
+            st.trees.insert(commit_sha.clone(), tree);
+            let head = RemoteBranchHead {
+                commit_sha: commit_sha.clone(),
+                tree_sha,
+            };
+            st.branches.insert(branch.to_string(), head);
+            st.commit_parents.push((None, commit_sha));
+            return Err(DomainError::NonFastForward(
+                "Simulated 422 after bootstrap".into(),
+            ));
+        }
         if st.non_fast_forward_remaining > 0 {
             st.non_fast_forward_remaining -= 1;
             return Err(DomainError::NonFastForward(
@@ -970,6 +1006,83 @@ async fn tasks_push_pull_and_duplicate_conflict_resolution() {
 }
 
 #[tokio::test]
+async fn skip_media_syncs_markdown_only_then_resumes_on_wifi() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let remote = Arc::new(FakeRemote::default());
+    let store = Arc::new(MemStore::default());
+    let engine = SyncEngine::new(remote.clone(), store.clone());
+
+    remote.seed_file("main", "pages/inbox_p1/main.md", b"# Remote Note\n");
+    remote.seed_file(
+        "main",
+        "pages/inbox_p1/assets/remote-img.webp",
+        b"REMOTE_WEBP_BYTES",
+    );
+
+    fs::create_dir_all(root.join("pages/local_p2/assets")).unwrap();
+    fs::write(root.join("pages/local_p2/main.md"), b"# Local Note\n").unwrap();
+    fs::write(
+        root.join("pages/local_p2/assets/local-cam.jpg"),
+        b"LOCAL_JPG_BYTES",
+    )
+    .unwrap();
+
+    // Metered 4G mode: skip_media = true -> pulls remote markdown & pushes local markdown, leaves media deferred.
+    let metered = engine
+        .sync_once_with_options(
+            root,
+            "user/notes",
+            "main",
+            SyncOptions {
+                allow_secrets: false,
+                skip_media: true,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(metered.state.status, SyncStatus::Dirty);
+    assert_eq!(metered.state.dirty_count, 1);
+    assert!(metered
+        .pulled_paths
+        .contains(&"pages/inbox_p1/main.md".to_string()));
+    assert!(metered
+        .pushed_paths
+        .contains(&"pages/local_p2/main.md".to_string()));
+    assert!(root.join("pages/inbox_p1/main.md").is_file());
+    assert!(!root.join("pages/inbox_p1/assets/remote-img.webp").exists());
+    assert!(remote.remote_file("main", "pages/local_p2/main.md").is_some());
+    assert!(remote
+        .remote_file("main", "pages/local_p2/assets/local-cam.jpg")
+        .is_none());
+
+    // Wi-Fi mode: skip_media = false -> both deferred media files sync cleanly.
+    let wifi = engine
+        .sync_once_with_options(
+            root,
+            "user/notes",
+            "main",
+            SyncOptions {
+                allow_secrets: false,
+                skip_media: false,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(wifi.state.status, SyncStatus::Idle);
+    assert_eq!(wifi.state.dirty_count, 0);
+    assert!(root.join("pages/inbox_p1/assets/remote-img.webp").is_file());
+    assert_eq!(
+        remote
+            .remote_file("main", "pages/local_p2/assets/local-cam.jpg")
+            .as_deref(),
+        Some(b"LOCAL_JPG_BYTES".as_slice())
+    );
+}
+
+#[tokio::test]
 async fn sync_once_retries_non_fast_forward_up_to_two_times_and_fails_on_third() {
     assert_eq!(MAX_NON_FAST_FORWARD_RETRIES, 2);
 
@@ -1176,4 +1289,413 @@ fn build_sync_commit_message_summarizes_pages_tasks_and_truncates() {
     let long_msg = build_sync_commit_message(&long_titles);
     assert!(long_msg.chars().count() <= 120);
     assert!(long_msg.starts_with("sync: update 3 pages ("));
+}
+
+#[tokio::test]
+async fn non_fast_forward_retry_preserves_pulled_paths() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let remote = FakeRemote::new_empty();
+    let store = Arc::new(MemStore::default());
+    let engine = SyncEngine::new(remote.clone(), store.clone());
+
+    remote.seed_file(
+        "main",
+        "pages/remote-note_r111/main.md",
+        page_md("r111", "Remote Note", "From remote").as_bytes(),
+    );
+    fs::create_dir_all(root.join("pages/local-note_l111")).unwrap();
+    fs::write(
+        root.join("pages/local-note_l111/main.md"),
+        page_md("l111", "Local Note", "From local"),
+    )
+    .unwrap();
+
+    remote.set_non_fast_forward_remaining(1);
+    let out = engine
+        .sync_once(root, "user/notes", "main", false)
+        .await
+        .unwrap();
+
+    assert_eq!(out.state.status, SyncStatus::Idle);
+    assert_eq!(remote.push_attempts(), 2);
+    assert!(out
+        .pulled_paths
+        .contains(&"pages/remote-note_r111/main.md".to_string()));
+    assert!(out
+        .pushed_paths
+        .contains(&"pages/local-note_l111/main.md".to_string()));
+    assert!(root.join("pages/remote-note_r111/main.md").is_file());
+}
+
+#[tokio::test]
+async fn skip_media_reconciles_identical_and_deleted_media_without_phantom_dirty() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let remote = FakeRemote::new_empty();
+    let store = Arc::new(MemStore::default());
+    let engine = SyncEngine::new(remote.clone(), store.clone());
+
+    // Identical media present on both remote and local, with no base_sha yet (fresh store)
+    let img_bytes = b"SAME_PNG_BYTES";
+    let img_path = "pages/shared_p111/assets/pic.png";
+    remote.seed_file("main", img_path, img_bytes);
+    fs::create_dir_all(root.join("pages/shared_p111/assets")).unwrap();
+    fs::write(root.join("pages/shared_p111/main.md"), b"# Shared\n").unwrap();
+    remote.seed_file("main", "pages/shared_p111/main.md", b"# Shared\n");
+    fs::write(root.join(img_path), img_bytes).unwrap();
+
+    // Both-deleted media: stale base_sha in store, absent on disk & remote
+    store
+        .upsert_file(&SyncFileRecord {
+            rel_path: "pages/shared_p111/assets/gone.png".to_string(),
+            base_blob_sha: Some("deadbeef".to_string()),
+            local_blob_sha: Some("deadbeef".to_string()),
+            last_synced_at: None,
+        })
+        .await
+        .unwrap();
+
+    let out = engine
+        .sync_once_with_options(
+            root,
+            "user/notes",
+            "main",
+            SyncOptions {
+                allow_secrets: false,
+                skip_media: true,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(out.state.status, SyncStatus::Idle);
+    assert_eq!(out.state.dirty_count, 0);
+    let stored_paths: Vec<String> = store
+        .list_files()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|f| f.rel_path)
+        .collect();
+    assert!(stored_paths.contains(&img_path.to_string()));
+    assert!(!stored_paths.contains(&"pages/shared_p111/assets/gone.png".to_string()));
+}
+
+#[tokio::test]
+async fn initial_empty_remote_with_existing_default_gitignore_bootstraps_and_clears_dirty() {
+    // Case A: Only local default .gitignore exists -> bootstrap remote & upsert .gitignore in store.
+    let dir_a = TempDir::new().unwrap();
+    let root_a = dir_a.path();
+    fs::write(root_a.join(".gitignore"), DEFAULT_GITIGNORE).unwrap();
+
+    let remote_a = FakeRemote::new_empty();
+    let store_a = Arc::new(MemStore::default());
+    let engine_a = SyncEngine::new(remote_a.clone(), store_a.clone());
+
+    let out_a = engine_a
+        .sync_once(root_a, "user/notes", "main", false)
+        .await
+        .unwrap();
+    assert_eq!(out_a.state.status, SyncStatus::Idle);
+    assert_eq!(out_a.state.dirty_count, 0);
+    assert!(out_a.pushed_paths.is_empty());
+    assert_eq!(
+        remote_a.remote_file("main", ".gitignore").as_deref(),
+        Some(DEFAULT_GITIGNORE)
+    );
+    assert_eq!(SyncEngine::count_dirty(root_a, store_a.as_ref()).await.unwrap(), 0);
+    assert!(store_a
+        .list_files()
+        .await
+        .unwrap()
+        .iter()
+        .any(|f| f.rel_path == ".gitignore"));
+
+    // Case B: Local default .gitignore + page -> both bootstrapped & clean.
+    let dir_b = TempDir::new().unwrap();
+    let root_b = dir_b.path();
+    fs::write(root_b.join(".gitignore"), DEFAULT_GITIGNORE).unwrap();
+    fs::create_dir_all(root_b.join("pages/note_p111")).unwrap();
+    fs::write(
+        root_b.join("pages/note_p111/main.md"),
+        page_md("p111", "Ghi chú đầu", "Nội dung"),
+    )
+    .unwrap();
+
+    let remote_b = FakeRemote::new_empty();
+    let store_b = Arc::new(MemStore::default());
+    let engine_b = SyncEngine::new(remote_b.clone(), store_b.clone());
+
+    let out_b = engine_b
+        .sync_once(root_b, "user/notes", "main", false)
+        .await
+        .unwrap();
+    assert_eq!(out_b.state.status, SyncStatus::Idle);
+    assert_eq!(out_b.state.dirty_count, 0);
+    assert_eq!(out_b.pushed_paths, vec!["pages/note_p111/main.md"]);
+    assert!(remote_b.remote_file("main", ".gitignore").is_some());
+    assert!(remote_b
+        .remote_file("main", "pages/note_p111/main.md")
+        .is_some());
+    assert_eq!(SyncEngine::count_dirty(root_b, store_b.as_ref()).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn blocked_secrets_returns_empty_conflicts_without_fetching_remote_blobs() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let remote = FakeRemote::new_empty();
+    let store = Arc::new(MemStore::default());
+    let engine = SyncEngine::new(remote.clone(), store.clone());
+
+    // Initial baseline sync for diverged page
+    remote.seed_file(
+        "main",
+        "pages/div_d111/main.md",
+        page_md("d111", "Diverged Note", "Base body").as_bytes(),
+    );
+    let init = engine.sync_once(root, "user/notes", "main", false).await.unwrap();
+    assert_eq!(init.state.status, SyncStatus::Idle);
+
+    // Diverge on both sides + add a remote-only page + add a local page containing a secret
+    remote.seed_file(
+        "main",
+        "pages/div_d111/main.md",
+        page_md("d111", "Diverged Note", "Remote edit").as_bytes(),
+    );
+    remote.seed_file(
+        "main",
+        "pages/rem_r333/main.md",
+        page_md("r333", "Remote Only", "Remote body").as_bytes(),
+    );
+    fs::write(
+        root.join("pages/div_d111/main.md"),
+        page_md("d111", "Diverged Note", "Local edit"),
+    )
+    .unwrap();
+    let fake_key = format!("sk-proj-{}", "SecretCheck1234567890abcd");
+    fs::create_dir_all(root.join("pages/key_k222")).unwrap();
+    fs::write(
+        root.join("pages/key_k222/main.md"),
+        page_md("k222", "Key Note", &format!("API_KEY={fake_key}")),
+    )
+    .unwrap();
+
+    let fetches_before = remote.blob_fetch_calls();
+    let blocked = engine.sync_once(root, "user/notes", "main", false).await.unwrap();
+
+    assert_eq!(blocked.state.status, SyncStatus::BlockedSecrets);
+    assert!(blocked.state.conflicts.is_empty());
+    assert!(!blocked.state.secret_warnings.is_empty());
+    assert_eq!(blocked.state.dirty_count, 2);
+    assert!(blocked.pulled_paths.is_empty());
+    assert!(blocked.pushed_paths.is_empty());
+    assert_eq!(remote.blob_fetch_calls(), fetches_before);
+}
+
+#[tokio::test]
+async fn initial_empty_remote_with_stale_base_shas_preserves_and_reuploads_local_files() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(root.join(".gitignore"), DEFAULT_GITIGNORE).unwrap();
+    fs::create_dir_all(root.join("pages/keep_k111")).unwrap();
+    fs::write(
+        root.join("pages/keep_k111/main.md"),
+        page_md("k111", "Keep Note", "Important local notes"),
+    )
+    .unwrap();
+
+    let remote = FakeRemote::new_empty();
+    let store = Arc::new(MemStore::default());
+    let engine = SyncEngine::new(remote.clone(), store.clone());
+
+    let first = engine.sync_once(root, "user/notes", "main", false).await.unwrap();
+    assert_eq!(first.state.status, SyncStatus::Idle);
+
+    // Simulate extra stale store record + deleted/recreated empty remote branch under the same repo & branch.
+    store
+        .upsert_file(&SyncFileRecord {
+            rel_path: "pages/ghost_g999/main.md".to_string(),
+            base_blob_sha: Some("deadbeef".to_string()),
+            local_blob_sha: Some("deadbeef".to_string()),
+            last_synced_at: None,
+        })
+        .await
+        .unwrap();
+    remote.clear_branch("main");
+
+    let second = engine.sync_once(root, "user/notes", "main", false).await.unwrap();
+    assert_eq!(second.state.status, SyncStatus::Idle);
+    assert_eq!(second.state.dirty_count, 0);
+    assert!(root.join("pages/keep_k111/main.md").is_file());
+    assert!(root.join(".gitignore").is_file());
+    assert!(remote.remote_file("main", "pages/keep_k111/main.md").is_some());
+    assert!(remote.remote_file("main", ".gitignore").is_some());
+    assert!(!store
+        .list_files()
+        .await
+        .unwrap()
+        .iter()
+        .any(|f| f.rel_path == "pages/ghost_g999/main.md"));
+    assert_eq!(SyncEngine::count_dirty(root, store.as_ref()).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn initial_empty_remote_push_failure_after_bootstrap_does_not_wipe_local_files() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(root.join(".gitignore"), DEFAULT_GITIGNORE).unwrap();
+    fs::create_dir_all(root.join("pages/keep_k111")).unwrap();
+    fs::write(
+        root.join("pages/keep_k111/main.md"),
+        page_md("k111", "Keep Note", "Critical user data"),
+    )
+    .unwrap();
+
+    let remote = FakeRemote::new_empty();
+    let store = Arc::new(MemStore::default());
+    let engine = SyncEngine::new(remote.clone(), store.clone());
+
+    let first = engine.sync_once(root, "user/notes", "main", false).await.unwrap();
+    assert_eq!(first.state.status, SyncStatus::Idle);
+
+    // Same repo/branch wiped remotely; bootstrap_branch creates .gitignore then fails 422 before commit completes.
+    remote.clear_branch("main");
+    remote.set_bootstrap_then_nff_once(true);
+
+    let second = engine.sync_once(root, "user/notes", "main", false).await.unwrap();
+    assert_eq!(second.state.status, SyncStatus::Idle);
+    assert!(remote.push_attempts() >= 3);
+    assert!(root.join("pages/keep_k111/main.md").is_file());
+    assert!(root.join(".gitignore").is_file());
+    assert!(remote.remote_file("main", "pages/keep_k111/main.md").is_some());
+    assert_eq!(SyncEngine::count_dirty(root, store.as_ref()).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn resolve_conflict_duplicate_fetch_failure_leaves_disk_and_pending_flag_clean() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(root.join(".gitignore"), DEFAULT_GITIGNORE).unwrap();
+    fs::create_dir_all(root.join("pages/trang-1_p111")).unwrap();
+    fs::write(
+        root.join("pages/trang-1_p111/main.md"),
+        page_md("p111", "Trang 1", "Base body"),
+    )
+    .unwrap();
+
+    let remote = FakeRemote::new_empty();
+    let store = Arc::new(MemStore::default());
+    let engine = SyncEngine::new(remote.clone(), store.clone());
+    engine.sync_once(root, "user/notes", "main", false).await.unwrap();
+
+    let remote_bytes = page_md("p111", "Trang 1", "Remote diverging body").into_bytes();
+    let remote_sha = git_blob_sha1("pages/trang-1_p111/main.md", &remote_bytes);
+    remote.seed_file("main", "pages/trang-1_p111/main.md", &remote_bytes);
+    fs::write(
+        root.join("pages/trang-1_p111/main.md"),
+        page_md("p111", "Trang 1", "Local draft must survive"),
+    )
+    .unwrap();
+
+    remote.set_fail_blob_sha(Some(remote_sha));
+    let err = engine
+        .resolve_conflict(
+            root,
+            "user/notes",
+            "main",
+            "pages/trang-1_p111/main.md",
+            SyncConflictResolution::Duplicate,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, DomainError::Network(_)));
+
+    assert!(fs::read_to_string(root.join("pages/trang-1_p111/main.md"))
+        .unwrap()
+        .contains("Local draft must survive"));
+    let dirs: Vec<String> = fs::read_dir(root.join("pages"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    assert_eq!(dirs, vec!["trang-1_p111".to_string()]);
+    assert_eq!(store.get_meta(META_CACHE_REBUILD_PENDING).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn resolve_conflict_reload_and_duplicate_set_rebuild_pending_and_repo_switch_preserves_it() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(root.join(".gitignore"), DEFAULT_GITIGNORE).unwrap();
+    fs::create_dir_all(root.join("pages/trang-1_p111")).unwrap();
+    fs::write(
+        root.join("pages/trang-1_p111/main.md"),
+        page_md("p111", "Trang 1", "Base body"),
+    )
+    .unwrap();
+
+    let remote = FakeRemote::new_empty();
+    let store = Arc::new(MemStore::default());
+    let engine = SyncEngine::new(remote.clone(), store.clone());
+    engine.sync_once(root, "user/notes", "main", false).await.unwrap();
+
+    // 1. Reload sets META_CACHE_REBUILD_PENDING = "1".
+    remote.seed_file(
+        "main",
+        "pages/trang-1_p111/main.md",
+        page_md("p111", "Trang 1", "Remote v2").as_bytes(),
+    );
+    engine
+        .resolve_conflict(
+            root,
+            "user/notes",
+            "main",
+            "pages/trang-1_p111/main.md",
+            SyncConflictResolution::Reload,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.get_meta(META_CACHE_REBUILD_PENDING).await.unwrap().as_deref(),
+        Some("1")
+    );
+
+    // 2. Duplicate also sets META_CACHE_REBUILD_PENDING = "1".
+    store.set_meta(META_CACHE_REBUILD_PENDING, "0").await.unwrap();
+    remote.seed_file(
+        "main",
+        "pages/trang-1_p111/main.md",
+        page_md("p111", "Trang 1", "Remote v3").as_bytes(),
+    );
+    fs::write(
+        root.join("pages/trang-1_p111/main.md"),
+        page_md("p111", "Trang 1", "Local edit"),
+    )
+    .unwrap();
+    engine
+        .resolve_conflict(
+            root,
+            "user/notes",
+            "main",
+            "pages/trang-1_p111/main.md",
+            SyncConflictResolution::Duplicate,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.get_meta(META_CACHE_REBUILD_PENDING).await.unwrap().as_deref(),
+        Some("1")
+    );
+
+    // 3. Switching repo/branch clears sync state but preserves META_CACHE_REBUILD_PENDING = "1".
+    engine
+        .sync_once(root, "user/other-repo", "main", false)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.get_meta(META_CACHE_REBUILD_PENDING).await.unwrap().as_deref(),
+        Some("1")
+    );
 }

@@ -649,6 +649,12 @@ describe("BL-03 sync triggers", () => {
     expect(useSync.getState().secretModalOpen).toBe(true);
     expect(resetCloseHold).not.toHaveBeenCalled();
 
+    const transientSyncingHtml = renderToStaticMarkup(
+      createElement(SyncSecretWarningModal)
+    );
+    expect(transientSyncingHtml).toContain("Thoát luôn, xử lý sau");
+    expect(transientSyncingHtml).toContain("Đang đồng bộ lên GitHub");
+
     // 3. Transient failure statuses ("error" and "offline") with empty arrays MUST NOT clear hold or close modal
     handlers.onSyncStatus?.(
       makeSyncState({
@@ -662,6 +668,15 @@ describe("BL-03 sync triggers", () => {
     expect(useSync.getState().closeBlockedReason).toBe("secrets");
     expect(useSync.getState().secretModalOpen).toBe(true);
     expect(resetCloseHold).not.toHaveBeenCalled();
+
+    const transientErrorHtml = renderToStaticMarkup(
+      createElement(SyncSecretWarningModal)
+    );
+    expect(transientErrorHtml).toContain("Thoát luôn, xử lý sau");
+    expect(transientErrorHtml).toContain("GitHub 500");
+    expect(transientErrorHtml).not.toContain(
+      "Tất cả các trang có cảnh báo đã được chuyển sang chế độ chỉ lưu máy"
+    );
 
     handlers.onSyncStatus?.(
       makeSyncState({
@@ -720,5 +735,123 @@ describe("BL-03 sync triggers", () => {
     expect(useSync.getState().closeBlockedReason).toBeNull();
     expect(useSync.getState().conflictModalOpen).toBe(false);
     expect(resetCloseHold).toHaveBeenCalledTimes(3);
+  });
+
+  it("preserves secretModalOpen & closeBlocked when syncNow(true) resolves offline and renders empty SyncConflictModal fallbacks", async () => {
+    const resetCloseHold = vi.fn(async () => {});
+    const handlers = buildShellEventHandlers();
+    const offlineState = makeSyncState({
+      status: "offline",
+      conflicts: [],
+      secretWarnings: [],
+      lastError: "Offline",
+    });
+    const syncNow = vi.fn(async () => offlineState);
+
+    setMizeClient({
+      ...tauriClient,
+      resetCloseHold,
+      syncNow,
+    });
+
+    handlers.onSyncStatus?.(
+      makeSyncState({
+        status: "blockedSecrets",
+        conflicts: [],
+        secretWarnings: [makeSecretFinding()],
+      })
+    );
+    handlers.onSyncCloseBlocked?.({ reason: "secrets" });
+    expect(useSync.getState().secretModalOpen).toBe(true);
+    expect(useSync.getState().closeBlocked).toBe(true);
+
+    await useSync.getState().syncNow(true);
+    expect(useSync.getState().secretModalOpen).toBe(true);
+    expect(useSync.getState().closeBlocked).toBe(true);
+    expect(resetCloseHold).not.toHaveBeenCalled();
+
+    useSync.setState({
+      conflictModalOpen: true,
+      closeBlocked: true,
+      closeBlockedReason: "conflict",
+      state: makeSyncState({
+        status: "syncing",
+        conflicts: [],
+        secretWarnings: [],
+      }),
+    });
+    const syncingConflictHtml = renderToStaticMarkup(createElement(SyncConflictModal));
+    expect(syncingConflictHtml).toContain("Đang đồng bộ lên GitHub");
+    expect(syncingConflictHtml).not.toContain("0 tệp");
+
+    useSync.setState({
+      conflictModalOpen: true,
+      closeBlocked: true,
+      closeBlockedReason: "conflict",
+      state: offlineState,
+    });
+    const offlineConflictHtml = renderToStaticMarkup(createElement(SyncConflictModal));
+    expect(offlineConflictHtml).toContain("Thử đồng bộ lại");
+    expect(offlineConflictHtml).not.toContain("0 tệp");
+
+    useSync.setState({
+      secretModalOpen: true,
+      closeBlocked: true,
+      closeBlockedReason: "secrets",
+      state: offlineState,
+    });
+    const offlineSecretHtml = renderToStaticMarkup(createElement(SyncSecretWarningModal));
+    expect(offlineSecretHtml).toContain("Thử đồng bộ lại");
+    expect(offlineSecretHtml).toContain("Vẫn đồng bộ (bỏ qua cảnh báo)");
+  });
+
+  it("preserves string IPC rejection messages in useSync error state", async () => {
+    setMizeClient({
+      ...tauriClient,
+      syncNow: vi.fn(async () => Promise.reject("GitHub 401: Bad credentials")),
+    });
+    await useSync.getState().syncNow(false);
+    expect(useSync.getState().busy).toBe(false);
+    expect(useSync.getState().error).toBe("GitHub 401: Bad credentials");
+  });
+
+  it("keeps force-sync action visible when SyncSecretWarningModal contains non-page findings", () => {
+    useSync.setState({
+      secretModalOpen: true,
+      busy: false,
+      state: makeSyncState({
+        status: "blockedSecrets",
+        conflicts: [],
+        secretWarnings: [
+          {
+            path: "tasks/demo_t1.md",
+            title: "Task chứa token",
+            kind: "GitHub Token",
+            maskedMatch: "ghp_****1234",
+            line: 6,
+          },
+        ],
+      }),
+    });
+    const html = renderToStaticMarkup(createElement(SyncSecretWarningModal));
+    expect(html).toContain("Vẫn đồng bộ (bỏ qua cảnh báo)");
+    expect(html).toContain("Task chứa token");
+  });
+
+  it("keeps SyncSecretWarningModal visible with retry CTA when pre-flight sync fails after excluding all pages", () => {
+    useSync.setState({
+      secretModalOpen: true,
+      busy: false,
+      error: "Chưa cấu hình GitHub token",
+      state: makeSyncState({
+        status: "dirty",
+        dirtyCount: 1,
+        conflicts: [],
+        secretWarnings: [],
+      }),
+    });
+    const html = renderToStaticMarkup(createElement(SyncSecretWarningModal));
+    expect(html).toContain("Chưa cấu hình GitHub token");
+    expect(html).toContain("Thử đồng bộ lại");
   });
 });

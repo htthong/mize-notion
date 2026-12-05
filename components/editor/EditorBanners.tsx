@@ -1,6 +1,13 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { AlertTriangle, ArrowRight, ArrowUpRight, ChevronRight, LayoutTemplate, Link2, X } from "lucide-react";
+import {
+  BACK_PRIORITY,
+  ESCAPE_PRIORITY,
+  registerBackHandler,
+  registerEscapeHandler,
+} from "@/lib/mobile/backStack";
 import type { PageMeta } from "@/lib/pages/types";
 import type { BuiltinTemplate } from "@/src/client";
 import { PageIcon } from "../PageIcon";
@@ -90,7 +97,7 @@ export function QuickTemplateStarter({
             disabled={applyingTemplate}
             title={tpl.tagline}
             onClick={() => onQuickApply(tpl)}
-            className="group inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-indigo-400/60 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-50 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:border-indigo-400/50 dark:hover:bg-white/[0.08]"
+            className="group inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-zinc-400 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-50 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:border-white/25 dark:hover:bg-white/[0.08]"
           >
             <PageIcon
               icon={tpl.icon}
@@ -110,7 +117,7 @@ export function QuickTemplateStarter({
                 currentTitle,
               })
             }
-            className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-zinc-300 bg-transparent px-2.5 py-1.5 text-xs font-medium text-indigo-600 transition hover:border-indigo-400 hover:bg-indigo-50/50 disabled:opacity-50 dark:border-white/[0.14] dark:text-indigo-400 dark:hover:bg-indigo-950/30"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-zinc-300 bg-transparent px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-zinc-500 hover:bg-zinc-100/70 disabled:opacity-50 dark:border-white/[0.14] dark:text-zinc-300 dark:hover:border-white/30 dark:hover:bg-white/[0.06]"
           >
             <LayoutTemplate className="h-3.5 w-3.5" strokeWidth={1.75} />
             <span>Tất cả mẫu ({builtinTemplates.length + customTemplateCount})…</span>
@@ -177,13 +184,13 @@ export function TitleNoticeBanner({ onApply }: { onApply: () => void }) {
   return (
     <div
       role="status"
-      className="mt-3 flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-200"
+      className="mt-3 flex items-center gap-2 rounded-lg border border-zinc-200/90 bg-zinc-50 px-3 py-1.5 text-xs text-zinc-700 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200"
     >
       <span>Tiêu đề đã đổi — </span>
       <button
         type="button"
         onClick={onApply}
-        className="shrink-0 rounded-md border border-indigo-300 px-2 py-0.5 font-medium transition hover:bg-indigo-100 dark:border-indigo-800 dark:hover:bg-indigo-900/60"
+        className="shrink-0 rounded-md border border-zinc-300 px-2 py-0.5 font-medium transition hover:bg-zinc-200/70 dark:border-white/20 dark:hover:bg-white/[0.08]"
       >
         Tải lại
       </button>
@@ -294,8 +301,8 @@ export function EditorToast({
       role={toast.kind === "info" ? "status" : "alert"}
       className={
         toast.kind === "error"
-          ? "fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 animate-fade-up items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700 shadow-popover dark:border-red-900 dark:bg-red-950 dark:text-red-200"
-          : "fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 animate-fade-up items-center gap-3 rounded-xl border border-zinc-200/90 bg-white px-4 py-2 text-xs text-zinc-800 shadow-popover dark:border-white/[0.1] dark:bg-[#1b1b1f] dark:text-zinc-100"
+          ? "fixed bottom-20 left-1/2 z-50 flex -translate-x-1/2 animate-fade-up items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700 shadow-popover dark:border-red-900 dark:bg-red-950 dark:text-red-200 sm:bottom-6"
+          : "fixed bottom-20 left-1/2 z-50 flex -translate-x-1/2 animate-fade-up items-center gap-3 rounded-xl border border-zinc-200/90 bg-white px-4 py-2 text-xs text-zinc-800 shadow-popover dark:border-white/[0.1] dark:bg-[#1b1b1f] dark:text-zinc-100 sm:bottom-6"
       }
     >
       <span>{toast.message}</span>
@@ -320,6 +327,29 @@ export function EditorToast({
   );
 }
 
+function useBannerModalDismiss(
+  onDismiss: () => void,
+  escapePriority: number = ESCAPE_PRIORITY.MODAL,
+  backPriority: number = BACK_PRIORITY.MODAL
+) {
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+  useEffect(() => {
+    const unregEsc = registerEscapeHandler(escapePriority, () => {
+      onDismissRef.current();
+      return true;
+    });
+    const unregBack = registerBackHandler(backPriority, () => {
+      onDismissRef.current();
+      return true;
+    });
+    return () => {
+      unregEsc();
+      unregBack();
+    };
+  }, [escapePriority, backPriority]);
+}
+
 export function PendingAiModal({
   onKeepMine,
   onApplyAi,
@@ -327,15 +357,14 @@ export function PendingAiModal({
   onKeepMine: () => void;
   onApplyAi: () => void;
 }) {
+  useBannerModalDismiss(onKeepMine, ESCAPE_PRIORITY.CARD, BACK_PRIORITY.CARD);
+
   return (
     <div
       role="alertdialog"
       aria-modal="true"
       aria-label="Xác nhận áp dụng nội dung AI"
-      onKeyDown={(e) => {
-        if (e.key === "Escape") onKeepMine();
-      }}
-      className="fixed bottom-20 left-1/2 z-50 w-full max-w-md -translate-x-1/2 animate-fade-up rounded-2xl border border-amber-200 bg-white p-4 shadow-popover dark:border-amber-900/60 dark:bg-[#1a1a1e]"
+      className="fixed bottom-20 left-1/2 z-20 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 animate-fade-up rounded-2xl border border-amber-200 bg-white p-4 shadow-popover dark:border-amber-900/60 dark:bg-[#1a1a1e]"
     >
       <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">AI đã cập nhật nội dung</p>
       <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
@@ -371,9 +400,11 @@ export function CardDeleteModal({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  useBannerModalDismiss(onCancel);
+
   return (
     <div
-      className="fixed inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px]"
+      className="safe-pt safe-pb safe-px fixed inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px]"
       onClick={onCancel}
     >
       <div
@@ -381,9 +412,6 @@ export function CardDeleteModal({
         aria-modal="true"
         aria-label={`Xóa trang ${targetTitle}`}
         onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") onCancel();
-        }}
         className="mx-4 w-full max-w-sm animate-pop-in rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#1a1a1e]"
       >
         <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">

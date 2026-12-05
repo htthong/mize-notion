@@ -12,6 +12,8 @@ import { SettingsDialog, type SettingsTab } from "../SettingsDialog";
 import { SyncConflictModal } from "../SyncConflictModal";
 import { SyncSecretWarningModal } from "../SyncSecretWarningModal";
 import type { TemplatePickerRequest } from "../TemplatePickerModal";
+import { MobileBiometricGate } from "./MobileBiometricGate";
+import { ShareIntentSheet } from "./ShareIntentSheet";
 import type { MobileTab, ViewportMode } from "./shellLifecycle";
 
 const LazyPageHistoryModal = lazy(() =>
@@ -102,12 +104,12 @@ export function ShellOverlays({
           onOpenTemplates={onOpenTemplates}
           onOpenToday={() => {
             useWorkspaceView.getState().openToday();
-            if (viewport === "mobile") onSetMobileTab("page");
+            if (viewport === "mobile") onSetMobileTab("tasks");
             if (viewport === "tablet") onCloseDrawer();
           }}
           onOpenCalendar={() => {
             useWorkspaceView.getState().openCalendar();
-            if (viewport === "mobile") onSetMobileTab("page");
+            if (viewport === "mobile") onSetMobileTab("tasks");
             if (viewport === "tablet") onCloseDrawer();
           }}
           onOpenSettings={onOpenSettings}
@@ -161,6 +163,12 @@ export function ShellOverlays({
           />
         </Suspense>
       )}
+      <ShareIntentSheet
+        onSelectPage={onSelectPage}
+        onSetMobileTab={onSetMobileTab}
+        onRefreshPages={onRefreshPages}
+      />
+      <MobileBiometricGate />
     </>
   );
 }

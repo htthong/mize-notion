@@ -1,8 +1,12 @@
+#[cfg(any(desktop, test))]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(any(desktop, test))]
 use std::sync::Mutex;
 use std::time::Duration;
 
-use tauri::{Manager, State};
+#[cfg(desktop)]
+use tauri::Manager;
+use tauri::{AppHandle, State};
 
 use mize_domain::{
     ConflictDiffView, DeviceFlowPollResult, DeviceFlowStart, GithubRepoSummary, GithubUserProfile,
@@ -10,7 +14,9 @@ use mize_domain::{
     SyncState,
 };
 
-use super::{err_str, ClosePhase, DesktopState};
+#[cfg(any(desktop, test))]
+use super::ClosePhase;
+use super::{err_str, DesktopState};
 
 #[tauri::command]
 pub async fn sync_get_state(state: State<'_, DesktopState>) -> Result<SyncState, String> {
@@ -21,12 +27,42 @@ pub async fn sync_get_state(state: State<'_, DesktopState>) -> Result<SyncState,
 pub async fn sync_now(
     state: State<'_, DesktopState>,
     allow_secrets: Option<bool>,
+    force_media: Option<bool>,
 ) -> Result<SyncState, String> {
+    let skip_media = if force_media.unwrap_or(false) {
+        false
+    } else {
+        state.app.should_skip_media_auto().await
+    };
     state
         .app
-        .sync_now(allow_secrets.unwrap_or(false))
+        .sync_now_with_options(allow_secrets.unwrap_or(false), skip_media)
         .await
         .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn sync_on_resume(
+    state: State<'_, DesktopState>,
+    min_interval_sec: Option<u64>,
+) -> Result<SyncState, String> {
+    let secs = min_interval_sec.unwrap_or(30).clamp(5, 3600);
+    Ok(state
+        .app
+        .sync_on_resume_auto(Duration::from_secs(secs))
+        .await)
+}
+
+#[tauri::command]
+pub async fn sync_on_background(
+    state: State<'_, DesktopState>,
+    timeout_ms: Option<u64>,
+) -> Result<SyncState, String> {
+    let ms = timeout_ms.unwrap_or(4000).clamp(500, 15_000);
+    Ok(state
+        .app
+        .sync_before_background_auto(Duration::from_millis(ms))
+        .await)
 }
 
 #[tauri::command]
@@ -191,6 +227,7 @@ pub async fn sync_restore_page_version(
         .map_err(err_str)
 }
 
+#[cfg(any(desktop, test))]
 pub(crate) fn reset_close_hold_if_needed(close_phase: &Mutex<ClosePhase>, quitting: &AtomicBool) {
     let mut phase = close_phase.lock().unwrap_or_else(|e| e.into_inner());
     if *phase == ClosePhase::HoldOnce {
@@ -200,22 +237,31 @@ pub(crate) fn reset_close_hold_if_needed(close_phase: &Mutex<ClosePhase>, quitti
 }
 
 #[tauri::command]
-pub fn app_force_close(app: tauri::AppHandle, state: State<'_, DesktopState>) {
-    state.quitting.store(true, Ordering::SeqCst);
-    state.reopen_after_close.store(false, Ordering::SeqCst);
-    state.closing_main_window.store(false, Ordering::SeqCst);
-    *state
-        .close_phase
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = ClosePhase::ForceClose;
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.destroy();
+pub fn app_force_close(
+    #[cfg_attr(mobile, allow(unused_variables))] app: AppHandle,
+    #[cfg_attr(mobile, allow(unused_variables))] state: State<'_, DesktopState>,
+) {
+    #[cfg(desktop)]
+    {
+        state.quitting.store(true, Ordering::SeqCst);
+        state.reopen_after_close.store(false, Ordering::SeqCst);
+        state.closing_main_window.store(false, Ordering::SeqCst);
+        *state
+            .close_phase
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = ClosePhase::ForceClose;
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.destroy();
+        }
+        app.exit(0);
     }
-    app.exit(0);
 }
 
 #[tauri::command]
-pub fn app_reset_close_hold(state: State<'_, DesktopState>) {
+pub fn app_reset_close_hold(
+    #[cfg_attr(mobile, allow(unused_variables))] state: State<'_, DesktopState>,
+) {
+    #[cfg(desktop)]
     reset_close_hold_if_needed(&state.close_phase, &state.quitting);
 }
 

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mize_shortcut_quick_note_short">Ghi nhanh</string>
+    <string name="mize_shortcut_quick_note_long">Ghi chú nhanh</string>
+    <string name="mize_shortcut_today_short">Việc hôm nay</string>
+    <string name="mize_shortcut_today_long">Xem việc hôm nay</string>
+    <string name="mize_shortcut_ai_short">Hỏi Mize AI</string>
+    <string name="mize_shortcut_ai_long">Mở trợ lý Mize AI</string>
+    <string name="mize_widget_description">Danh sách việc cần làm hôm nay từ Mize-Notion</string>
+</resources>

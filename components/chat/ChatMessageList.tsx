@@ -128,10 +128,20 @@ export function ChatMessageList({
   };
 
   const copyPartText = (key: string, text: string) => {
-    void navigator.clipboard.writeText(text).then(() => {
-      setCopiedKey(key);
-      window.setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1500);
-    });
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      onOpError("Thiết bị không hỗ trợ sao chép tự động vào clipboard.");
+      return;
+    }
+    void navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopiedKey(key);
+        window.setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1500);
+      })
+      .catch((err) => {
+        console.warn("[ChatMessageList] Clipboard copy failed:", err);
+        onOpError("Không thể sao chép vào clipboard.");
+      });
   };
 
   async function undoUpdate(pageId: string, prevBody: string, toolCallId: string) {

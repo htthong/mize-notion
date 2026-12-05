@@ -1,7 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarDays, Crop, History, LayoutTemplate, Moon, Plus, Search, Settings, Sparkles, Sun } from "lucide-react";
+import {
+  BACK_PRIORITY,
+  ESCAPE_PRIORITY,
+  registerBackHandler,
+  registerEscapeHandler,
+} from "@/lib/mobile/backStack";
 import { getMizeClient, type FullTextHit } from "@/src/client";
 import { recentPages } from "@/lib/pages/selectors";
 import { usePages } from "@/store/usePages";
@@ -45,12 +51,12 @@ type PaletteItem =
     };
 
 function ActionGlyph({ kind }: { kind: ActionIconKind }) {
-  if (kind === "plus") return <Plus className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
+  if (kind === "plus") return <Plus className="h-4 w-4 text-zinc-700 dark:text-zinc-200" strokeWidth={1.75} />;
   if (kind === "template") return <LayoutTemplate className="h-4 w-4 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />;
-  if (kind === "ai") return <Sparkles className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
-  if (kind === "capture") return <Crop className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
+  if (kind === "ai") return <Sparkles className="h-4 w-4 text-zinc-700 dark:text-zinc-200" strokeWidth={1.75} />;
+  if (kind === "capture") return <Crop className="h-4 w-4 text-zinc-700 dark:text-zinc-200" strokeWidth={1.75} />;
   if (kind === "today") return <Sun className="h-4 w-4 text-amber-500" strokeWidth={1.75} />;
-  if (kind === "calendar") return <CalendarDays className="h-4 w-4 text-indigo-500" strokeWidth={1.75} />;
+  if (kind === "calendar") return <CalendarDays className="h-4 w-4 text-zinc-700 dark:text-zinc-200" strokeWidth={1.75} />;
   if (kind === "history") return <History className="h-4 w-4 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />;
   if (kind === "theme") return <Moon className="h-4 w-4 text-zinc-400" strokeWidth={1.75} />;
   return <Settings className="h-4 w-4 text-zinc-400" strokeWidth={1.75} />;
@@ -82,6 +88,23 @@ export function CommandPalette({
   const [hits, setHits] = useState<FullTextHit[]>([]);
   const [searching, setSearching] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    const unregEsc = registerEscapeHandler(ESCAPE_PRIORITY.HIGH_MODAL, () => {
+      onCloseRef.current();
+      return true;
+    });
+    const unregBack = registerBackHandler(BACK_PRIORITY.HIGH_MODAL, () => {
+      onCloseRef.current();
+      return true;
+    });
+    return () => {
+      unregEsc();
+      unregBack();
+    };
+  }, []);
 
   useEffect(() => {
     const trimmed = q.trim();
@@ -101,7 +124,8 @@ export function CommandPalette({
             setSearching(false);
           }
         })
-        .catch(() => {
+        .catch((err) => {
+          console.warn("[CommandPalette] searchContent failed:", err);
           if (!cancelled) {
             setHits([]);
             setSearching(false);
@@ -339,29 +363,30 @@ export function CommandPalette({
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex items-start justify-center bg-black/40 pt-[12vh] backdrop-blur-[3px]" onClick={onClose}>
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Tìm nhanh trang và lệnh"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.preventDefault();
-            onClose();
-          } else if (e.key === "ArrowDown") {
-            e.preventDefault();
-            setActiveIdx((i) => (items.length ? (i + 1) % items.length : 0));
-          } else if (e.key === "ArrowUp") {
-            e.preventDefault();
-            setActiveIdx((i) => (items.length ? (i - 1 + items.length) % items.length : 0));
-          } else if (e.key === "Enter") {
-            e.preventDefault();
-            execute(items[activeIdx]);
-          }
-        }}
-        className="mx-4 flex max-h-[70vh] w-full max-w-xl animate-pop-in flex-col overflow-hidden rounded-2xl border border-zinc-200/90 bg-white shadow-popover dark:border-white/[0.1] dark:bg-[#18181b]"
-      >
+    <div
+      className="safe-pt safe-pb safe-px fixed inset-0 z-40 bg-black/40 backdrop-blur-[3px]"
+      onClick={onClose}
+    >
+      <div className="flex h-full w-full items-start justify-center pt-[12dvh]">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Tìm nhanh trang và lệnh"
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setActiveIdx((i) => (items.length ? (i + 1) % items.length : 0));
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              setActiveIdx((i) => (items.length ? (i - 1 + items.length) % items.length : 0));
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              execute(items[activeIdx]);
+            }
+          }}
+          className="mx-4 flex max-h-[70dvh] w-full max-w-xl animate-pop-in flex-col overflow-hidden rounded-2xl border border-zinc-200/90 bg-white shadow-popover dark:border-white/[0.1] dark:bg-[#18181b]"
+        >
         <div className="flex items-center gap-2.5 border-b border-zinc-200/70 px-4 py-3 dark:border-white/[0.08]">
           <Search className="h-4 w-4 shrink-0 text-zinc-400" strokeWidth={1.75} />
           <input
@@ -370,12 +395,20 @@ export function CommandPalette({
             onChange={(e) => setQ(e.target.value)}
             placeholder="Tìm tiêu đề, nội dung trang hoặc lệnh…"
             aria-label="Tìm kiếm toàn văn"
-            className="min-w-0 flex-1 bg-transparent text-sm text-zinc-900 outline-none placeholder:text-zinc-400 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+            className="min-w-0 flex-1 bg-transparent text-base text-zinc-900 outline-none placeholder:text-zinc-400 dark:text-zinc-100 dark:placeholder:text-zinc-500 sm:text-sm"
           />
           {searching && <span className="text-xs text-zinc-400">Đang tìm…</span>}
-          <kbd className="rounded border border-zinc-200 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 dark:border-white/[0.1]">
-            Esc
-          </kbd>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng"
+            className="inline-flex min-h-[36px] items-center justify-center rounded-md px-2 text-xs text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+          >
+            <span className="sm:hidden">Đóng</span>
+            <kbd className="hidden rounded border border-zinc-200 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 dark:border-white/[0.1] sm:inline">
+              Esc
+            </kbd>
+          </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {items.length === 0 ? (
@@ -443,6 +476,7 @@ export function CommandPalette({
           <span>↑↓ Di chuyển · ↵ Chọn</span>
           <span>Ctrl/Cmd+K</span>
         </div>
+      </div>
       </div>
     </div>
   );

@@ -46,6 +46,12 @@ function isSyncClear(next: SyncState): boolean {
   );
 }
 
+function formatSyncError(e: unknown, fallback: string): string {
+  if (e instanceof Error && e.message.trim()) return e.message;
+  if (typeof e === "string" && e.trim()) return e;
+  return fallback;
+}
+
 function resetCloseHoldQuietly(): void {
   const fn = getMizeClient().resetCloseHold;
   if (!fn) return;
@@ -72,16 +78,18 @@ function applyNextSyncState(
       state: next,
       busy: opts.busy,
       error: next.lastError ?? null,
-      conflictModalOpen: opts.openConflictModal
-        ? hasConflicts
-        : hasConflicts || preserveModals
-          ? prev.conflictModalOpen
-          : false,
-      secretModalOpen: opts.openSecretModal
-        ? hasSecrets
-        : hasSecrets || preserveModals
-          ? prev.secretModalOpen
-          : false,
+      conflictModalOpen:
+        opts.openConflictModal && hasConflicts
+          ? true
+          : hasConflicts || preserveModals
+            ? prev.conflictModalOpen
+            : false,
+      secretModalOpen:
+        opts.openSecretModal && hasSecrets
+          ? true
+          : hasSecrets || preserveModals
+            ? prev.secretModalOpen
+            : false,
       ...(cleared ? { closeBlocked: false, closeBlockedReason: null } : {}),
     };
   });
@@ -105,9 +113,13 @@ export const useSync = create<SyncStore>((set) => ({
     if (!fn) return;
     try {
       const next = await fn();
-      set({ state: next, error: next.lastError ?? null });
+      applyNextSyncState(set, next, {
+        busy: next.status === "syncing",
+        openConflictModal: false,
+        openSecretModal: false,
+      });
     } catch (e) {
-      set({ error: e instanceof Error ? e.message : "Không đọc được trạng thái sync" });
+      set({ error: formatSyncError(e, "Không đọc được trạng thái sync") });
     }
   },
 
@@ -132,7 +144,7 @@ export const useSync = create<SyncStore>((set) => ({
     } catch (e) {
       set({
         busy: false,
-        error: e instanceof Error ? e.message : "Đồng bộ thất bại",
+        error: formatSyncError(e, "Đồng bộ thất bại"),
       });
     }
   },
@@ -154,7 +166,7 @@ export const useSync = create<SyncStore>((set) => ({
     } catch (e) {
       set({
         busy: false,
-        error: e instanceof Error ? e.message : "Không xử lý được xung đột",
+        error: formatSyncError(e, "Không xử lý được xung đột"),
       });
     }
   },
@@ -172,7 +184,7 @@ export const useSync = create<SyncStore>((set) => ({
       await fn();
     } catch (e) {
       set({
-        error: e instanceof Error ? e.message : "Không thể thoát ứng dụng",
+        error: formatSyncError(e, "Không thể thoát ứng dụng"),
       });
     }
   },

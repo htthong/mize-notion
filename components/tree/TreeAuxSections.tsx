@@ -176,7 +176,7 @@ export function TreeTasksSection({
                 : "text-zinc-600 hover:bg-black/[0.04] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.05] dark:hover:text-zinc-100"
             }`}
           >
-            <CalendarDays className="h-3.5 w-3.5 shrink-0 text-indigo-500" strokeWidth={1.75} />
+            <CalendarDays className="h-3.5 w-3.5 shrink-0 text-zinc-600 dark:text-zinc-300" strokeWidth={1.75} />
             <span className="min-w-0 flex-1 truncate">Lịch</span>
           </button>
         </div>
