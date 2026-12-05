@@ -8,14 +8,21 @@ export interface PlatformInfo {
 }
 
 export interface PlatformCapabilities extends PlatformInfo {
+  isWeb: boolean;
   supportsWindowControls: boolean;
   supportsTray: boolean;
   supportsCustomDataDir: boolean;
   supportsScreenCapture: boolean;
+  supportsReminders: boolean;
   supportsPageWidthPref: boolean;
 }
 
 let platformInfoOverride: PlatformInfo | null = null;
+let webRuntimeFlag = false;
+
+export function setWebRuntimeFlag(active: boolean): void {
+  webRuntimeFlag = active;
+}
 
 export function detectMobileUserAgent(
   userAgent?: string,
@@ -56,10 +63,12 @@ export function buildPlatformCapabilities(
 ): PlatformCapabilities {
   return {
     ...info,
+    isWeb: !inTauriRuntime,
     supportsWindowControls: inTauriRuntime && !info.isMobile,
     supportsTray: inTauriRuntime && !info.isMobile,
-    supportsCustomDataDir: !info.isMobile,
-    supportsScreenCapture: !info.isMobile,
+    supportsCustomDataDir: inTauriRuntime && !info.isMobile,
+    supportsScreenCapture: inTauriRuntime && !info.isMobile,
+    supportsReminders: inTauriRuntime,
     supportsPageWidthPref: !info.isMobile,
   };
 }
@@ -77,10 +86,28 @@ export function getActivePlatformInfo(): PlatformInfo {
 }
 
 export function getPlatformCapabilities(inTauriRuntime?: boolean): PlatformCapabilities {
-  const inTauri =
-    inTauriRuntime ??
-    (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window);
-  return buildPlatformCapabilities(getActivePlatformInfo(), inTauri);
+  const info = getActivePlatformInfo();
+  if (inTauriRuntime !== undefined) {
+    return buildPlatformCapabilities(info, inTauriRuntime);
+  }
+  if (typeof window !== "undefined") {
+    return buildPlatformCapabilities(info, "__TAURI_INTERNALS__" in window);
+  }
+  if (webRuntimeFlag) {
+    return buildPlatformCapabilities(info, false);
+  }
+  // Headless Node SSR tests without a browser window default to non-web runtime
+  // while keeping window controls & tray off until explicitly forced.
+  return {
+    ...info,
+    isWeb: false,
+    supportsWindowControls: false,
+    supportsTray: false,
+    supportsCustomDataDir: !info.isMobile,
+    supportsScreenCapture: !info.isMobile,
+    supportsReminders: true,
+    supportsPageWidthPref: !info.isMobile,
+  };
 }
 
 /** Tablets (>= 768px) keep the page width preference even when running on mobile OS (BL-25). */

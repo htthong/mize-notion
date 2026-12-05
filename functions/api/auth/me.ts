@@ -1,0 +1,32 @@
+import type { PagesHandler } from "../_lib/cfTypes";
+import { jsonResponse, readSessionCookie } from "../_lib/session";
+
+export const onRequestGet: PagesHandler = async ({ request, env }) => {
+  const session = await readSessionCookie(request, env);
+  const defaultRepo = env.DEFAULT_GITHUB_REPO?.trim() || undefined;
+  const defaultBranch = env.DEFAULT_GITHUB_BRANCH?.trim() || "main";
+  const appInstallUrl = env.GITHUB_APP_INSTALL_URL?.trim() || undefined;
+
+  if (!session) {
+    return jsonResponse({
+      authenticated: false,
+      defaultRepo,
+      defaultBranch,
+      appInstallUrl,
+    });
+  }
+
+  return jsonResponse({
+    authenticated: true,
+    user: {
+      login: session.login,
+      ...(session.name ? { name: session.name } : {}),
+      ...(session.avatarUrl ? { avatarUrl: session.avatarUrl } : {}),
+    },
+    expiresAt: session.expiresAt ?? null,
+    canRefresh: Boolean(session.refreshToken),
+    defaultRepo,
+    defaultBranch,
+    appInstallUrl,
+  });
+};
