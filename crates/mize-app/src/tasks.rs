@@ -1,13 +1,40 @@
 use std::collections::HashSet;
 
+use chrono::{Local, SecondsFormat, Utc};
+use serde::Serialize;
+
 use mize_domain::{
     canonicalize_utc_iso, AppEvent, CreateTaskInput, DomainError, IndexCache, ReminderTargetKind,
     TaskFilter, TaskItem, TaskStatus, UpdateTaskInput, UpsertReminderInput,
 };
+use mize_storage::atomic_write_bytes;
 
 use crate::app::{MizeApp, WorkspaceRuntime};
 
 const NOTES_BODY_MAX_CHARS: usize = 120;
+const WIDGET_TODAY_LIMIT: usize = 8;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WidgetTodayItem {
+    id: String,
+    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    due_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    due_time: Option<String>,
+    is_overdue: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WidgetTodaySnapshot {
+    updated_at: String,
+    today_date: String,
+    overdue_count: usize,
+    today_count: usize,
+    items: Vec<WidgetTodayItem>,
+}
 
 /// Canonical BL-28 `source_key` linking a standalone task to its reminder row.
 pub fn task_reminder_source_key(id: &str) -> String {
@@ -155,6 +182,85 @@ impl MizeApp {
         }
     }
 
+    pub async fn refresh_widget_today_snapshot(&self) -> Result<(), DomainError> {
+        let today_date = Local::now().format("%Y-%m-%d").to_string();
+        let (root, mut due_tasks) = {
+            let rt = self.runtime.read().await;
+            let todos = rt
+                .tasks
+                .list_tasks(TaskFilter {
+                    status: Some(TaskStatus::Todo),
+                    ..Default::default()
+                })
+                .await?;
+            let due_tasks: Vec<TaskItem> = todos
+                .into_iter()
+                .filter(|t| {
+                    t.due_date
+                        .as_deref()
+                        .is_some_and(|d| d <= today_date.as_str())
+                })
+                .collect();
+            (rt.root.clone(), due_tasks)
+        };
+
+        let mut overdue_count = 0usize;
+        let mut today_count = 0usize;
+        for task in &due_tasks {
+            if let Some(d) = task.due_date.as_deref() {
+                if d < today_date.as_str() {
+                    overdue_count += 1;
+                } else if d == today_date.as_str() {
+                    today_count += 1;
+                }
+            }
+        }
+
+        due_tasks.sort_by(|a, b| {
+            a.due_date
+                .as_deref()
+                .unwrap_or("9999-99-99")
+                .cmp(b.due_date.as_deref().unwrap_or("9999-99-99"))
+                .then_with(|| {
+                    a.due_time
+                        .as_deref()
+                        .unwrap_or("99:99")
+                        .cmp(b.due_time.as_deref().unwrap_or("99:99"))
+                })
+                .then_with(|| a.title.cmp(&b.title))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let items = due_tasks
+            .into_iter()
+            .take(WIDGET_TODAY_LIMIT)
+            .map(|t| {
+                let is_overdue = t
+                    .due_date
+                    .as_deref()
+                    .is_some_and(|d| d < today_date.as_str());
+                WidgetTodayItem {
+                    id: t.id,
+                    title: t.title,
+                    due_date: t.due_date,
+                    due_time: t.due_time,
+                    is_overdue,
+                }
+            })
+            .collect();
+
+        let snapshot = WidgetTodaySnapshot {
+            updated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+            today_date,
+            overdue_count,
+            today_count,
+            items,
+        };
+        let bytes =
+            serde_json::to_vec_pretty(&snapshot).map_err(|e| DomainError::Io(e.to_string()))?;
+        atomic_write_bytes(&root.join(".mize").join("widget_today.json"), &bytes)
+    }
+
     pub(crate) async fn reconcile_task_reminders_runtime(
         rt: &WorkspaceRuntime,
     ) -> Result<bool, DomainError> {
@@ -179,7 +285,11 @@ impl MizeApp {
             let reminder_changed = sync_task_reminder_in_runtime(&rt, &item).await?;
             (item, reminder_changed)
         };
+        let _ = self.refresh_widget_today_snapshot().await;
         self.emit_tasks_changed(reminder_changed);
+        if reminder_changed {
+            self.sync_scheduled_notifications().await;
+        }
         self.notify_workspace_mutated().await;
         Ok(item)
     }
@@ -189,14 +299,33 @@ impl MizeApp {
         id: &str,
         patch: UpdateTaskInput,
     ) -> Result<TaskItem, DomainError> {
-        let (item, reminder_changed) = {
+        let (item, reminder_changed, cleared_id) = {
             let _guard = self.write_lock.lock().await;
             let rt = self.runtime.read().await;
+            let key = task_reminder_source_key(id);
+            let prev_id = rt.reminders.find_by_source_key(&key).await?.map(|r| r.id);
             let item = rt.tasks.update_task(id, patch).await?;
             let reminder_changed = sync_task_reminder_in_runtime(&rt, &item).await?;
-            (item, reminder_changed)
+            let still_exists = if reminder_changed {
+                rt.reminders.find_by_source_key(&key).await?.is_some()
+            } else {
+                true
+            };
+            let cleared_id = if reminder_changed && !still_exists {
+                prev_id
+            } else {
+                None
+            };
+            (item, reminder_changed, cleared_id)
         };
+        if let Some(rem_id) = cleared_id {
+            self.clear_delivered_on_channels(&[rem_id]).await;
+        }
+        let _ = self.refresh_widget_today_snapshot().await;
         self.emit_tasks_changed(reminder_changed);
+        if reminder_changed {
+            self.sync_scheduled_notifications().await;
+        }
         self.notify_workspace_mutated().await;
         Ok(item)
     }
@@ -214,9 +343,15 @@ impl MizeApp {
         done: bool,
         utc_offset_minutes: Option<i32>,
     ) -> Result<(TaskItem, Option<TaskItem>), DomainError> {
-        let (item, spawned, reminder_changed) = {
+        let (item, spawned, reminder_changed, cleared_id) = {
             let _guard = self.write_lock.lock().await;
             let rt = self.runtime.read().await;
+            let key = task_reminder_source_key(id);
+            let prev_id = if done {
+                rt.reminders.find_by_source_key(&key).await?.map(|r| r.id)
+            } else {
+                None
+            };
             let (item, spawned) = rt
                 .tasks
                 .toggle_task_with_next_at(id, done, None, utc_offset_minutes)
@@ -225,9 +360,17 @@ impl MizeApp {
             if let Some(ref next_occurrence) = spawned {
                 reminder_changed |= sync_task_reminder_in_runtime(&rt, next_occurrence).await?;
             }
-            (item, spawned, reminder_changed)
+            let cleared_id = if done && reminder_changed { prev_id } else { None };
+            (item, spawned, reminder_changed, cleared_id)
         };
+        if let Some(rem_id) = cleared_id {
+            self.clear_delivered_on_channels(&[rem_id]).await;
+        }
+        let _ = self.refresh_widget_today_snapshot().await;
         self.emit_tasks_changed(reminder_changed);
+        if reminder_changed {
+            self.sync_scheduled_notifications().await;
+        }
         self.notify_workspace_mutated().await;
         Ok((item, spawned))
     }
@@ -236,42 +379,68 @@ impl MizeApp {
         &self,
         today_ymd: &str,
     ) -> Result<Vec<TaskItem>, DomainError> {
-        let (updated, reminders_changed) = {
+        let (updated, reminders_changed, cleared_ids) = {
             let _guard = self.write_lock.lock().await;
             let rt = self.runtime.read().await;
             let updated = rt.tasks.reschedule_overdue(today_ymd).await?;
             let mut reminders_changed = false;
+            let mut cleared_ids = Vec::new();
             for task in &updated {
+                let key = task_reminder_source_key(&task.id);
+                let prev_id = rt.reminders.find_by_source_key(&key).await?.map(|r| r.id);
                 match sync_task_reminder_in_runtime(&rt, task).await {
-                    Ok(true) => reminders_changed = true,
+                    Ok(true) => {
+                        reminders_changed = true;
+                        if let Some(pid) = prev_id {
+                            if rt.reminders.find_by_source_key(&key).await?.is_none() {
+                                cleared_ids.push(pid);
+                            }
+                        }
+                    }
                     Ok(false) | Err(DomainError::Validation(_)) => {}
                     Err(err) => return Err(err),
                 }
             }
-            (updated, reminders_changed)
+            (updated, reminders_changed, cleared_ids)
         };
+        if !cleared_ids.is_empty() {
+            self.clear_delivered_on_channels(&cleared_ids).await;
+        }
         if !updated.is_empty() {
+            let _ = self.refresh_widget_today_snapshot().await;
             self.emit_tasks_changed(reminders_changed);
+            if reminders_changed {
+                self.sync_scheduled_notifications().await;
+            }
             self.notify_workspace_mutated().await;
         }
         Ok(updated)
     }
 
     pub async fn delete_task(&self, id: &str) -> Result<bool, DomainError> {
-        let (deleted, reminder_changed) = {
+        let (deleted, reminder_changed, cleared_id) = {
             let _guard = self.write_lock.lock().await;
             let rt = self.runtime.read().await;
+            let key = task_reminder_source_key(id);
+            let prev_id = rt.reminders.find_by_source_key(&key).await?.map(|r| r.id);
             let deleted = rt.tasks.delete_task(id).await?;
             let reminder_changed = if deleted {
-                let key = task_reminder_source_key(id);
                 rt.reminders.delete_by_source_key(&key).await?
             } else {
                 false
             };
-            (deleted, reminder_changed)
+            let cleared_id = if reminder_changed { prev_id } else { None };
+            (deleted, reminder_changed, cleared_id)
         };
+        if let Some(rem_id) = cleared_id {
+            self.clear_delivered_on_channels(&[rem_id]).await;
+        }
         if deleted {
+            let _ = self.refresh_widget_today_snapshot().await;
             self.emit_tasks_changed(reminder_changed);
+            if reminder_changed {
+                self.sync_scheduled_notifications().await;
+            }
             self.notify_workspace_mutated().await;
         }
         Ok(deleted)

@@ -32,6 +32,7 @@ export function ShellMainContent({
   onCreateQuickPage,
   onOpenTemplatePicker,
   onOpenPalette,
+  onOpenGithubSync,
   onPickRecentPage,
 }: {
   workspaceView: WorkspaceViewKind;
@@ -46,6 +47,7 @@ export function ShellMainContent({
   onCreateQuickPage: (title: string) => void;
   onOpenTemplatePicker: (req?: TemplatePickerRequest) => void;
   onOpenPalette: () => void;
+  onOpenGithubSync?: () => void;
   onPickRecentPage: (id: string) => void;
 }) {
   const { pref: pageWidthPref } = usePageWidth();
@@ -145,6 +147,7 @@ export function ShellMainContent({
       onCreateQuickPage={onCreateQuickPage}
       onOpenTemplatePicker={onOpenTemplatePicker}
       onOpenPalette={onOpenPalette}
+      onOpenGithubSync={onOpenGithubSync}
       onPickRecentPage={onPickRecentPage}
     />
   );

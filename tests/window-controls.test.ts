@@ -49,6 +49,13 @@ vi.mock("zustand", async () => {
 import { Shell } from "../components/Shell";
 import { WindowControls } from "../components/WindowControls";
 import { createTauriWindowActions } from "../src/client";
+import {
+  buildPlatformCapabilities,
+  detectMobileUserAgent,
+  getActivePlatformInfo,
+  resetPlatformInfoOverride,
+  setPlatformInfoOverride,
+} from "../src/client";
 import { CalendarView } from "../components/tasks/CalendarView";
 import { TodayView } from "../components/tasks/TodayView";
 import type { PageMeta } from "../lib/pages/types";
@@ -77,6 +84,7 @@ function countWindowControlGroups(html: string): number {
 
 afterEach(() => {
   vi.clearAllMocks();
+  resetPlatformInfoOverride();
   usePages.setState({ pages: {}, currentId: null });
   useTasks.setState({ tasks: [], error: null, loading: false });
   useWorkspaceView.setState({ view: "page", focusedTaskId: null });
@@ -282,12 +290,17 @@ describe("Desktop Tauri config, icons, capabilities & web favicon", () => {
   it("grants required Tauri v2 window permissions in src-tauri/capabilities/default.json", () => {
     const capPath = path.join(ROOT_DIR, "src-tauri", "capabilities", "default.json");
     const cap = JSON.parse(fs.readFileSync(capPath, "utf8")) as {
+      platforms?: string[];
       permissions: string[];
     };
+
+    expect(cap.platforms).toEqual(["linux", "macOS", "windows"]);
 
     for (const perm of [
       "core:default",
       "dialog:default",
+      "opener:default",
+      "notification:default",
       "core:window:allow-minimize",
       "core:window:allow-maximize",
       "core:window:allow-unmaximize",
@@ -299,7 +312,27 @@ describe("Desktop Tauri config, icons, capabilities & web favicon", () => {
     }
   });
 
-  it("ships unified M favicon in public/favicon.svg and links it in index.html", () => {
+  it("configures mobile capability and Android minSdkVersion >= 26", () => {
+    const mobileCapPath = path.join(ROOT_DIR, "src-tauri", "capabilities", "mobile.json");
+    expect(fs.existsSync(mobileCapPath)).toBe(true);
+    const mobileCap = JSON.parse(fs.readFileSync(mobileCapPath, "utf8")) as {
+      platforms: string[];
+      permissions: string[];
+    };
+    expect(mobileCap.platforms).toEqual(["android", "iOS"]);
+    for (const perm of ["core:default", "opener:default", "notification:default"]) {
+      expect(mobileCap.permissions).toContain(perm);
+    }
+
+    const androidConfPath = path.join(ROOT_DIR, "src-tauri", "tauri.android.conf.json");
+    expect(fs.existsSync(androidConfPath)).toBe(true);
+    const androidConf = JSON.parse(fs.readFileSync(androidConfPath, "utf8")) as {
+      bundle?: { android?: { minSdkVersion?: number } };
+    };
+    expect(androidConf.bundle?.android?.minSdkVersion).toBeGreaterThanOrEqual(26);
+  });
+
+  it("ships unified M favicon in public/favicon.svg and viewport-fit=cover in index.html", () => {
     const svgPath = path.join(ROOT_DIR, "public", "favicon.svg");
     const htmlPath = path.join(ROOT_DIR, "index.html");
     expect(fs.existsSync(svgPath)).toBe(true);
@@ -309,5 +342,80 @@ describe("Desktop Tauri config, icons, capabilities & web favicon", () => {
 
     const indexHtml = fs.readFileSync(htmlPath, "utf8");
     expect(indexHtml).toContain('href="/favicon.svg"');
+    expect(indexHtml).toContain("viewport-fit=cover");
+  });
+});
+
+describe("Platform capabilities & mobile WindowControls guard", () => {
+  it("detects mobile vs desktop user agents and disables desktop-only capabilities on Android/iOS", () => {
+    const androidInfo = detectMobileUserAgent(
+      "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
+    );
+    expect(androidInfo).toEqual({ isMobile: true, os: "android" });
+
+    const iosInfo = detectMobileUserAgent(
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148"
+    );
+    expect(iosInfo).toEqual({ isMobile: true, os: "ios" });
+
+    const desktopInfo = detectMobileUserAgent(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
+    );
+    expect(desktopInfo).toEqual({ isMobile: false, os: "windows" });
+
+    const androidCaps = buildPlatformCapabilities(androidInfo, true);
+    expect(androidCaps.supportsWindowControls).toBe(false);
+    expect(androidCaps.supportsTray).toBe(false);
+    expect(androidCaps.supportsCustomDataDir).toBe(false);
+    expect(androidCaps.supportsScreenCapture).toBe(false);
+    expect(androidCaps.supportsPageWidthPref).toBe(false);
+
+    const iosCaps = buildPlatformCapabilities(iosInfo, true);
+    expect(iosCaps.supportsWindowControls).toBe(false);
+    expect(iosCaps.supportsTray).toBe(false);
+    expect(iosCaps.supportsCustomDataDir).toBe(false);
+    expect(iosCaps.supportsScreenCapture).toBe(false);
+
+    const desktopCaps = buildPlatformCapabilities(desktopInfo, true);
+    expect(desktopCaps.supportsWindowControls).toBe(true);
+    expect(desktopCaps.supportsTray).toBe(true);
+    expect(desktopCaps.supportsCustomDataDir).toBe(true);
+    expect(desktopCaps.supportsScreenCapture).toBe(true);
+    expect(desktopCaps.supportsPageWidthPref).toBe(true);
+  });
+
+  it("renders nothing from WindowControls on mobile even inside Tauri runtime", () => {
+    const hadWindow = "window" in globalThis;
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = { __TAURI_INTERNALS__: {} };
+
+    try {
+      setPlatformInfoOverride({ isMobile: false, os: "windows" });
+      const desktopHtml = renderToStaticMarkup(createElement(WindowControls));
+      expect(countWindowControlGroups(desktopHtml)).toBe(1);
+
+      setPlatformInfoOverride({ isMobile: true, os: "android" });
+      const mobileHtml = renderToStaticMarkup(createElement(WindowControls));
+      expect(mobileHtml).toBe("");
+    } finally {
+      resetPlatformInfoOverride();
+      if (hadWindow) {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      } else {
+        delete (globalThis as { window?: unknown }).window;
+      }
+    }
+  });
+
+  it("applies runtime platform override via getActivePlatformInfo and resets cleanly", () => {
+    try {
+      setPlatformInfoOverride({ isMobile: true, os: "ios" });
+      expect(getActivePlatformInfo()).toEqual({ isMobile: true, os: "ios" });
+
+      resetPlatformInfoOverride();
+      expect(getActivePlatformInfo().isMobile).toBe(false);
+    } finally {
+      resetPlatformInfoOverride();
+    }
   });
 });

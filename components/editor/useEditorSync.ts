@@ -15,6 +15,12 @@ import type { EditorInstance } from "./PageCardBlock";
 
 const AUTOSAVE_MS = 800;
 
+function formatEditorError(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) return err.message;
+  if (typeof err === "string" && err.trim()) return err;
+  return fallback;
+}
+
 export interface PagesSyncedContext {
   currentPageId: string;
   lastSaved: { title: string; body: string; updated: string };
@@ -208,6 +214,8 @@ export function useEditorSync({
   const titleFocusedRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seqRef = useRef(0);
+  const saveInFlightRef = useRef<Promise<boolean> | null>(null);
+  const savePendingRef = useRef(false);
 
   const showInfo = useCallback((message: string) => {
     setToast({ kind: "info", message });
@@ -224,11 +232,11 @@ export function useEditorSync({
 
   const serializeDoc = useCallback((ed: EditorInstance) => serializeEditorDoc(ed), []);
 
-  const saveNow = useCallback(async (): Promise<boolean> => {
+  const performSaveOnce = useCallback(async (): Promise<boolean> => {
     const id = pageIdRef.current;
     const ed = editorRef.current;
     if (!ed || !id) return false;
-    if (suppressSaveForApplyRef.current) return true;
+    if (suppressSaveForApplyRef.current) return false;
     if (timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
@@ -244,16 +252,17 @@ export function useEditorSync({
       setSaveStatus("saved");
       return true;
     }
+    const savingTitle = titleRef.current;
     setSaveStatus("saving");
     try {
       const payload: { title?: string; body?: string } = {};
-      if (titleChanged) payload.title = titleRef.current;
+      if (titleChanged) payload.title = savingTitle;
       if (bodyChanged) payload.body = body;
       if (payload.title !== undefined || payload.body !== undefined) {
         const savedMeta = await getMizeClient().updatePage(id, payload);
         if (pageIdRef.current !== id) return false;
-        if (suppressSaveForApplyRef.current) return true;
-        prev.title = titleRef.current;
+        if (suppressSaveForApplyRef.current) return false;
+        prev.title = savingTitle;
         prev.body = body;
         if (savedMeta?.updated) prev.updated = savedMeta.updated;
         if (titleChanged) void refresh();
@@ -263,6 +272,7 @@ export function useEditorSync({
       // strips (no-op) + orphans the child. Never strip client-side here.
       for (const childId of removed) {
         await getMizeClient().updatePage(id, { unlinkChildId: childId });
+        if (pageIdRef.current !== id || suppressSaveForApplyRef.current) return false;
         setToast({
           kind: "unlink",
           message: `Đã gỡ liên kết trang “${pages[childId]?.title ?? childId}”.`,
@@ -272,24 +282,58 @@ export function useEditorSync({
         void refresh();
       }
       prev.cardIds = cardIds;
-      dirtyRef.current = false;
-      setSavedAt(new Date());
-      setSaveStatus("saved");
+      dirtyRef.current = savePendingRef.current;
+      if (!savePendingRef.current) {
+        setSavedAt(new Date());
+        setSaveStatus("saved");
+      }
       return true;
     } catch (e) {
+      if (pageIdRef.current !== id || suppressSaveForApplyRef.current) return false;
       setSaveStatus("error");
-      showInfo((e as Error).message);
+      showInfo(formatEditorError(e, "Không thể lưu trang"));
       return false;
     }
   }, [refresh, showInfo, pages]);
+
+  const saveNow = useCallback(async (): Promise<boolean> => {
+    if (saveInFlightRef.current) {
+      savePendingRef.current = true;
+      return saveInFlightRef.current;
+    }
+    const activeId = pageIdRef.current;
+    const run = (async (): Promise<boolean> => {
+      let lastOk = true;
+      do {
+        savePendingRef.current = false;
+        lastOk = await performSaveOnce();
+      } while (
+        savePendingRef.current &&
+        dirtyRef.current &&
+        pageIdRef.current === activeId &&
+        !suppressSaveForApplyRef.current
+      );
+      savePendingRef.current = false;
+      return lastOk;
+    })().finally(() => {
+      if (saveInFlightRef.current === run) {
+        saveInFlightRef.current = null;
+      }
+    });
+    saveInFlightRef.current = run;
+    return run;
+  }, [performSaveOnce]);
 
   const saveRef = useRef(saveNow);
   saveRef.current = saveNow;
 
   useEffect(() => {
-    const onSaveNow = () => void triggerSaveAndSync(() => saveRef.current());
+    const onSaveNow = () => {
+      if (suppressSaveForApplyRef.current) return;
+      void triggerSaveAndSync(() => saveRef.current());
+    };
     const onUnloadFlush = () => {
-      if (dirtyRef.current && pageIdRef.current) {
+      if (dirtyRef.current && pageIdRef.current && !suppressSaveForApplyRef.current) {
         void saveRef.current();
       }
     };
@@ -305,6 +349,9 @@ export function useEditorSync({
 
   const scheduleSave = useCallback(() => {
     dirtyRef.current = true;
+    if (saveInFlightRef.current) {
+      savePendingRef.current = true;
+    }
     setSaveStatus("saving");
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => void saveRef.current(), AUTOSAVE_MS);
@@ -351,18 +398,18 @@ export function useEditorSync({
         setSaveStatus("saved");
       } catch (e) {
         if (!cancelled) {
-          setLoadError((e as Error).message);
+          setLoadError(formatEditorError(e, "Không thể tải trang"));
           setSaveStatus("error");
         }
       }
     })();
     return () => {
       cancelled = true;
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
       if (dirtyRef.current && !suppressSaveForApplyRef.current && pageIdRef.current === pageId) {
-        if (timerRef.current) {
-          clearTimeout(timerRef.current);
-          timerRef.current = null;
-        }
         void saveRef.current();
       }
     };
@@ -393,12 +440,13 @@ export function useEditorSync({
   useEffect(() => {
     const checkDisk = () => {
       if (document.visibilityState !== "visible") return;
+      if (suppressSaveForApplyRef.current) return;
       const id = pageIdRef.current;
       if (!id || !lastSavedRef.current.updated) return;
       void getMizeClient()
         .getPage(id)
         .then((detail) => {
-          if (pageIdRef.current !== id) return;
+          if (pageIdRef.current !== id || suppressSaveForApplyRef.current) return;
           if (
             detail.meta.updated &&
             detail.meta.updated !== lastSavedRef.current.updated &&
@@ -486,11 +534,13 @@ export function useEditorSync({
 
   useEffect(() => {
     const onPagesSynced = () => {
+      if (suppressSaveForApplyRef.current) return;
       const id = pageIdRef.current;
       if (!id || !lastSavedRef.current.updated) return;
       void getMizeClient()
         .getPage(id)
         .then((detail) => {
+          if (suppressSaveForApplyRef.current) return;
           reconcilePagesSyncedDetail(id, detail, {
             currentPageId: pageIdRef.current,
             lastSaved: lastSavedRef.current,
@@ -574,7 +624,7 @@ export function useEditorSync({
     };
     editorRemote.isDirty = (id: string) => dirtyRef.current && pageIdRef.current === id;
     editorRemote.flushSave = () =>
-      dirtyRef.current && pageIdRef.current
+      dirtyRef.current && pageIdRef.current && !suppressSaveForApplyRef.current
         ? saveRef.current().then(() => undefined)
         : Promise.resolve();
     return () => {
@@ -718,7 +768,7 @@ export function useEditorSync({
           dirtyRef.current = true;
           scheduleSave();
         }
-        showInfo((e as Error).message);
+        showInfo(formatEditorError(e, "Không thể áp dụng mẫu"));
       } finally {
         setApplyingTemplate(false);
       }

@@ -30,6 +30,8 @@ interface GithubSettingsTabProps {
   setSyncAutoSec: (v: string) => void;
   oauthClientId: string;
   setOauthClientId: (v: string) => void;
+  wifiOnlyMedia?: boolean;
+  setWifiOnlyMedia?: (v: boolean) => void;
   tokenConfigured: boolean;
   setTokenConfigured: (v: boolean) => void;
   inputCls: string;
@@ -56,6 +58,8 @@ export function GithubSettingsTab({
   setSyncAutoSec,
   oauthClientId,
   setOauthClientId,
+  wifiOnlyMedia = false,
+  setWifiOnlyMedia,
   tokenConfigured,
   setTokenConfigured,
   inputCls,
@@ -114,11 +118,28 @@ export function GithubSettingsTab({
       setGhUser(user);
       setTokenConfigured(Boolean(user));
       if (user && client.listGithubRepos) {
-        const repos = await client.listGithubRepos();
-        setGhRepos(repos);
+        try {
+          const repos = await client.listGithubRepos();
+          setGhRepos(repos);
+        } catch (repoErr) {
+          console.warn("[GithubSettingsTab] Failed fetching GitHub repos:", repoErr);
+          setSyncMsg(
+            repoErr instanceof Error
+              ? `⚠ ${repoErr.message}`
+              : "⚠ Không tải được danh sách repository GitHub."
+          );
+        }
       }
-    } catch {
+    } catch (err) {
+      console.warn("[GithubSettingsTab] Failed fetching GitHub profile:", err);
       setGhUser(null);
+      if (tokenConfigured) {
+        setAuthMsg(
+          err instanceof Error
+            ? `⚠ ${err.message}`
+            : "⚠ Không kiểm tra được tài khoản GitHub (kiểm tra mạng hoặc token)."
+        );
+      }
     } finally {
       setLoadingUser(false);
     }
@@ -132,11 +153,16 @@ export function GithubSettingsTab({
   }, []);
 
   async function openUrl(url: string) {
-    const fn = getMizeClient().openExternalUrl;
-    if (fn) {
-      await fn(url);
-    } else {
-      window.open(url, "_blank", "noopener,noreferrer");
+    try {
+      const fn = getMizeClient().openExternalUrl;
+      if (fn) {
+        await fn(url);
+      } else {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    } catch (err) {
+      console.warn("[GithubSettingsTab] Failed opening external URL:", err);
+      setAuthMsg("Không thể mở trình duyệt ngoài cho liên kết GitHub.");
     }
   }
 
@@ -388,20 +414,31 @@ export function GithubSettingsTab({
             </button>
           </div>
         ) : deviceFlow ? (
-          <div className="space-y-2.5 rounded-lg border border-indigo-200 bg-indigo-50/60 p-3 dark:border-indigo-900/60 dark:bg-indigo-950/30">
+          <div className="space-y-2.5 rounded-lg border border-zinc-200/90 bg-zinc-50/90 p-3 dark:border-white/[0.1] dark:bg-white/[0.04]">
             <p className="text-xs text-zinc-700 dark:text-zinc-200">
               Nhập mã bên dưới vào trang GitHub vừa mở (đã tự copy nếu trình duyệt hỗ trợ):
             </p>
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-200/80 bg-white px-3 py-2 dark:border-white/[0.1] dark:bg-zinc-900">
-              <span className="font-mono text-lg font-bold tracking-widest text-indigo-700 dark:text-indigo-300">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 dark:border-white/[0.1] dark:bg-zinc-900">
+              <span className="font-mono text-lg font-bold tracking-widest text-zinc-900 dark:text-zinc-100">
                 {deviceFlow.userCode}
               </span>
               <button
                 type="button"
                 onClick={() => {
-                  void navigator.clipboard.writeText(deviceFlow.userCode);
-                  setCopiedCode(true);
-                  window.setTimeout(() => setCopiedCode(false), 1800);
+                  if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+                    setAuthMsg("Không thể copy tự động trên thiết bị này, hãy bôi đen và copy mã thủ công.");
+                    return;
+                  }
+                  void navigator.clipboard
+                    .writeText(deviceFlow.userCode)
+                    .then(() => {
+                      setCopiedCode(true);
+                      window.setTimeout(() => setCopiedCode(false), 1800);
+                    })
+                    .catch((e) => {
+                      console.warn("[GithubSettingsTab] Failed copying device code:", e);
+                      setAuthMsg("Không thể copy tự động trên thiết bị này, hãy bôi đen và copy mã thủ công.");
+                    });
                 }}
                 className="inline-flex items-center gap-1 rounded-md border border-zinc-200 px-2 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-white/[0.1] dark:text-zinc-200 dark:hover:bg-white/[0.06]"
               >
@@ -413,7 +450,7 @@ export function GithubSettingsTab({
               <button
                 type="button"
                 onClick={() => void openUrl(deviceFlow.verificationUri)}
-                className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                className="inline-flex items-center gap-1 text-xs font-medium text-zinc-800 underline-offset-2 hover:underline dark:text-zinc-200"
               >
                 <ExternalLink className="h-3 w-3" />
                 Mở lại trang xác nhận
@@ -427,7 +464,7 @@ export function GithubSettingsTab({
               </button>
             </div>
             {oauthStatus && (
-              <p className="text-[11.5px] text-indigo-700 dark:text-indigo-300">{oauthStatus}</p>
+              <p className="text-[11.5px] text-zinc-600 dark:text-zinc-300">{oauthStatus}</p>
             )}
           </div>
         ) : (
@@ -461,7 +498,7 @@ export function GithubSettingsTab({
                     <button
                       type="button"
                       onClick={() => void openUrl(GITHUB_DEV_SETTINGS_URL)}
-                      className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                      className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-zinc-700 underline-offset-2 hover:underline dark:text-zinc-300"
                     >
                       <ExternalLink className="h-3 w-3" />
                       Tạo OAuth App
@@ -488,7 +525,7 @@ export function GithubSettingsTab({
               <button
                 type="button"
                 onClick={() => void openUrl(GITHUB_TOKEN_CREATE_URL)}
-                className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 underline-offset-2 hover:underline dark:text-zinc-300"
               >
                 <ExternalLink className="h-3 w-3" />
                 Mở trang tạo GitHub Token (đã chọn sẵn quyền repo)
@@ -535,7 +572,7 @@ export function GithubSettingsTab({
               type="checkbox"
               checked={syncEnabled}
               onChange={(e) => setSyncEnabled(e.target.checked)}
-              className="rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
+              className="rounded border-zinc-300 text-zinc-900 focus:ring-zinc-500 dark:text-zinc-100"
             />
             <span>Bật đồng bộ tự động</span>
           </label>
@@ -579,7 +616,7 @@ export function GithubSettingsTab({
                   type="checkbox"
                   checked={newRepoPrivate}
                   onChange={(e) => setNewRepoPrivate(e.target.checked)}
-                  className="rounded border-zinc-300 text-indigo-600"
+                  className="rounded border-zinc-300 text-zinc-900 dark:text-zinc-100"
                 />
                 Private
               </label>
@@ -587,7 +624,7 @@ export function GithubSettingsTab({
                 type="button"
                 disabled={creatingRepo}
                 onClick={() => void handleCreateRepo()}
-                className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 dark:bg-indigo-500 dark:hover:bg-indigo-400"
+                className="rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
               >
                 {creatingRepo ? "Đang tạo…" : "Tạo"}
               </button>
@@ -626,26 +663,57 @@ export function GithubSettingsTab({
         </div>
 
         <div className="grid grid-cols-2 gap-2">
-          <label className="flex flex-col gap-1">
+          <label className="flex min-w-0 flex-col gap-1">
             <span className="text-xs text-zinc-500 dark:text-zinc-400">Branch</span>
             <input
               value={syncBranch}
               onChange={(e) => setSyncBranch(e.target.value)}
               placeholder="main"
-              className={inputCls}
+              className={`w-full min-w-0 ${inputCls}`}
             />
           </label>
-          <label className="flex flex-col gap-1">
+          <label className="flex min-w-0 flex-col gap-1">
             <span className="text-xs text-zinc-500 dark:text-zinc-400">Auto-sync (giây)</span>
             <input
               type="number"
               min={10}
               value={syncAutoSec}
               onChange={(e) => setSyncAutoSec(e.target.value)}
-              className={inputCls}
+              className={`w-full min-w-0 ${inputCls}`}
             />
           </label>
         </div>
+
+        {setWifiOnlyMedia && (
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-zinc-200/70 bg-white px-2.5 py-2 dark:border-white/[0.08] dark:bg-white/[0.03]">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                Chỉ đồng bộ ảnh qua Wi-Fi
+              </div>
+              <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                Tiết kiệm dữ liệu di động khi đang dùng 4G/5G (vẫn đồng bộ Markdown).
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={wifiOnlyMedia}
+              aria-label="Chỉ đồng bộ ảnh qua Wi-Fi"
+              onClick={() => setWifiOnlyMedia(!wifiOnlyMedia)}
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition ${
+                wifiOnlyMedia ? "bg-zinc-900 dark:bg-zinc-100" : "bg-zinc-300 dark:bg-white/[0.15]"
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full shadow transition ${
+                  wifiOnlyMedia
+                    ? "translate-x-[18px] bg-white dark:bg-zinc-900"
+                    : "translate-x-[3px] bg-white"
+                }`}
+              />
+            </button>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-1.5">
           <button

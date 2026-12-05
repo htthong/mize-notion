@@ -1,8 +1,7 @@
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-use tokio::sync::RwLockReadGuard;
 
 use mize_domain::{
     AppEvent, AppSettings, ConflictDiffView, DeviceFlowPollResult, DeviceFlowStart, DomainError,
@@ -10,50 +9,42 @@ use mize_domain::{
     SyncConflictResolution, SyncRemote, SyncSettingsPatch, SyncState, SyncStatus,
 };
 use mize_sync_github::{
-    poll_device_token, start_device_flow, GithubApiClient, RawDevicePoll, SyncEngine,
+    poll_device_token, start_device_flow, GithubApiClient, RawDevicePoll, SyncEngine, SyncOptions,
 };
 
 use crate::app::{MizeApp, WorkspaceRuntime};
 use crate::secrets::SECRET_GITHUB_TOKEN;
+pub use crate::sync_triggers::{run_auto_sync_loop, CloseSyncOutcome};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CloseSyncOutcome {
-    AllowClose,
-    HoldForConflict,
-    HoldForSecrets,
-}
-
-enum RemoteSource {
+pub(crate) enum RemoteSource {
     Github,
     Injected(Arc<dyn SyncRemote>),
+    InjectedDirect(Arc<dyn SyncRemote>),
 }
 
 impl RemoteSource {
-    async fn resolve(self, app: &MizeApp) -> Result<Option<Arc<dyn SyncRemote>>, DomainError> {
-        let Some(token) = app.github_token_if_configured().await? else {
-            return Ok(None);
-        };
+    pub(crate) async fn resolve_or_err(
+        self,
+        app: &MizeApp,
+    ) -> Result<Arc<dyn SyncRemote>, DomainError> {
         match self {
-            Self::Github => Ok(Some(Arc::new(GithubApiClient::new(token)))),
-            Self::Injected(remote) => Ok(Some(remote)),
+            Self::Github => {
+                let token = app.resolve_github_token(None).await?;
+                Ok(Arc::new(GithubApiClient::new(token)))
+            }
+            Self::Injected(remote) => {
+                let _ = app.resolve_github_token(None).await?;
+                Ok(remote)
+            }
+            Self::InjectedDirect(remote) => Ok(remote),
         }
     }
 }
 
-fn close_outcome_from_state(state: &SyncState) -> CloseSyncOutcome {
-    if state.status == SyncStatus::Conflict || !state.conflicts.is_empty() {
-        CloseSyncOutcome::HoldForConflict
-    } else if state.status == SyncStatus::BlockedSecrets || !state.secret_warnings.is_empty() {
-        CloseSyncOutcome::HoldForSecrets
-    } else {
-        CloseSyncOutcome::AllowClose
-    }
-}
-
-struct SyncInFlightGuard(Arc<AtomicBool>);
+pub(crate) struct SyncInFlightGuard(Arc<AtomicBool>);
 
 impl SyncInFlightGuard {
-    fn acquire(flag: &Arc<AtomicBool>) -> Self {
+    pub(crate) fn acquire(flag: &Arc<AtomicBool>) -> Self {
         flag.store(true, Ordering::SeqCst);
         Self(Arc::clone(flag))
     }
@@ -62,6 +53,46 @@ impl SyncInFlightGuard {
 impl Drop for SyncInFlightGuard {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+async fn is_same_sync_target(
+    store: &dyn mize_domain::SyncStateStore,
+    target_repo: &str,
+    target_branch: &str,
+) -> bool {
+    let stored_repo = store.get_meta("repo").await.ok().flatten();
+    let stored_branch = store.get_meta("branch").await.ok().flatten();
+    stored_repo.as_deref() == Some(target_repo)
+        && stored_branch.as_deref() == Some(target_branch)
+}
+
+fn count_local_syncable_files(
+    root: &std::path::Path,
+    skip_media: bool,
+) -> Result<usize, DomainError> {
+    let excluded = mize_sync_github::collect_excluded_prefixes(root);
+    let local_files = mize_sync_github::scan_local_workspace(root)?;
+    let count = local_files
+        .keys()
+        .filter(|path| {
+            !mize_sync_github::is_path_excluded(path, &excluded)
+                && (!skip_media || !mize_sync_github::is_media_asset_rel_path(path))
+        })
+        .count();
+    Ok(count)
+}
+
+async fn count_dirty_for_target(
+    rt: &WorkspaceRuntime,
+    target_repo: &str,
+    target_branch: &str,
+    skip_media: bool,
+) -> Result<usize, DomainError> {
+    if is_same_sync_target(rt.cache.as_ref(), target_repo, target_branch).await {
+        SyncEngine::count_dirty_filtered(&rt.root, rt.cache.as_ref(), skip_media).await
+    } else {
+        count_local_syncable_files(&rt.root, skip_media)
     }
 }
 
@@ -87,13 +118,22 @@ pub(crate) async fn compute_initial_sync_state(
         };
     }
 
-    let last_sync_at = mize_domain::SyncStateStore::get_meta(rt.cache.as_ref(), "last_sync_at")
-        .await
-        .ok()
-        .flatten();
-    let dirty_count = SyncEngine::count_dirty(&rt.root, rt.cache.as_ref())
-        .await
-        .unwrap_or(0);
+    let (target_repo, target_branch) = resolve_repo_branch(settings);
+    let same_target = is_same_sync_target(rt.cache.as_ref(), &target_repo, &target_branch).await;
+
+    let (dirty_count, last_sync_at) = if same_target {
+        let last = mize_domain::SyncStateStore::get_meta(rt.cache.as_ref(), "last_sync_at")
+            .await
+            .ok()
+            .flatten();
+        let dirty = SyncEngine::count_dirty(&rt.root, rt.cache.as_ref())
+            .await
+            .unwrap_or(0);
+        (dirty, last)
+    } else {
+        let dirty = count_local_syncable_files(&rt.root, false).unwrap_or(0);
+        (dirty, None)
+    };
     let status = if dirty_count > 0 {
         SyncStatus::Dirty
     } else {
@@ -102,8 +142,8 @@ pub(crate) async fn compute_initial_sync_state(
 
     SyncState {
         status,
-        repo: Some(settings.sync.repo.trim().to_string()),
-        branch: settings.sync.branch.clone(),
+        repo: Some(target_repo),
+        branch: target_branch,
         dirty_count,
         last_sync_at,
         conflicts: Vec::new(),
@@ -122,7 +162,7 @@ pub(crate) fn resolve_repo_branch(settings: &AppSettings) -> (String, String) {
     (repo, branch)
 }
 
-fn is_offline_error(err: &DomainError) -> bool {
+pub(crate) fn is_offline_error(err: &DomainError) -> bool {
     match err {
         DomainError::Network(msg) => {
             let lower = msg.to_ascii_lowercase();
@@ -157,18 +197,18 @@ impl MizeApp {
         Ok(stored)
     }
 
-    async fn emit_and_store_sync_state(&self, next: SyncState) -> SyncState {
-        *self.sync_state.write().await = next.clone();
+    fn commit_sync_state_locked(&self, guard: &mut SyncState, next: SyncState) {
+        self.sync_state_epoch.fetch_add(1, Ordering::SeqCst);
+        *guard = next.clone();
         self.event_sink.emit(AppEvent::SyncStatus(next.clone()));
-        if !next.conflicts.is_empty() {
+        if next.status == SyncStatus::Conflict && !next.conflicts.is_empty() {
             self.event_sink
                 .emit(AppEvent::SyncConflict(next.conflicts.clone()));
         }
-        if !next.secret_warnings.is_empty() {
+        if next.status == SyncStatus::BlockedSecrets && !next.secret_warnings.is_empty() {
             self.event_sink
-                .emit(AppEvent::SyncSecretWarning(next.secret_warnings.clone()));
+                .emit(AppEvent::SyncSecretWarning(next.secret_warnings));
         }
-        next
     }
 
     pub async fn get_sync_state(&self) -> SyncState {
@@ -179,7 +219,7 @@ impl MizeApp {
         self.sync_in_flight.load(Ordering::SeqCst)
     }
 
-    async fn sync_settings_target(&self) -> Option<(String, String)> {
+    pub(crate) async fn sync_settings_target(&self) -> Option<(String, String)> {
         let settings = self.settings.read().await;
         let (repo, branch) = resolve_repo_branch(&settings);
         if !settings.sync.enabled || repo.is_empty() {
@@ -188,7 +228,7 @@ impl MizeApp {
         Some((repo, branch))
     }
 
-    async fn github_token_if_configured(&self) -> Result<Option<String>, DomainError> {
+    pub(crate) async fn github_token_if_configured(&self) -> Result<Option<String>, DomainError> {
         Ok(self
             .secrets
             .get(SECRET_GITHUB_TOKEN)
@@ -197,14 +237,21 @@ impl MizeApp {
             .filter(|s| !s.is_empty()))
     }
 
-    async fn current_dirty_count(&self) -> usize {
+    pub(crate) async fn current_dirty_count(&self) -> usize {
+        self.current_dirty_count_filtered(false).await
+    }
+
+    pub(crate) async fn current_dirty_count_filtered(&self, skip_media: bool) -> usize {
+        let Some((repo, branch)) = self.sync_settings_target().await else {
+            return 0;
+        };
         let rt = self.runtime.read().await;
-        SyncEngine::count_dirty(&rt.root, rt.cache.as_ref())
+        count_dirty_for_target(&rt, &repo, &branch, skip_media)
             .await
             .unwrap_or(0)
     }
 
-    fn within_focus_throttle(&self, min_interval: Duration) -> bool {
+    pub(crate) fn within_focus_throttle(&self, min_interval: Duration) -> bool {
         if min_interval.is_zero() {
             return false;
         }
@@ -215,59 +262,160 @@ impl MizeApp {
         last_finished.is_some_and(|finished_at| finished_at.elapsed() < min_interval)
     }
 
-    pub(crate) async fn refresh_sync_state_from_settings(&self, settings: &AppSettings) {
-        let has_token = self
-            .secrets
-            .get(SECRET_GITHUB_TOKEN)
-            .await
-            .ok()
-            .flatten()
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false);
-        let rt: RwLockReadGuard<'_, WorkspaceRuntime> = self.runtime.read().await;
-        let next = compute_initial_sync_state(settings, has_token, &rt).await;
-        drop(rt);
-        self.emit_and_store_sync_state(next).await;
+    pub(crate) async fn refresh_sync_state_from_current_settings(&self) {
+        loop {
+            if self.sync_in_flight.load(Ordering::SeqCst) {
+                self.sync_refresh_pending.store(true, Ordering::SeqCst);
+                if self.sync_in_flight.load(Ordering::SeqCst) {
+                    return;
+                }
+            }
+            self.sync_refresh_pending.store(false, Ordering::SeqCst);
+            let start_gen = self.sync_config_gen.load(Ordering::SeqCst);
+            let start_epoch = self.sync_state_epoch.load(Ordering::SeqCst);
+            let settings = self.settings.read().await.clone();
+            let has_token = self
+                .github_token_if_configured()
+                .await
+                .ok()
+                .flatten()
+                .is_some();
+            let rt = self.runtime.read().await;
+            let next = compute_initial_sync_state(&settings, has_token, &rt).await;
+            drop(rt);
+            let mut guard = self.sync_state.write().await;
+            if self.sync_in_flight.load(Ordering::SeqCst) {
+                self.sync_refresh_pending.store(true, Ordering::SeqCst);
+                drop(guard);
+                if self.sync_in_flight.load(Ordering::SeqCst) {
+                    return;
+                }
+                continue;
+            }
+            if self.sync_config_gen.load(Ordering::SeqCst) != start_gen {
+                drop(guard);
+                continue;
+            }
+            if self.sync_state_epoch.load(Ordering::SeqCst) != start_epoch {
+                return;
+            }
+            *guard = next.clone();
+            self.event_sink.emit(AppEvent::SyncStatus(next));
+            return;
+        }
+    }
+
+    async fn reconcile_after_in_flight_drop(&self, start_cfg_gen: u64) -> bool {
+        if self.sync_refresh_pending.swap(false, Ordering::SeqCst)
+            || self.sync_config_gen.load(Ordering::SeqCst) != start_cfg_gen
+        {
+            self.refresh_sync_state_from_current_settings().await;
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) async fn notify_workspace_mutated(&self) {
-        let settings = self.settings.read().await.clone();
-        if !settings.sync.enabled || settings.sync.repo.trim().is_empty() {
+        self.notify_workspace_mutated_inner(None).await;
+    }
+
+    pub(crate) async fn notify_page_no_sync_changed(&self, page_id: &str, no_sync: bool) {
+        self.notify_workspace_mutated_inner(no_sync.then_some(page_id))
+            .await;
+    }
+
+    async fn notify_workspace_mutated_inner(&self, excluded_page_id: Option<&str>) {
+        if self.sync_settings_target().await.is_none() {
             return;
         }
-        let has_token = self
-            .secrets
-            .get(SECRET_GITHUB_TOKEN)
-            .await
-            .ok()
-            .flatten()
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false);
-        if !has_token {
+        if self.sync_state.read().await.status == SyncStatus::Unconfigured {
             return;
         }
 
-        let dirty_count = {
-            let rt = self.runtime.read().await;
-            SyncEngine::count_dirty(&rt.root, rt.cache.as_ref())
-                .await
-                .unwrap_or(1)
-        };
+        let mut should_notify = false;
+        for _ in 0..2 {
+            let start_cfg_gen = self.sync_config_gen.load(Ordering::SeqCst);
+            let start_epoch = self.sync_state_epoch.load(Ordering::SeqCst);
+            let Some((repo, branch)) = self.sync_settings_target().await else {
+                return;
+            };
+            let dirty_count = {
+                let rt = self.runtime.read().await;
+                count_dirty_for_target(&rt, &repo, &branch, false)
+                    .await
+                    .unwrap_or(1)
+            };
 
-        {
             let mut st = self.sync_state.write().await;
+            if self.sync_config_gen.load(Ordering::SeqCst) != start_cfg_gen
+                || st.status == SyncStatus::Unconfigured
+            {
+                return;
+            }
+            if self.sync_state_epoch.load(Ordering::SeqCst) != start_epoch {
+                drop(st);
+                continue;
+            }
             st.dirty_count = dirty_count;
-            if !matches!(st.status, SyncStatus::Conflict | SyncStatus::Syncing) {
-                st.secret_warnings.clear();
-                st.status = if dirty_count > 0 {
-                    SyncStatus::Dirty
+            if st.status == SyncStatus::Conflict {
+                if let Some(pid) = excluded_page_id {
+                    st.conflicts.retain(|c| c.page_id.as_deref() != Some(pid));
+                    if st.conflicts.is_empty() {
+                        st.status = if !st.secret_warnings.is_empty() {
+                            SyncStatus::BlockedSecrets
+                        } else if dirty_count > 0 {
+                            SyncStatus::Dirty
+                        } else {
+                            SyncStatus::Idle
+                        };
+                    }
+                }
+            } else if st.status != SyncStatus::Syncing {
+                if st.status == SyncStatus::BlockedSecrets {
+                    if let Some(pid) = excluded_page_id {
+                        st.secret_warnings
+                            .retain(|f| f.page_id.as_deref() != Some(pid));
+                        if st.secret_warnings.is_empty() {
+                            st.status = if !st.conflicts.is_empty() {
+                                SyncStatus::Conflict
+                            } else if dirty_count > 0 {
+                                SyncStatus::Dirty
+                            } else {
+                                SyncStatus::Idle
+                            };
+                        }
+                    } else {
+                        st.secret_warnings.clear();
+                        st.status = if !st.conflicts.is_empty() {
+                            SyncStatus::Conflict
+                        } else if dirty_count > 0 {
+                            SyncStatus::Dirty
+                        } else {
+                            SyncStatus::Idle
+                        };
+                    }
                 } else {
-                    SyncStatus::Idle
-                };
+                    st.secret_warnings.clear();
+                    st.status = if !st.conflicts.is_empty() {
+                        SyncStatus::Conflict
+                    } else if dirty_count > 0 {
+                        SyncStatus::Dirty
+                    } else {
+                        SyncStatus::Idle
+                    };
+                }
             }
             self.event_sink.emit(AppEvent::SyncStatus(st.clone()));
+            should_notify = !matches!(
+                st.status,
+                SyncStatus::BlockedSecrets | SyncStatus::Conflict | SyncStatus::Unconfigured
+            );
+            break;
         }
-        self.auto_sync_notify.notify_one();
+        if should_notify {
+            self.auto_sync_notify.notify_one();
+        }
     }
 
     pub async fn list_github_repos(
@@ -318,8 +466,8 @@ impl MizeApp {
         let client = GithubApiClient::new(trimmed);
         let user = client.get_current_user().await?;
         self.secrets.set(SECRET_GITHUB_TOKEN, trimmed).await?;
-        let settings = self.settings.read().await.clone();
-        self.refresh_sync_state_from_settings(&settings).await;
+        self.sync_config_gen.fetch_add(1, Ordering::SeqCst);
+        self.refresh_sync_state_from_current_settings().await;
         Ok(user)
     }
 
@@ -409,16 +557,17 @@ impl MizeApp {
     }
 
     pub async fn sync_now(&self, allow_secrets: bool) -> Result<SyncState, DomainError> {
-        let settings = self.settings.read().await.clone();
-        let (repo, _branch) = resolve_repo_branch(&settings);
-        if !settings.sync.enabled || repo.is_empty() {
-            return Err(DomainError::Validation(
-                "Chưa bật đồng bộ hoặc chưa chọn GitHub repository".to_string(),
-            ));
-        }
-        let token = self.resolve_github_token(None).await?;
-        let remote = Arc::new(GithubApiClient::new(token));
-        self.sync_now_with_remote(remote, allow_secrets).await
+        self.sync_now_with_options(allow_secrets, false).await
+    }
+
+    pub async fn sync_now_with_options(
+        &self,
+        allow_secrets: bool,
+        skip_media: bool,
+    ) -> Result<SyncState, DomainError> {
+        let sync_lock = self.sync_mutex.lock().await;
+        self.run_sync_cycle_locked(&sync_lock, RemoteSource::Github, allow_secrets, skip_media)
+            .await
     }
 
     pub async fn sync_now_with_remote(
@@ -427,26 +576,50 @@ impl MizeApp {
         allow_secrets: bool,
     ) -> Result<SyncState, DomainError> {
         let sync_lock = self.sync_mutex.lock().await;
-        self.run_sync_cycle_locked(&sync_lock, remote, allow_secrets)
-            .await
+        self.run_sync_cycle_locked(
+            &sync_lock,
+            RemoteSource::InjectedDirect(remote),
+            allow_secrets,
+            false,
+        )
+        .await
     }
 
-    async fn run_sync_cycle_locked(
+    pub(crate) async fn run_sync_cycle_locked(
         &self,
         _sync_lock: &tokio::sync::MutexGuard<'_, ()>,
-        remote: Arc<dyn SyncRemote>,
+        remote_source: RemoteSource,
         allow_secrets: bool,
+        skip_media: bool,
     ) -> Result<SyncState, DomainError> {
-        let _in_flight = SyncInFlightGuard::acquire(&self.sync_in_flight);
+        let in_flight = SyncInFlightGuard::acquire(&self.sync_in_flight);
+        let start_cfg_gen = self.sync_config_gen.load(Ordering::SeqCst);
 
         let Some((repo, branch)) = self.sync_settings_target().await else {
+            drop(in_flight);
+            self.reconcile_after_in_flight_drop(start_cfg_gen).await;
             return Err(DomainError::Validation(
                 "Chưa bật đồng bộ hoặc chưa chọn GitHub repository".to_string(),
             ));
         };
 
+        let remote = match remote_source.resolve_or_err(self).await {
+            Ok(r) => r,
+            Err(err) => {
+                drop(in_flight);
+                self.reconcile_after_in_flight_drop(start_cfg_gen).await;
+                return Err(err);
+            }
+        };
+
         {
             let mut st = self.sync_state.write().await;
+            if self.sync_config_gen.load(Ordering::SeqCst) != start_cfg_gen {
+                drop(st);
+                drop(in_flight);
+                self.reconcile_after_in_flight_drop(start_cfg_gen).await;
+                return Ok(self.get_sync_state().await);
+            }
             st.status = SyncStatus::Syncing;
             st.repo = Some(repo.clone());
             st.branch = branch.clone();
@@ -457,245 +630,115 @@ impl MizeApp {
 
         let mut pulled_changed = false;
         let mut reminders_changed = false;
-        let sync_res = {
+        let (aborted, synced_root, sync_res) = {
             let _guard = self.write_lock.lock().await;
-            let rt = self.runtime.read().await;
-            let engine = SyncEngine::new(remote, rt.cache.clone());
-            let out = engine
-                .sync_once(&rt.root, &repo, &branch, allow_secrets)
-                .await;
-            if let Ok(ref ok_out) = out {
-                if !ok_out.pulled_paths.is_empty() {
-                    let _ = rt.cache.rebuild().await;
-                    reminders_changed = Self::reconcile_task_reminders_runtime(&rt)
-                        .await
-                        .unwrap_or(false);
+            if self.sync_config_gen.load(Ordering::SeqCst) != start_cfg_gen {
+                (
+                    true,
+                    PathBuf::new(),
+                    Err(DomainError::Validation("Cấu hình đồng bộ đã thay đổi".into())),
+                )
+            } else {
+                let rt = self.runtime.read().await;
+                let synced_root = rt.root.clone();
+                let engine = SyncEngine::new(remote, rt.cache.clone());
+                let out = engine
+                    .sync_once_with_options(
+                        &rt.root,
+                        &repo,
+                        &branch,
+                        SyncOptions {
+                            allow_secrets,
+                            skip_media,
+                        },
+                    )
+                    .await;
+                let rebuild_pending = mize_domain::SyncStateStore::get_meta(
+                    rt.cache.as_ref(),
+                    mize_sync_github::META_CACHE_REBUILD_PENDING,
+                )
+                .await
+                .ok()
+                .flatten()
+                .as_deref()
+                    == Some("1");
+                if rebuild_pending
+                    || matches!(out, Ok(ref ok_out) if !ok_out.pulled_paths.is_empty())
+                    || matches!(out, Err(DomainError::Io(_)))
+                {
+                    if rt.cache.rebuild().await.is_ok() {
+                        reminders_changed = Self::reconcile_task_reminders_runtime(&rt)
+                            .await
+                            .unwrap_or(false);
+                        let _ = mize_domain::SyncStateStore::set_meta(
+                            rt.cache.as_ref(),
+                            mize_sync_github::META_CACHE_REBUILD_PENDING,
+                            "0",
+                        )
+                        .await;
+                    }
                     pulled_changed = true;
                 }
+                (false, synced_root, out)
             }
-            out
         };
 
-        if pulled_changed {
+        if aborted {
+            drop(in_flight);
+            let reconciled = self.reconcile_after_in_flight_drop(start_cfg_gen).await;
+            if !reconciled {
+                self.refresh_sync_state_from_current_settings().await;
+            }
+            return Ok(self.get_sync_state().await);
+        }
+
+        if pulled_changed && self.current_root().await == synced_root {
             self.event_sink.emit(AppEvent::PagesChanged {
                 reason: "sync".to_string(),
                 touched_ids: Vec::new(),
             });
+            let _ = self.refresh_widget_today_snapshot().await;
             self.emit_tasks_changed(reminders_changed);
-        }
-
-        *self
-            .last_sync_finished_at
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-
-        match sync_res {
-            Ok(outcome) => Ok(self.emit_and_store_sync_state(outcome.state).await),
-            Err(err) => {
-                let mut prev = self.sync_state.read().await.clone();
-                prev.status = if is_offline_error(&err) {
-                    SyncStatus::Offline
-                } else {
-                    SyncStatus::Error
-                };
-                prev.last_error = Some(err.to_string());
-                self.emit_and_store_sync_state(prev).await;
-                Err(err)
+            if reminders_changed {
+                self.sync_scheduled_notifications().await;
             }
         }
-    }
 
-    async fn can_attempt_focus_sync(&self, min_interval: Duration) -> bool {
-        if self.sync_settings_target().await.is_none() {
-            return false;
-        }
-        if self.sync_in_flight.load(Ordering::SeqCst) {
-            return false;
-        }
-        {
-            let st = self.sync_state.read().await;
-            if matches!(
-                st.status,
-                SyncStatus::Syncing | SyncStatus::Conflict | SyncStatus::BlockedSecrets
-            ) {
-                return false;
-            }
-        }
-        !self.within_focus_throttle(min_interval)
-    }
-
-    pub async fn sync_on_focus(
-        &self,
-        min_interval: Duration,
-    ) -> Result<Option<SyncState>, DomainError> {
-        self.sync_on_focus_inner(RemoteSource::Github, min_interval)
-            .await
-    }
-
-    pub async fn sync_on_focus_with_remote(
-        &self,
-        remote: Arc<dyn SyncRemote>,
-        min_interval: Duration,
-    ) -> Result<Option<SyncState>, DomainError> {
-        self.sync_on_focus_inner(RemoteSource::Injected(remote), min_interval)
-            .await
-    }
-
-    async fn sync_on_focus_inner(
-        &self,
-        remote_source: RemoteSource,
-        min_interval: Duration,
-    ) -> Result<Option<SyncState>, DomainError> {
-        if !self.can_attempt_focus_sync(min_interval).await {
-            return Ok(None);
-        }
-
-        let sync_lock = self.sync_mutex.lock().await;
-        // Re-check under sync_mutex so concurrent focus calls do not run back-to-back.
-        if !self.can_attempt_focus_sync(min_interval).await {
-            return Ok(None);
-        }
-
-        let Some(remote) = remote_source.resolve(self).await? else {
-            return Ok(None);
-        };
-
-        match self.run_sync_cycle_locked(&sync_lock, remote, false).await {
-            Ok(state) => Ok(Some(state)),
-            Err(err) if is_offline_error(&err) => Ok(Some(self.get_sync_state().await)),
-            Err(err) => Err(err),
-        }
-    }
-
-    pub async fn sync_before_close(&self, timeout: Duration) -> CloseSyncOutcome {
-        self.sync_before_close_inner(RemoteSource::Github, timeout)
-            .await
-    }
-
-    pub async fn sync_before_close_with_remote(
-        &self,
-        remote: Arc<dyn SyncRemote>,
-        timeout: Duration,
-    ) -> CloseSyncOutcome {
-        self.sync_before_close_inner(RemoteSource::Injected(remote), timeout)
-            .await
-    }
-
-    async fn sync_before_close_inner(
-        &self,
-        remote_source: RemoteSource,
-        timeout: Duration,
-    ) -> CloseSyncOutcome {
-        if self.sync_settings_target().await.is_none() {
-            return CloseSyncOutcome::AllowClose;
-        }
-
-        let current_status = self.sync_state.read().await.status;
-        if matches!(
-            current_status,
-            SyncStatus::Offline | SyncStatus::Conflict | SyncStatus::BlockedSecrets
-        ) {
-            return CloseSyncOutcome::AllowClose;
-        }
-
-        let in_flight = self.sync_in_flight.load(Ordering::SeqCst);
-        if !in_flight && current_status != SyncStatus::Syncing && self.current_dirty_count().await == 0 {
-            return CloseSyncOutcome::AllowClose;
-        }
-
-        let flush_fut = async {
-            let sync_lock = self.sync_mutex.lock().await;
-            if self.sync_settings_target().await.is_none() {
-                return CloseSyncOutcome::AllowClose;
-            }
-            let state = self.sync_state.read().await.clone();
-            if state.status == SyncStatus::Conflict || !state.conflicts.is_empty() {
-                return CloseSyncOutcome::HoldForConflict;
-            }
-            if state.status == SyncStatus::BlockedSecrets || !state.secret_warnings.is_empty() {
-                return CloseSyncOutcome::HoldForSecrets;
-            }
-            if matches!(state.status, SyncStatus::Offline | SyncStatus::Error) {
-                return CloseSyncOutcome::AllowClose;
-            }
-            if self.current_dirty_count().await == 0 {
-                return CloseSyncOutcome::AllowClose;
-            }
-            let Ok(Some(remote)) = remote_source.resolve(self).await else {
-                return CloseSyncOutcome::AllowClose;
-            };
-            match self.run_sync_cycle_locked(&sync_lock, remote, false).await {
-                Ok(next) => close_outcome_from_state(&next),
-                Err(_) => CloseSyncOutcome::AllowClose,
-            }
-        };
-
-        match tokio::time::timeout(timeout, flush_fut).await {
-            Ok(outcome) => outcome,
-            Err(_) => {
-                // If timeout dropped our own in-flight future, restore Syncing -> Dirty/Idle.
-                if !self.sync_in_flight.load(Ordering::SeqCst) {
-                    let mut st = self.sync_state.write().await;
-                    if st.status == SyncStatus::Syncing {
-                        let dirty_count = {
-                            let rt = self.runtime.read().await;
-                            SyncEngine::count_dirty(&rt.root, rt.cache.as_ref())
-                                .await
-                                .unwrap_or(st.dirty_count)
-                        };
-                        st.dirty_count = dirty_count;
-                        st.status = if dirty_count > 0 {
-                            SyncStatus::Dirty
+        let commit_stale = {
+            let mut guard = self.sync_state.write().await;
+            let unchanged = self.sync_config_gen.load(Ordering::SeqCst) == start_cfg_gen;
+            if unchanged {
+                *self
+                    .last_sync_finished_at
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                match &sync_res {
+                    Ok(outcome) => self.commit_sync_state_locked(&mut guard, outcome.state.clone()),
+                    Err(err) => {
+                        let mut prev = guard.clone();
+                        prev.status = if is_offline_error(err) {
+                            SyncStatus::Offline
                         } else {
-                            SyncStatus::Idle
+                            SyncStatus::Error
                         };
-                        self.event_sink.emit(AppEvent::SyncStatus(st.clone()));
+                        prev.last_error = Some(err.to_string());
+                        self.commit_sync_state_locked(&mut guard, prev);
                     }
                 }
-                CloseSyncOutcome::AllowClose
             }
-        }
-    }
-
-    async fn can_attempt_background_sync(&self) -> bool {
-        if self.sync_settings_target().await.is_none() {
-            return false;
-        }
-        if self.sync_in_flight.load(Ordering::SeqCst) {
-            return false;
-        }
-        let status = self.sync_state.read().await.status;
-        if matches!(
-            status,
-            SyncStatus::Conflict | SyncStatus::BlockedSecrets | SyncStatus::Syncing
-        ) {
-            return false;
-        }
-        self.current_dirty_count().await > 0
-    }
-
-    pub async fn sync_background_if_dirty(&self) {
-        self.sync_background_if_dirty_inner(RemoteSource::Github)
-            .await;
-    }
-
-    pub async fn sync_background_if_dirty_with_remote(&self, remote: Arc<dyn SyncRemote>) {
-        self.sync_background_if_dirty_inner(RemoteSource::Injected(remote))
-            .await;
-    }
-
-    async fn sync_background_if_dirty_inner(&self, remote_source: RemoteSource) {
-        if !self.can_attempt_background_sync().await {
-            return;
-        }
-        let sync_lock = self.sync_mutex.lock().await;
-        if !self.can_attempt_background_sync().await {
-            return;
-        }
-        let Ok(Some(remote)) = remote_source.resolve(self).await else {
-            return;
+            !unchanged
         };
-        let _ = self.run_sync_cycle_locked(&sync_lock, remote, false).await;
+
+        drop(in_flight);
+        let reconciled = self.reconcile_after_in_flight_drop(start_cfg_gen).await;
+        if commit_stale && !reconciled {
+            self.refresh_sync_state_from_current_settings().await;
+        }
+
+        match sync_res {
+            Ok(_) => Ok(self.get_sync_state().await),
+            Err(err) => Err(err),
+        }
     }
 
     pub async fn resolve_sync_conflict(
@@ -703,73 +746,122 @@ impl MizeApp {
         path: &str,
         resolution: SyncConflictResolution,
     ) -> Result<SyncState, DomainError> {
-        let settings = self.settings.read().await.clone();
-        let repo = settings.sync.repo.trim().to_string();
-        let branch = if settings.sync.branch.trim().is_empty() {
-            "main".to_string()
-        } else {
-            settings.sync.branch.trim().to_string()
-        };
-        if repo.is_empty() {
-            return Err(DomainError::Validation(
-                "Chưa cấu hình repository".to_string(),
-            ));
-        }
-        let token = self.resolve_github_token(None).await?;
-        let remote = Arc::new(GithubApiClient::new(token));
+        let _sync_lock = self.sync_mutex.lock().await;
+        let in_flight = SyncInFlightGuard::acquire(&self.sync_in_flight);
+        let start_cfg_gen = self.sync_config_gen.load(Ordering::SeqCst);
 
-        let (dirty_count, reminders_changed) = {
+        let op_res: Result<Option<(usize, bool, PathBuf)>, DomainError> = async {
+            let Some((repo, branch)) = self.sync_settings_target().await else {
+                return Err(DomainError::Validation(
+                    "Chưa bật đồng bộ hoặc chưa chọn GitHub repository".to_string(),
+                ));
+            };
+            let token = self.resolve_github_token(None).await?;
+            let remote = Arc::new(GithubApiClient::new(token));
             let _guard = self.write_lock.lock().await;
+            if self.sync_config_gen.load(Ordering::SeqCst) != start_cfg_gen {
+                return Ok(None);
+            }
             let rt = self.runtime.read().await;
+            let synced_root = rt.root.clone();
             let engine = SyncEngine::new(remote, rt.cache.clone());
-            engine
+            let resolve_res = engine
                 .resolve_conflict(&rt.root, &repo, &branch, path, resolution)
-                .await?;
+                .await;
+            if let Err(err) = resolve_res {
+                let rebuild_pending = mize_domain::SyncStateStore::get_meta(
+                    rt.cache.as_ref(),
+                    mize_sync_github::META_CACHE_REBUILD_PENDING,
+                )
+                .await
+                .ok()
+                .flatten()
+                .as_deref()
+                    == Some("1");
+                if rebuild_pending && rt.cache.rebuild().await.is_ok() {
+                    let _ = Self::reconcile_task_reminders_runtime(&rt).await;
+                    let _ = mize_domain::SyncStateStore::set_meta(
+                        rt.cache.as_ref(),
+                        mize_sync_github::META_CACHE_REBUILD_PENDING,
+                        "0",
+                    )
+                    .await;
+                }
+                return Err(err);
+            }
             let reminders_changed = if resolution != SyncConflictResolution::Overwrite {
                 rt.cache.rebuild().await?;
+                let _ = mize_domain::SyncStateStore::set_meta(
+                    rt.cache.as_ref(),
+                    mize_sync_github::META_CACHE_REBUILD_PENDING,
+                    "0",
+                )
+                .await;
                 Self::reconcile_task_reminders_runtime(&rt).await?
             } else {
                 false
             };
-            let dirty_count = SyncEngine::count_dirty(&rt.root, rt.cache.as_ref())
+            let dirty_count = count_dirty_for_target(&rt, &repo, &branch, false)
                 .await
                 .unwrap_or(0);
-            (dirty_count, reminders_changed)
-        };
+            Ok(Some((dirty_count, reminders_changed, synced_root)))
+        }
+        .await;
 
-        if resolution != SyncConflictResolution::Overwrite {
-            self.event_sink.emit(AppEvent::PagesChanged {
-                reason: "sync".to_string(),
-                touched_ids: Vec::new(),
-            });
-            self.emit_tasks_changed(reminders_changed);
+        let mut needs_refresh = false;
+        if let Ok(Some((dirty_count, reminders_changed, ref synced_root))) = op_res {
+            if resolution != SyncConflictResolution::Overwrite
+                && self.current_root().await == *synced_root
+            {
+                self.event_sink.emit(AppEvent::PagesChanged {
+                    reason: "sync".to_string(),
+                    touched_ids: Vec::new(),
+                });
+                let _ = self.refresh_widget_today_snapshot().await;
+                self.emit_tasks_changed(reminders_changed);
+                if reminders_changed {
+                    self.sync_scheduled_notifications().await;
+                }
+            }
+
+            let mut st = self.sync_state.write().await;
+            if self.sync_config_gen.load(Ordering::SeqCst) == start_cfg_gen {
+                let mut next = st.clone();
+                next.conflicts.retain(|c| c.path != path);
+                next.dirty_count = dirty_count;
+                next.last_error = None;
+                next.status = if !next.conflicts.is_empty() {
+                    SyncStatus::Conflict
+                } else if !next.secret_warnings.is_empty() {
+                    SyncStatus::BlockedSecrets
+                } else if dirty_count > 0 {
+                    SyncStatus::Dirty
+                } else {
+                    SyncStatus::Idle
+                };
+                self.commit_sync_state_locked(&mut st, next);
+            } else {
+                needs_refresh = true;
+            }
+        } else if matches!(op_res, Ok(None)) {
+            needs_refresh = true;
         }
 
-        let mut next = self.sync_state.read().await.clone();
-        next.conflicts.retain(|c| c.path != path);
-        next.dirty_count = dirty_count;
-        next.last_error = None;
-        next.status = if !next.conflicts.is_empty() {
-            SyncStatus::Conflict
-        } else if !next.secret_warnings.is_empty() {
-            SyncStatus::BlockedSecrets
-        } else if dirty_count > 0 {
-            SyncStatus::Dirty
-        } else {
-            SyncStatus::Idle
-        };
+        drop(in_flight);
+        let reconciled = self.reconcile_after_in_flight_drop(start_cfg_gen).await;
+        if needs_refresh && !reconciled {
+            self.refresh_sync_state_from_current_settings().await;
+        }
 
-        Ok(self.emit_and_store_sync_state(next).await)
+        match op_res {
+            Ok(_) => Ok(self.get_sync_state().await),
+            Err(err) => Err(err),
+        }
     }
 
     pub async fn get_conflict_diff(&self, path: &str) -> Result<ConflictDiffView, DomainError> {
         let settings = self.settings.read().await.clone();
-        let repo = settings.sync.repo.trim().to_string();
-        let branch = if settings.sync.branch.trim().is_empty() {
-            "main".to_string()
-        } else {
-            settings.sync.branch.trim().to_string()
-        };
+        let (repo, branch) = resolve_repo_branch(&settings);
         if repo.is_empty() {
             return Err(DomainError::Validation(
                 "Chưa cấu hình repository".to_string(),
@@ -782,57 +874,5 @@ impl MizeApp {
         engine
             .compute_conflict_diff(&rt.root, &repo, &branch, path)
             .await
-    }
-
-    pub async fn is_auto_sync_ready(&self) -> Option<u64> {
-        let s = self.settings.read().await;
-        if !s.sync.enabled || s.sync.repo.trim().is_empty() {
-            return None;
-        }
-        let sec = s.sync.auto_sync_sec.max(10);
-        drop(s);
-        let has_tok = self
-            .secrets
-            .get(SECRET_GITHUB_TOKEN)
-            .await
-            .ok()
-            .flatten()
-            .map(|t| !t.trim().is_empty())
-            .unwrap_or(false);
-        if !has_tok {
-            return None;
-        }
-        let st = self.sync_state.read().await;
-        if matches!(st.status, SyncStatus::Conflict | SyncStatus::BlockedSecrets) {
-            return None;
-        }
-        Some(sec)
-    }
-}
-
-pub async fn run_auto_sync_loop(app: Arc<MizeApp>) {
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    if app.is_auto_sync_ready().await.is_some() && !app.sync_in_flight.load(Ordering::SeqCst) {
-        let _ = app.sync_now(false).await;
-    }
-    loop {
-        app.auto_sync_notify.notified().await;
-        let Some(sec) = app.is_auto_sync_ready().await else {
-            continue;
-        };
-        tokio::time::sleep(Duration::from_secs(sec)).await;
-        // Coalesce burst edits while sleeping.
-        if let Some(_still_ready) = app.is_auto_sync_ready().await {
-            let state = app.get_sync_state().await;
-            if state.dirty_count > 0
-                && !app.sync_in_flight.load(Ordering::SeqCst)
-                && !matches!(
-                    state.status,
-                    SyncStatus::Syncing | SyncStatus::Conflict | SyncStatus::BlockedSecrets
-                )
-            {
-                let _ = app.sync_now(false).await;
-            }
-        }
     }
 }

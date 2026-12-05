@@ -6,11 +6,13 @@ use async_trait::async_trait;
 use chrono::{Duration, SecondsFormat, Utc};
 use tempfile::TempDir;
 
-use mize_app::{run_reminder_loop, InMemorySecretStore, MizeApp, NoopEventSink};
+use mize_app::{
+    run_reminder_loop, InMemorySecretStore, MizeApp, NoopEventSink, MAX_OS_SCHEDULED_REMINDERS,
+};
 use mize_domain::{
-    AppEvent, DomainError, EventSink, NotificationChannel, NotificationSettingsPatch,
-    NotificationStore, ReminderItem, ReminderStatus, ReminderTargetKind, SettingsPatch,
-    UpsertReminderInput,
+    AppEvent, CreateTaskInput, DomainError, EventSink, NotificationChannel,
+    NotificationSettingsPatch, NotificationStore, ReminderItem, ReminderStatus, ReminderTargetKind,
+    SettingsPatch, UpsertReminderInput,
 };
 use mize_storage::SqliteIndexCache;
 
@@ -18,6 +20,8 @@ use mize_storage::SqliteIndexCache;
 struct SpyChannel {
     live_items: Mutex<Vec<ReminderItem>>,
     missed_batches: Mutex<Vec<usize>>,
+    scheduled_batches: Mutex<Vec<Vec<ReminderItem>>>,
+    cleared_batches: Mutex<Vec<Vec<String>>>,
 }
 
 #[async_trait]
@@ -29,6 +33,22 @@ impl NotificationChannel for SpyChannel {
 
     async fn notify_missed_batch(&self, count: usize) -> Result<(), DomainError> {
         self.missed_batches.lock().unwrap().push(count);
+        Ok(())
+    }
+
+    async fn sync_scheduled(&self, upcoming: &[ReminderItem]) -> Result<(), DomainError> {
+        self.scheduled_batches
+            .lock()
+            .unwrap()
+            .push(upcoming.to_vec());
+        Ok(())
+    }
+
+    async fn clear_delivered(&self, reminder_ids: &[String]) -> Result<(), DomainError> {
+        self.cleared_batches
+            .lock()
+            .unwrap()
+            .push(reminder_ids.to_vec());
         Ok(())
     }
 }
@@ -482,4 +502,118 @@ async fn schedule_test_reminder_rejects_extreme_delay_without_panicking() {
         .await
         .expect_err("i64::MIN delay should return validation error");
     assert!(matches!(min_err, DomainError::Validation(_)));
+}
+
+#[tokio::test]
+async fn os_scheduler_caps_upcoming_at_48_and_clears_delivered_on_dismiss() {
+    let tmp = TempDir::new().unwrap();
+    let app = MizeApp::open(
+        tmp.path(),
+        Arc::new(InMemorySecretStore::new()),
+        Arc::new(NoopEventSink),
+    )
+    .await
+    .unwrap();
+
+    for i in (0..55).rev() {
+        app.upsert_reminder(UpsertReminderInput {
+            id: None,
+            source_key: None,
+            title: format!("Future #{i:02}"),
+            body: None,
+            fire_at: iso_offset(Duration::minutes(10 + i as i64)),
+            target_kind: None,
+            target_id: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    let channel = Arc::new(SpyChannel::default());
+    app.register_notification_channel(channel.clone()).await;
+
+    let batches = channel.scheduled_batches.lock().unwrap().clone();
+    let latest = batches
+        .last()
+        .expect("register_notification_channel should sync scheduled");
+    assert_eq!(latest.len(), MAX_OS_SCHEDULED_REMINDERS);
+    assert_eq!(latest[0].title, "Future #00");
+    assert_eq!(latest[47].title, "Future #47");
+
+    // Fire one overdue reminder, tick it, then dismiss it and verify clear_delivered runs.
+    let overdue = app
+        .upsert_reminder(UpsertReminderInput {
+            id: None,
+            source_key: None,
+            title: "Due now".to_string(),
+            body: None,
+            fire_at: iso_offset(Duration::seconds(-5)),
+            target_kind: None,
+            target_id: None,
+        })
+        .await
+        .unwrap();
+    app.tick_due_reminders().await.unwrap();
+    app.dismiss_reminder(&overdue.id).await.unwrap();
+
+    let cleared = channel.cleared_batches.lock().unwrap().clone();
+    assert!(cleared.iter().any(|ids| ids.contains(&overdue.id)));
+}
+
+#[tokio::test]
+async fn tasks_write_widget_today_json_and_lifecycle_sync_fast_paths() {
+    let tmp = TempDir::new().unwrap();
+    let app = MizeApp::open(
+        tmp.path(),
+        Arc::new(InMemorySecretStore::new()),
+        Arc::new(NoopEventSink),
+    )
+    .await
+    .unwrap();
+
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let created = app
+        .create_task(CreateTaskInput {
+            title: "Ôn bài Giải tích".to_string(),
+            due_date: Some(today.clone()),
+            due_time: Some("09:30".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let untimed = app
+        .create_task(CreateTaskInput {
+            title: "Đọc tài liệu".to_string(),
+            due_date: Some(today.clone()),
+            due_time: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let snapshot_path = tmp.path().join(".mize").join("widget_today.json");
+    assert!(snapshot_path.is_file());
+    let raw = fs::read_to_string(&snapshot_path).unwrap();
+    let val: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(val["todayDate"], today);
+    assert_eq!(val["todayCount"], 2);
+    assert_eq!(val["items"][0]["id"], created.id);
+    assert_eq!(val["items"][0]["title"], "Ôn bài Giải tích");
+    let untimed_item = val["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == untimed.id)
+        .expect("untimed task present in widget items");
+    assert!(untimed_item.get("dueTime").is_none());
+    assert!(!raw.contains(": null") && !raw.contains(":null"));
+
+    // Lifecycle syncs cleanly return Unconfigured state without error when offline/unconfigured.
+    let bg = app
+        .sync_before_background(StdDuration::from_millis(200), true)
+        .await;
+    assert_eq!(bg.status, mize_domain::SyncStatus::Unconfigured);
+    let resumed = app.sync_on_resume(StdDuration::from_secs(30), true).await;
+    assert_eq!(resumed.status, mize_domain::SyncStatus::Unconfigured);
 }

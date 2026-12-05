@@ -366,6 +366,7 @@ export function useChatSessions({
   const queuedCaptureItems = useAiCapture((s) => s.queuedAttachments);
   useEffect(() => {
     if (queuedCaptureItems.length === 0) return;
+    if (loadingSession || isLoadingSessionRef.current) return;
     const items = useAiCapture.getState().consumeQueuedAttachments();
     if (items.length === 0) return;
     setPendingFiles((prev) => {
@@ -378,7 +379,7 @@ export function useChatSessions({
     setHistoryOpen(false);
     useNotifications.getState().closeAiNotifications();
     window.setTimeout(() => textareaRef.current?.focus(), 20);
-  }, [queuedCaptureItems, textareaRef]);
+  }, [queuedCaptureItems, loadingSession, textareaRef]);
 
   function ensureWritableSession() {
     const prevId = activeSessionIdRef.current;

@@ -12,14 +12,20 @@
 .env.*
 # app settings (holds API keys — never commit)
 /settings.json
-# rust & local sqlite cache
+# rust, generated mobile projects & local sqlite cache
 /target/
 /src-tauri/target/
+/src-tauri/gen/
 /.mize/cache.db*
+/.mize/cache/
+/.mize/widget_today.json
 /.mize/secrets.json
+/.mize/secrets.enc
+/.mize/.vault.key
 /dist-linux/
-# internal implementation plans
+# internal implementation plans & local reports
 /docs/superpowers/plans/
+/docs/mize-notion-detailed-report.md
 # local build helper script
 /scripts/build-local.ps1
 

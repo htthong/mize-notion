@@ -386,6 +386,8 @@ describe("BL-14 Page Version History frontend", () => {
     );
     expect(modalHtml).toContain('role="dialog"');
     expect(modalHtml).toContain('aria-modal="true"');
+    expect(modalHtml).toContain("safe-pt");
+    expect(modalHtml).toContain("max-h-[34%]");
     expect(modalHtml).toContain("Lịch sử phiên bản");
     expect(modalHtml).toContain("Ghi chú nghiên cứu");
 
@@ -595,6 +597,10 @@ describe("BL-14 Page Version History frontend", () => {
     expect(diffInspectorHtml).toContain(">+<");
     expect(diffInspectorHtml).toContain(">−<");
     expect(diffInspectorHtml).toContain("Khôi phục phiên bản này");
+    expect(diffInspectorHtml).toContain("overflow-y-auto");
+    expect(diffInspectorHtml).toContain("[@media(min-width:768px)_and_(min-height:600px)]:overflow-hidden");
+    expect(diffInspectorHtml).toContain("[@media(min-width:768px)_and_(min-height:600px)]:overflow-y-auto");
+    expect(diffInspectorHtml).not.toContain("md:overflow-hidden");
 
     const previewBodyHtml = renderToStaticMarkup(
       createElement(PageHistoryDiffBody, {

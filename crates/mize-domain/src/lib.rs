@@ -5,6 +5,7 @@ pub mod models;
 pub mod ports;
 pub mod reminders;
 pub mod service;
+pub mod settings_models;
 pub mod task_frontmatter;
 pub mod tasks;
 pub mod templates;

@@ -24,7 +24,7 @@ export function ShellSyncBar({
 
   if (status === "syncing") {
     label = "Đang đồng bộ…";
-    dotCls = "bg-indigo-500 animate-pulse";
+    dotCls = "bg-zinc-700 dark:bg-zinc-200 animate-pulse";
     Icon = RefreshCw;
     onClick = () => {};
     title = "Đang đồng bộ với GitHub";

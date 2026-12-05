@@ -11,9 +11,10 @@ use mize_app::{CloseSyncOutcome, InMemorySecretStore, MizeApp, NoopEventSink};
 use mize_domain::{
     DomainError, GithubRepoSummary, GithubUserProfile, GithubVerifyResult, PendingFileChange,
     RemoteBranchHead, RemoteTreeEntry, RemoteTreeSnapshot, SecretStore, SettingsPatch, SyncRemote,
-    SyncSettingsPatch, SyncStatus,
+    SyncSettingsPatch, SyncStateStore, SyncStatus,
 };
-use mize_sync_github::{git_blob_sha1, is_synced_rel_path};
+use mize_storage::SqliteIndexCache;
+use mize_sync_github::{git_blob_sha1, is_synced_rel_path, META_CACHE_REBUILD_PENDING};
 
 #[derive(Default)]
 struct MockRemoteInner {
@@ -21,6 +22,7 @@ struct MockRemoteInner {
     branches: HashMap<String, RemoteBranchHead>,
     trees: HashMap<String, BTreeMap<String, String>>,
     blobs: HashMap<String, Vec<u8>>,
+    pushed_log: Vec<(String, String)>,
     delay_ms: u64,
     fail_network: bool,
     conflict_on_sync: bool,
@@ -67,6 +69,10 @@ impl MockRemote {
 
     fn max_active_syncs(&self) -> usize {
         self.inner.lock().unwrap().max_active_syncs
+    }
+
+    fn pushed_log(&self) -> Vec<(String, String)> {
+        self.inner.lock().unwrap().pushed_log.clone()
     }
 
     fn apply_conflict_mutation(st: &mut MockRemoteInner, branch: &str) {
@@ -220,7 +226,7 @@ impl SyncRemote for MockRemote {
 
     async fn push_commit(
         &self,
-        _repo: &str,
+        repo: &str,
         branch: &str,
         parent: Option<&RemoteBranchHead>,
         changes: &[PendingFileChange],
@@ -245,6 +251,7 @@ impl SyncRemote for MockRemote {
             .and_then(|h| st.trees.get(&h.commit_sha).cloned())
             .unwrap_or_default();
         for ch in changes {
+            st.pushed_log.push((repo.to_string(), ch.path.clone()));
             match &ch.content {
                 Some(bytes) => {
                     let sha = git_blob_sha1(&ch.path, bytes);
@@ -584,8 +591,8 @@ async fn focus_skips_and_close_timeout_preserves_other_in_flight_sync() {
         async move { app.sync_now_with_remote(remote, false).await }
     });
 
-    for _ in 0..50 {
-        if app.is_sync_in_flight() {
+    for _ in 0..100 {
+        if app.is_sync_in_flight() && remote.fetch_tree_calls() >= 1 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -805,4 +812,394 @@ async fn concurrent_sync_on_focus_calls_run_at_most_once_within_min_interval() {
         assert_eq!(remote.max_active_syncs(), 1);
         assert_eq!(secrets.get_calls(), 1);
     }
+}
+
+#[tokio::test]
+async fn mobile_resume_and_background_fast_paths_avoid_secret_store_reads() {
+    // Unconfigured app: sync_on_resume and sync_before_background read 0 secrets.
+    let tmp_unconf = TempDir::new().unwrap();
+    let unconf_secrets = CountingSecretStore::new();
+    let unconf_app = MizeApp::open(
+        tmp_unconf.path(),
+        unconf_secrets.clone(),
+        Arc::new(NoopEventSink),
+    )
+    .await
+    .unwrap();
+    unconf_secrets.reset_get_calls();
+    assert_eq!(
+        unconf_app
+            .sync_on_resume(Duration::from_secs(30), false)
+            .await
+            .status,
+        SyncStatus::Unconfigured
+    );
+    assert_eq!(
+        unconf_app
+            .sync_before_background(Duration::from_millis(200), false)
+            .await
+            .status,
+        SyncStatus::Unconfigured
+    );
+    assert_eq!(unconf_secrets.get_calls(), 0);
+
+    // Configured app: after one sync, throttled resume & clean background read 0 secrets.
+    let (_tmp, secrets, app) = open_configured_app_with_secrets().await;
+    let remote = MockRemote::new();
+    app.create_page("Mobile Fast Path Note", "root")
+        .await
+        .unwrap();
+    app.sync_now_with_remote(remote.clone(), false)
+        .await
+        .unwrap();
+    secrets.reset_get_calls();
+    assert_eq!(
+        app.sync_on_resume(Duration::from_secs(30), false)
+            .await
+            .status,
+        SyncStatus::Idle
+    );
+    assert_eq!(
+        app.sync_before_background(Duration::from_millis(200), false)
+            .await
+            .status,
+        SyncStatus::Idle
+    );
+    assert_eq!(secrets.get_calls(), 0);
+}
+
+#[tokio::test]
+async fn missing_token_unconfigured_fast_paths_avoid_secret_store_reads() {
+    let tmp = TempDir::new().unwrap();
+    let secrets = CountingSecretStore::new();
+    let app = MizeApp::open(tmp.path(), secrets.clone(), Arc::new(NoopEventSink))
+        .await
+        .unwrap();
+    app.save_settings(SettingsPatch {
+        sync: Some(SyncSettingsPatch {
+            enabled: Some(true),
+            repo: Some("user/mize-notes".to_string()),
+            branch: Some("main".to_string()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert_eq!(app.get_sync_state().await.status, SyncStatus::Unconfigured);
+
+    secrets.reset_get_calls();
+    assert!(app
+        .sync_on_focus(Duration::from_secs(30))
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        app.sync_before_close(Duration::from_millis(200)).await,
+        CloseSyncOutcome::AllowClose
+    );
+    app.sync_background_if_dirty().await;
+    assert_eq!(
+        app.sync_on_resume(Duration::from_secs(30), false)
+            .await
+            .status,
+        SyncStatus::Unconfigured
+    );
+    assert_eq!(
+        app.sync_before_background(Duration::from_millis(200), false)
+            .await
+            .status,
+        SyncStatus::Unconfigured
+    );
+    assert!(app.is_auto_sync_ready().await.is_none());
+    assert_eq!(secrets.get_calls(), 0);
+}
+
+#[tokio::test]
+async fn set_no_sync_prunes_only_excluded_page_secret_warnings_and_skips_secret_store_on_mutations()
+{
+    let (_tmp, secrets, app) = open_configured_app_with_secrets().await;
+    let remote = MockRemote::new();
+
+    let page_a = app.create_page("Secret Note A", "root").await.unwrap();
+    app.update_body(&page_a.id, "token: ghp_AbCdEf1234567890GhIjKl123456")
+        .await
+        .unwrap();
+    let page_b = app.create_page("Secret Note B", "root").await.unwrap();
+    app.update_body(&page_b.id, "api=sk-proj-AbCdEf1234567890XyZwVu1234")
+        .await
+        .unwrap();
+    let page_safe = app.create_page("Safe Note", "root").await.unwrap();
+    app.update_body(&page_safe.id, "hello").await.unwrap();
+
+    let blocked = app.sync_now_with_remote(remote.clone(), false).await.unwrap();
+    assert_eq!(blocked.status, SyncStatus::BlockedSecrets);
+    assert!(blocked
+        .secret_warnings
+        .iter()
+        .any(|f| f.page_id.as_deref() == Some(page_a.id.as_str())));
+    assert!(blocked
+        .secret_warnings
+        .iter()
+        .any(|f| f.page_id.as_deref() == Some(page_b.id.as_str())));
+
+    secrets.reset_get_calls();
+    app.set_no_sync(&page_a.id, true).await.unwrap();
+    assert_eq!(secrets.get_calls(), 0);
+    let after_a = app.get_sync_state().await;
+    assert_eq!(after_a.status, SyncStatus::BlockedSecrets);
+    assert!(!after_a
+        .secret_warnings
+        .iter()
+        .any(|f| f.page_id.as_deref() == Some(page_a.id.as_str())));
+    assert!(after_a
+        .secret_warnings
+        .iter()
+        .any(|f| f.page_id.as_deref() == Some(page_b.id.as_str())));
+
+    app.set_no_sync(&page_b.id, true).await.unwrap();
+    assert_eq!(secrets.get_calls(), 0);
+    let after_b = app.get_sync_state().await;
+    assert!(after_b.secret_warnings.is_empty());
+    assert_eq!(after_b.status, SyncStatus::Dirty);
+    assert_eq!(after_b.dirty_count, 1);
+
+    app.update_body(&page_safe.id, "updated").await.unwrap();
+    assert_eq!(secrets.get_calls(), 0);
+    assert_eq!(app.get_sync_state().await.status, SyncStatus::Dirty);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mid_sync_logout_and_data_dir_switch_are_never_overwritten_by_in_flight_sync() {
+    // Part A: github_logout while sync_now_with_remote is in flight -> final status MUST be Unconfigured.
+    let (_tmp_a, raw_app_a) = open_configured_app().await;
+    let app_a = Arc::new(raw_app_a);
+    let remote_a = MockRemote::new();
+    app_a.create_page("Logout Race Note", "root").await.unwrap();
+    remote_a.set_delay_ms(80);
+
+    let h_a = tokio::spawn({
+        let app = Arc::clone(&app_a);
+        let remote = Arc::clone(&remote_a);
+        async move { app.sync_now_with_remote(remote, false).await }
+    });
+    for _ in 0..50 {
+        if app_a.is_sync_in_flight() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(app_a.is_sync_in_flight());
+    app_a.github_logout().await.unwrap();
+    let _ = h_a.await.unwrap();
+    assert_eq!(app_a.get_sync_state().await.status, SyncStatus::Unconfigured);
+
+    // Part B: Switching data_dir while sync_now_with_remote is in flight -> new empty workspace state is preserved.
+    let (_tmp_b, raw_app_b) = open_configured_app().await;
+    let app_b = Arc::new(raw_app_b);
+    let remote_b = MockRemote::new();
+    app_b.create_page("Dirty Old Workspace", "root").await.unwrap();
+    remote_b.set_delay_ms(80);
+
+    let h_b = tokio::spawn({
+        let app = Arc::clone(&app_b);
+        let remote = Arc::clone(&remote_b);
+        async move { app.sync_now_with_remote(remote, false).await }
+    });
+    for _ in 0..50 {
+        if app_b.is_sync_in_flight() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(app_b.is_sync_in_flight());
+
+    let new_data_dir = TempDir::new().unwrap();
+    app_b
+        .save_settings(SettingsPatch {
+            data_dir: Some(new_data_dir.path().to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let _ = h_b.await.unwrap();
+    let final_b = app_b.get_sync_state().await;
+    assert_eq!(final_b.dirty_count, 0);
+    assert!(final_b.last_sync_at.is_none());
+}
+
+#[tokio::test]
+async fn workspace_open_rebuilds_cache_when_cache_rebuild_pending_flag_is_set() {
+    let dir = TempDir::new().unwrap();
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let app = MizeApp::open(dir.path(), secrets.clone(), Arc::new(NoopEventSink))
+        .await
+        .unwrap();
+    app.create_page("Existing Page", "root").await.unwrap();
+    let root = app.current_root().await;
+    drop(app);
+
+    // Simulate an interrupted pull that wrote a page file to disk and set cache_rebuild_pending = "1"
+    let stray_dir = root.join("pages/crash-pulled_c999");
+    std::fs::create_dir_all(&stray_dir).unwrap();
+    std::fs::write(
+        stray_dir.join("main.md"),
+        "---\nid: c999\ntitle: Pulled Before Crash\nparentId: root\ncreated: 2026-12-01T00:00:00Z\nupdated: 2026-12-01T00:00:00Z\n---\nrecovered body\n",
+    )
+    .unwrap();
+    let cache = SqliteIndexCache::open(&root).unwrap();
+    SyncStateStore::set_meta(&cache, META_CACHE_REBUILD_PENDING, "1")
+        .await
+        .unwrap();
+    drop(cache);
+
+    let reopened = MizeApp::open(dir.path(), secrets, Arc::new(NoopEventSink))
+        .await
+        .unwrap();
+    let view = reopened.list_pages(None).await.unwrap();
+    assert!(view.pages.iter().any(|p| p.id == "c999"));
+    let cache_after = SqliteIndexCache::open(&root).unwrap();
+    assert_eq!(
+        SyncStateStore::get_meta(&cache_after, META_CACHE_REBUILD_PENDING)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("0")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_sync_aborts_without_touching_new_workspace_when_data_dir_and_repo_switch_under_write_lock(
+) {
+    let tmp = TempDir::new().unwrap();
+    let vault_b_dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(vault_b_dir.path().join("pages/vault-b_b111")).unwrap();
+    std::fs::write(
+        vault_b_dir.path().join("pages/vault-b_b111/main.md"),
+        "---\nid: b111\ntitle: Vault B Secret Note\nparentId: root\ncreated: 2026-12-01T00:00:00Z\nupdated: 2026-12-01T00:00:00Z\n---\nvault b content\n",
+    )
+    .unwrap();
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let app = Arc::new(
+        MizeApp::open(tmp.path(), secrets, Arc::new(NoopEventSink))
+            .await
+            .unwrap(),
+    );
+    app.save_settings(SettingsPatch {
+        sync: Some(SyncSettingsPatch {
+            enabled: Some(true),
+            repo: Some("user/vault-a".to_string()),
+            branch: Some("main".to_string()),
+            github_token: Some("ghp_mocktoken1234567890abcdef".to_string()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    app.create_page("Vault A Note", "root").await.unwrap();
+
+    let remote_a = MockRemote::new();
+    remote_a.set_delay_ms(80);
+    let remote_check = MockRemote::new();
+
+    // h1 acquires sync_mutex + write_lock (holding write_lock during remote_a's delay)
+    let h1 = tokio::spawn({
+        let app = Arc::clone(&app);
+        let remote = Arc::clone(&remote_a);
+        async move { app.sync_now_with_remote(remote, false).await }
+    });
+    for _ in 0..50 {
+        if app.is_sync_in_flight() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(app.is_sync_in_flight());
+
+    // Queue h2 on sync_mutex while concurrently switching data_dir -> vault_b_dir and repo -> user/vault-b
+    let h2 = tokio::spawn({
+        let app = Arc::clone(&app);
+        let remote = Arc::clone(&remote_check);
+        async move { app.sync_now_with_remote(remote, false).await }
+    });
+    tokio::task::yield_now().await;
+    app.save_settings(SettingsPatch {
+        data_dir: Some(vault_b_dir.path().to_string_lossy().into_owned()),
+        sync: Some(SyncSettingsPatch {
+            enabled: Some(true),
+            repo: Some("user/vault-b".to_string()),
+            branch: Some("main".to_string()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    let _ = h1.await.unwrap();
+    let _ = h2.await.unwrap();
+
+    assert!(remote_a
+        .pushed_log()
+        .iter()
+        .all(|(r, p)| r == "user/vault-a" && !p.contains("vault-b_b111")));
+    assert!(remote_check
+        .pushed_log()
+        .iter()
+        .all(|(r, p)| {
+            !(r == "user/vault-a" && p.contains("vault-b_b111"))
+                && !(r == "user/vault-b" && p.contains("vault-a-note"))
+        }));
+    assert_eq!(app.get_sync_state().await.repo.as_deref(), Some("user/vault-b"));
+}
+
+#[tokio::test]
+async fn switching_repo_target_counts_local_files_as_dirty_for_triggers_and_mutations() {
+    let (_tmp, app) = open_configured_app().await;
+    let normal = app.create_page("Syncable Note", "root").await.unwrap();
+    let excluded = app.create_page("Private Note", "root").await.unwrap();
+    app.set_no_sync(&excluded.id, true).await.unwrap();
+
+    let remote_a = MockRemote::new();
+    let synced = app.sync_now_with_remote(remote_a.clone(), false).await.unwrap();
+    assert_eq!(synced.status, SyncStatus::Idle);
+    assert_eq!(synced.dirty_count, 0);
+
+    // Switch target to user/repo-b with whitespace around branch name.
+    app.save_settings(SettingsPatch {
+        sync: Some(SyncSettingsPatch {
+            enabled: Some(true),
+            repo: Some("user/repo-b".to_string()),
+            branch: Some(" main ".to_string()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    let switched = app.get_sync_state().await;
+    assert_eq!(switched.status, SyncStatus::Dirty);
+    assert_eq!(switched.dirty_count, 2);
+    assert_eq!(switched.repo.as_deref(), Some("user/repo-b"));
+    assert_eq!(switched.branch, "main");
+
+    // Local mutation on an excluded page runs notify_workspace_mutated and MUST keep dirty_count > 0.
+    app.update_body(&excluded.id, "updated private body").await.unwrap();
+    let after_mut = app.get_sync_state().await;
+    assert_eq!(after_mut.status, SyncStatus::Dirty);
+    assert_eq!(after_mut.dirty_count, 2);
+
+    // Background sync trigger must NOT fast-path out against repo-a's old sync_files.
+    let remote_b = MockRemote::new();
+    app.sync_background_if_dirty_with_remote(remote_b.clone()).await;
+
+    let pushed = remote_b.pushed_log();
+    assert!(pushed
+        .iter()
+        .any(|(r, p)| r == "user/repo-b" && p.contains(&normal.id)));
+    assert!(!pushed.iter().any(|(_, p)| p.contains(&excluded.id)));
+    assert_eq!(app.get_sync_state().await.status, SyncStatus::Idle);
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { LayoutTemplate, PanelLeft, Plus, Search, Sparkles } from "lucide-react";
+import { GitBranch, LayoutTemplate, PanelLeft, Plus, Search, Sparkles } from "lucide-react";
 import { formatRelativeTimeVi } from "@/lib/ai/chat-history";
 import { recentPageContextLabel, recentPages } from "@/lib/pages/selectors";
 import type { PageMeta } from "@/lib/pages/types";
@@ -21,6 +21,7 @@ export function ShellWelcomeView({
   onCreateQuickPage,
   onOpenTemplatePicker,
   onOpenPalette,
+  onOpenGithubSync,
   onPickRecentPage,
 }: {
   pages: Record<string, PageMeta>;
@@ -32,9 +33,11 @@ export function ShellWelcomeView({
   onCreateQuickPage: (title: string) => void;
   onOpenTemplatePicker: (req: TemplatePickerRequest) => void;
   onOpenPalette: () => void;
+  onOpenGithubSync?: () => void;
   onPickRecentPage: (id: string) => void;
 }) {
   const welcomeRecent = recentPages(pages, WELCOME_RECENT_LIMIT);
+  const isEmptyWorkspace = Object.keys(pages).length === 0;
 
   return (
     <div className="flex min-h-full flex-col">
@@ -61,7 +64,7 @@ export function ShellWelcomeView({
         </div>
       )}
       <div className="mx-auto flex w-full max-w-xl flex-1 flex-col items-center justify-center px-6 py-16 text-center">
-        <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-zinc-200/80 bg-zinc-50 text-zinc-700 shadow-soft dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200">
+        <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-zinc-200/80 bg-zinc-50 text-zinc-700 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200">
           <Sparkles className="h-5 w-5" strokeWidth={1.6} />
         </div>
         <h1 className="mt-4 text-lg font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
@@ -74,7 +77,7 @@ export function ShellWelcomeView({
           <button
             type="button"
             onClick={() => onCreateQuickPage("Trang mới")}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-[13px] font-medium text-white shadow-soft transition hover:bg-zinc-800 active:scale-[0.98] dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-[13px] font-medium text-white transition hover:bg-zinc-800 active:scale-[0.98] dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
           >
             <Plus className="h-3.5 w-3.5" strokeWidth={2} />
             Tạo trang mới
@@ -82,21 +85,33 @@ export function ShellWelcomeView({
           <button
             type="button"
             onClick={() => onOpenTemplatePicker({ targetParentId: "root" })}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 text-[13px] font-medium text-zinc-700 shadow-soft transition hover:bg-zinc-50 active:scale-[0.98] dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 text-[13px] font-medium text-zinc-700 transition hover:bg-zinc-50 active:scale-[0.98] dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
           >
             <LayoutTemplate className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
             Tạo từ mẫu…
           </button>
+          {onOpenGithubSync && (viewport === "mobile" || isEmptyWorkspace) && (
+            <button
+              type="button"
+              onClick={onOpenGithubSync}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 text-[13px] font-medium text-zinc-700 transition hover:bg-zinc-50 active:scale-[0.98] dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+            >
+              <GitBranch className="h-3.5 w-3.5 text-zinc-500" strokeWidth={1.75} />
+              Kết nối GitHub & kéo ghi chú từ PC
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenPalette}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 text-[13px] font-medium text-zinc-700 shadow-soft transition hover:bg-zinc-50 active:scale-[0.98] dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 text-[13px] font-medium text-zinc-700 transition hover:bg-zinc-50 active:scale-[0.98] dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
           >
             <Search className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
             Tìm nhanh
-            <kbd className="ml-1 rounded bg-zinc-100 px-1 py-0.5 font-mono text-[10px] text-zinc-500 dark:bg-white/[0.08] dark:text-zinc-400">
-              ⌘K
-            </kbd>
+            {viewport !== "mobile" && (
+              <kbd className="ml-1 rounded bg-zinc-100 px-1 py-0.5 font-mono text-[10px] text-zinc-500 dark:bg-white/[0.08] dark:text-zinc-400">
+                ⌘K
+              </kbd>
+            )}
           </button>
         </div>
         {welcomeRecent.length > 0 && (

@@ -6,6 +6,7 @@ import {
   applyVersionToFiles,
   buildReleaseNotes,
   compareSemver,
+  computeAndroidVersionCode,
   computeNextVersion,
   detectBumpFromCommits,
   parseSemver,
@@ -142,8 +143,32 @@ describe("release-version helpers", () => {
       expect(JSON.parse(fs.readFileSync(path.join(tmp, "src-tauri", "tauri.conf.json"), "utf8")).version).toBe("0.2.5");
       expect(JSON.parse(fs.readFileSync(path.join(tmp, "package.json"), "utf8")).version).toBe("0.2.5");
       expect(fs.readFileSync(path.join(tmp, "Cargo.toml"), "utf8")).toContain('version = "0.2.5"');
+
+      fs.writeFileSync(
+        path.join(tmp, "src-tauri", "tauri.android.conf.json"),
+        '{\n  "bundle": {\n    "android": {\n      "minSdkVersion": 26,\n      "versionCode": 1000\n    }\n  }\n}\n',
+        "utf8"
+      );
+      const androidRes = applyVersionToFiles(tmp, "1.2.3");
+      expect(androidRes.updated).toContain("src-tauri/tauri.android.conf.json");
+      expect(
+        JSON.parse(fs.readFileSync(path.join(tmp, "src-tauri", "tauri.android.conf.json"), "utf8"))
+          .bundle.android.versionCode
+      ).toBe(1002003);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it("computes monotonically increasing Android versionCode values from SemVer", () => {
+    expect(computeAndroidVersionCode("0.0.1")).toBe(1);
+    expect(computeAndroidVersionCode("0.1.0")).toBe(1000);
+    expect(computeAndroidVersionCode("0.2.5")).toBe(2005);
+    expect(computeAndroidVersionCode("v1.0.0")).toBe(1_000_000);
+    expect(computeAndroidVersionCode("1.10.2")).toBe(1_010_002);
+    expect(() => computeAndroidVersionCode("0.0.0")).toThrow();
+    expect(() => computeAndroidVersionCode("2001.0.0")).toThrow();
+    expect(() => computeAndroidVersionCode("1.1000.0")).toThrow();
+    expect(() => computeAndroidVersionCode("0.0.1000")).toThrow();
   });
 });

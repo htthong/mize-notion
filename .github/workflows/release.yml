@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
@@ -40,7 +40,7 @@ jobs:
       - name: Install Linux system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -70,6 +70,9 @@ jobs:
 
       - name: TypeScript typecheck
         run: npm run typecheck
+
+      - name: Architecture & code guardrails
+        run: npm run check:arch
 
       - name: Frontend unit tests
         run: npm test
@@ -156,9 +159,300 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  build-android:
+    needs: verify
+    runs-on: ubuntu-24.04
+    outputs:
+      apk_built: ${{ steps.signing-secrets.outputs.enabled }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      JAVA_VERSION: "21"
+      NDK_VERSION: "27.2.12479018"
+      ANDROID_API_LEVEL: "37"
+      ANDROID_BUILD_TOOLS: "37.0.0"
+      RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - name: Check Android signing secrets
+        id: signing-secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Android signing secrets not configured — skipping signed Android APK build."
+          fi
+
+      - name: Checkout
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Install Android SDK & NDK
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        run: |
+          ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$ANDROID_HOME" ]; then
+            echo "::error::Android SDK directory not found at $ANDROID_HOME"
+            exit 1
+          fi
+          SDKMANAGER=""
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          elif command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          else
+            SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n1 || true)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found under $ANDROID_HOME/cmdline-tools"
+            exit 1
+          fi
+          SDKMANAGER_BIN_DIR="$(dirname "$SDKMANAGER")"
+          export ANDROID_HOME
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export PATH="$SDKMANAGER_BIN_DIR:$ANDROID_HOME/platform-tools:$PATH"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "$SDKMANAGER_BIN_DIR" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses > /dev/null 2>&1 || true
+
+          SDK_LIST="$("$SDKMANAGER" --sdk_root="$ANDROID_HOME" --list 2>/dev/null || true)"
+          PLATFORM_SDK="$(printf '%s\n' "$SDK_LIST" | grep -oE "platforms;android-${ANDROID_API_LEVEL}(\.[0-9]+)?([[:space:]]|\$)" | awk '!found { print $1; found = 1 }' || true)"
+          if [ -z "$PLATFORM_SDK" ]; then
+            PLATFORM_SDK="platforms;android-${ANDROID_API_LEVEL}"
+          fi
+
+          BUILD_TOOLS_PKG="$(printf '%s\n' "$SDK_LIST" | awk -v t="build-tools;${ANDROID_BUILD_TOOLS}" '$1 == t && !found { print $1; found = 1 }' || true)"
+          if [ -z "$BUILD_TOOLS_PKG" ]; then
+            BUILD_TOOLS_PKG="$(printf '%s\n' "$SDK_LIST" | awk -v api="${ANDROID_API_LEVEL}" '$1 ~ ("^build-tools;" api "\\.") { print $1 }' | sort -V | tail -n1 || true)"
+          fi
+          if [ -z "$BUILD_TOOLS_PKG" ]; then
+            BUILD_TOOLS_PKG="$(printf '%s\n' "$SDK_LIST" | awk '$1 ~ /^build-tools;36\./ { print $1 }' | sort -V | tail -n1 || true)"
+          fi
+          if [ -z "$BUILD_TOOLS_PKG" ]; then
+            BUILD_TOOLS_PKG="build-tools;${ANDROID_BUILD_TOOLS}"
+          fi
+
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
+            "platform-tools" \
+            "platforms;android-36" \
+            "$PLATFORM_SDK" \
+            "$BUILD_TOOLS_PKG" \
+            "ndk;${NDK_VERSION}"
+
+          PLATFORM_DIR="${PLATFORM_SDK#platforms;}"
+          if [ ! -e "${ANDROID_HOME}/platforms/android-${ANDROID_API_LEVEL}" ] && [ -d "${ANDROID_HOME}/platforms/${PLATFORM_DIR}" ]; then
+            ln -s "${ANDROID_HOME}/platforms/${PLATFORM_DIR}" "${ANDROID_HOME}/platforms/android-${ANDROID_API_LEVEL}"
+          fi
+          echo "ANDROID_BUILD_TOOLS=${BUILD_TOOLS_PKG#build-tools;}" >> "$GITHUB_ENV"
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Setup Rust with Android target
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust build
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache Gradle
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'package-lock.json', 'src-tauri/tauri*.conf.json') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Configure Gradle Maven Central mirror
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat <<'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          gradle.beforeSettings { settings ->
+              settings.pluginManagement.repositories { repos ->
+                  repos.maven {
+                      name = "GoogleMavenCentralMirror"
+                      url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+                  }
+                  repos.google()
+                  repos.gradlePluginPortal()
+                  repos.mavenCentral()
+              }
+          }
+
+          gradle.allprojects { proj ->
+              proj.buildscript.repositories.maven {
+                  name = "GoogleMavenCentralMirror"
+                  url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+              }
+              proj.repositories.maven {
+                  name = "GoogleMavenCentralMirror"
+                  url = java.net.URI.create("https://maven-central.storage-download.googleapis.com/maven2/")
+              }
+          }
+          EOF
+
+      - name: Install frontend dependencies
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        run: npm ci
+
+      - name: Apply resolved version
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        run: node scripts/release-version.mjs --apply
+
+      - name: Initialize Tauri Android project & apply overlay
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        run: |
+          if [ ! -d "src-tauri/gen/android" ]; then
+            npx tauri android init --ci --skip-targets-install
+          fi
+          node scripts/apply-android-overlay.mjs
+
+      - name: Build Android release APK (aarch64)
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        run: |
+          run_with_retry() {
+            local attempt=1
+            local max_attempts=3
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge "$max_attempts" ]; then
+                return 1
+              fi
+              if [ -x src-tauri/gen/android/gradlew ]; then
+                src-tauri/gen/android/gradlew --stop || true
+              fi
+              local wait_sec=$((attempt * 15))
+              echo "::warning::Android release build failed on attempt ${attempt}/${max_attempts}; retrying in ${wait_sec}s..."
+              sleep "$wait_sec"
+              attempt=$((attempt + 1))
+            done
+          }
+
+          run_with_retry npx tauri android build --apk --target aarch64 --ci
+
+      - name: Sign & verify Android APK
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          RAW_APK="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' ! -name '*-debug.apk' | sort | awk '!found { print; found = 1 }')"
+          if [ -z "$RAW_APK" ] || [ ! -f "$RAW_APK" ]; then
+            echo "::error::Built Android release APK not found."
+            exit 1
+          fi
+          OUT_APK="Mize-Notion_${RELEASE_VERSION}_android-arm64.apk"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          "${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}/zipalign" -P 16 -f 4 "$RAW_APK" "$RUNNER_TEMP/aligned.apk"
+          "${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}/apksigner" sign \
+            --ks "$RUNNER_TEMP/release.keystore" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "$OUT_APK" \
+            "$RUNNER_TEMP/aligned.apk"
+          "${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}/apksigner" verify --verbose "$OUT_APK"
+          "${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}/zipalign" -c -P 16 4 "$OUT_APK"
+
+          READELF="${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          if [ ! -x "$READELF" ]; then
+            echo "::error::llvm-readelf not found at $READELF"
+            exit 1
+          fi
+          rm -rf "$RUNNER_TEMP/apk-elf-check"
+          mkdir -p "$RUNNER_TEMP/apk-elf-check"
+          unzip -q -o "$OUT_APK" 'lib/*/*.so' -d "$RUNNER_TEMP/apk-elf-check" || true
+          so_count=0
+          while IFS= read -r -d '' so_file; do
+            so_count=$((so_count + 1))
+            load_count=0
+            while read -r align_val; do
+              load_count=$((load_count + 1))
+              if ! [[ "$align_val" =~ ^0[xX][0-9a-fA-F]+$ || "$align_val" =~ ^[0-9]+$ ]] || [ $((align_val)) -lt 16384 ]; then
+                echo "::error::ELF LOAD segment alignment ${align_val} < 16384 in ${so_file}"
+                exit 1
+              fi
+            done < <("$READELF" -lW "$so_file" | awk '$1 == "LOAD" { print $NF }')
+            if [ "$load_count" -eq 0 ]; then
+              echo "::error::No LOAD segments found in ${so_file}"
+              exit 1
+            fi
+          done < <(find "$RUNNER_TEMP/apk-elf-check" -type f -name '*.so' -print0)
+          rm -rf "$RUNNER_TEMP/apk-elf-check"
+          if [ "$so_count" -eq 0 ]; then
+            echo "::error::No native .so files found inside $OUT_APK"
+            exit 1
+          fi
+
+      - name: Clean temporary Android keystore
+        if: always() && steps.signing-secrets.outputs.enabled == 'true'
+        run: rm -rf "$RUNNER_TEMP/release.keystore" "$RUNNER_TEMP/aligned.apk" "$RUNNER_TEMP/apk-elf-check"
+
+      - name: Generate Android SHA-256 checksums
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        run: node scripts/release-checksums.mjs --files "Mize-Notion_${RELEASE_VERSION}_android-arm64.apk" --out checksums-android.txt
+
+      - name: Attest Android build provenance
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-checksums: checksums-android.txt
+
+      - name: Upload Android checksums artifact
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: checksums-android
+          path: checksums-android.txt
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload signed Android APK artifact
+        if: steps.signing-secrets.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: Mize-Notion_${{ needs.verify.outputs.version }}_android-arm64.apk
+          retention-days: 1
+          if-no-files-found: error
+
   publish-checksums:
-    needs: [verify, build-tauri]
-    runs-on: ubuntu-22.04
+    needs: [verify, build-tauri, build-android]
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       id-token: write
@@ -179,6 +473,13 @@ jobs:
           path: checksums-artifacts
           merge-multiple: true
 
+      - name: Download signed Android APK
+        if: needs.build-android.outputs.apk_built == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: android-apk-artifacts
+
       - name: Merge SHA256SUMS.txt
         run: node scripts/release-checksums.mjs --merge checksums-artifacts --out SHA256SUMS.txt
 
@@ -187,13 +488,14 @@ jobs:
         with:
           subject-path: SHA256SUMS.txt
 
-      - name: Upload SHA256SUMS.txt to Draft Release
+      - name: Upload SHA256SUMS.txt and Android APK to Draft Release
         uses: actions/github-script@v7
         env:
           RELEASE_TAG: ${{ needs.verify.outputs.tag }}
         with:
           script: |
             const fs = require("node:fs");
+            const path = require("node:path");
             const tag = process.env.RELEASE_TAG;
             const { owner, repo } = context.repo;
             const { data: releases } = await github.rest.repos.listReleases({
@@ -207,23 +509,45 @@ jobs:
               core.setFailed(`Release not found for tag ${tag}`);
               return;
             }
-            const existing = (release.assets ?? []).find((a) => a.name === "SHA256SUMS.txt");
-            if (existing) {
-              await github.rest.repos.deleteReleaseAsset({
+            async function uploadAssetReplacing(name, filePath, contentType) {
+              const existing = (release.assets ?? []).find((a) => a.name === name);
+              if (existing) {
+                await github.rest.repos.deleteReleaseAsset({
+                  owner,
+                  repo,
+                  asset_id: existing.id,
+                });
+              }
+              const data = fs.readFileSync(filePath);
+              await github.rest.repos.uploadReleaseAsset({
                 owner,
                 repo,
-                asset_id: existing.id,
+                release_id: release.id,
+                name,
+                data,
+                headers: {
+                  "content-type": contentType,
+                  "content-length": data.length,
+                },
               });
             }
-            const data = fs.readFileSync("SHA256SUMS.txt");
-            await github.rest.repos.uploadReleaseAsset({
-              owner,
-              repo,
-              release_id: release.id,
-              name: "SHA256SUMS.txt",
-              data,
-              headers: {
-                "content-type": "text/plain; charset=utf-8",
-                "content-length": data.length,
-              },
-            });
+
+            if (fs.existsSync("android-apk-artifacts")) {
+              const apks = fs
+                .readdirSync("android-apk-artifacts")
+                .filter((name) => name.toLowerCase().endsWith(".apk"))
+                .sort();
+              for (const apkName of apks) {
+                await uploadAssetReplacing(
+                  apkName,
+                  path.join("android-apk-artifacts", apkName),
+                  "application/vnd.android.package-archive"
+                );
+              }
+            }
+
+            await uploadAssetReplacing(
+              "SHA256SUMS.txt",
+              "SHA256SUMS.txt",
+              "text/plain; charset=utf-8"
+            );

@@ -82,6 +82,28 @@ export interface StreamRunnerDeps {
   reportError: (message: string) => void;
 }
 
+function formatStreamErrorMessage(raw: unknown): string {
+  const msg = raw instanceof Error ? raw.message : String(raw ?? "");
+  const trimmed = msg.trim();
+  if (!trimmed) {
+    return "Kết nối AI bị gián đoạn. Bấm «Thử lại» để tiếp tục.";
+  }
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.includes("network") ||
+    lower.includes("connection") ||
+    lower.includes("reset") ||
+    lower.includes("broken pipe") ||
+    lower.includes("unexpected eof") ||
+    lower.includes("eof") ||
+    lower.includes("socket") ||
+    lower.includes("timed out")
+  ) {
+    return "Kết nối AI bị gián đoạn (có thể do đổi mạng hoặc app xuống nền). Bấm «Thử lại» để tiếp tục.";
+  }
+  return trimmed;
+}
+
 export async function runSessionStream(
   deps: StreamRunnerDeps,
   sessionId: string,
@@ -223,7 +245,7 @@ export async function runSessionStream(
   } catch (e) {
     if (!isCurrentRun()) return;
     activeRuns.delete(sessionId);
-    const errMsg = e instanceof Error ? e.message : String(e);
+    const errMsg = formatStreamErrorMessage(e);
     let curMessages: ChatUiMessage[] | null = null;
 
     deps.updateSession(sessionId, (cur) => {

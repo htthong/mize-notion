@@ -155,6 +155,9 @@ export function TaskDetailStrip({
     if (!draft.pageId) return;
     usePages.getState().select(draft.pageId);
     useWorkspaceView.getState().openPage();
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("mize:open-main-view"));
+    }
   };
 
   const fieldCls =

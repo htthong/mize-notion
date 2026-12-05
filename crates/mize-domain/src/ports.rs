@@ -279,6 +279,14 @@ pub trait NotificationStore: Send + Sync {
 pub trait NotificationChannel: Send + Sync {
     async fn deliver_live(&self, item: &ReminderItem) -> Result<(), DomainError>;
     async fn notify_missed_batch(&self, count: usize) -> Result<(), DomainError>;
+    /// Reconciles upcoming OS-level scheduled notifications (e.g. Android AlarmManager / iOS UNUserNotificationCenter).
+    async fn sync_scheduled(&self, _upcoming: &[ReminderItem]) -> Result<(), DomainError> {
+        Ok(())
+    }
+    /// Removes delivered notifications from the OS shade when dismissed or deleted in-app.
+    async fn clear_delivered(&self, _reminder_ids: &[String]) -> Result<(), DomainError> {
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -296,4 +304,9 @@ pub trait TaskIndexCache: Send + Sync {
     async fn upsert_task(&self, item: &TaskItem) -> Result<(), DomainError>;
     async fn delete_task(&self, id: &str) -> Result<bool, DomainError>;
     async fn rebuild_tasks(&self) -> Result<usize, DomainError>;
+}
+
+#[async_trait]
+pub trait NetworkMeteredPort: Send + Sync {
+    async fn is_metered(&self) -> bool;
 }

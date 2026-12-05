@@ -17,11 +17,20 @@ use mize_domain::{
 };
 
 use crate::blob::{
-    collect_excluded_prefixes, git_blob_sha1, is_path_excluded, is_synced_rel_path,
-    read_synced_file, remove_file_and_prune, scan_local_workspace, write_file_atomic,
-    DEFAULT_GITIGNORE,
+    collect_excluded_prefixes, git_blob_sha1, is_media_asset_rel_path, is_path_excluded,
+    is_synced_rel_path, read_synced_file, remove_file_and_prune, scan_local_workspace,
+    write_file_atomic, DEFAULT_GITIGNORE,
 };
+pub use crate::commit_msg::build_sync_commit_message;
 use crate::secret_scan::scan_bytes_for_secrets;
+
+pub const META_CACHE_REBUILD_PENDING: &str = "cache_rebuild_pending";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SyncOptions {
+    pub allow_secrets: bool,
+    pub skip_media: bool,
+}
 
 pub const MAX_NON_FAST_FORWARD_RETRIES: usize = 2;
 pub const MAX_BLOB_CONCURRENCY: usize = 6;
@@ -100,127 +109,6 @@ async fn fetch_blobs_bounded(
         .collect())
 }
 
-fn parse_page_folder_from_main_path(path: &str) -> Option<&str> {
-    let rest = path.strip_prefix("pages/")?;
-    let folder = rest.strip_suffix("/main.md")?;
-    if folder.is_empty() || folder.contains('/') {
-        return None;
-    }
-    Some(folder)
-}
-
-fn is_task_md_path(path: &str) -> bool {
-    match path.strip_prefix("tasks/") {
-        Some(file) => !file.is_empty() && !file.contains('/') && file.ends_with(".md"),
-        None => false,
-    }
-}
-
-fn plural_word<'a>(count: usize, singular: &'a str, plural: &'a str) -> &'a str {
-    if count == 1 {
-        singular
-    } else {
-        plural
-    }
-}
-
-fn truncate_commit_message(base: &str, detail: Option<&str>) -> String {
-    const MAX_LEN: usize = 120;
-    let full = match detail {
-        Some(d) if !d.is_empty() => format!("{base} ({d})"),
-        _ => base.to_string(),
-    };
-    if full.chars().count() <= MAX_LEN {
-        return full;
-    }
-    if let Some(d) = detail {
-        let base_len = base.chars().count();
-        // Reserve 4 chars for " (" + "…)"
-        if base_len + 5 <= MAX_LEN {
-            let avail = MAX_LEN - base_len - 4;
-            let trimmed: String = d.chars().take(avail).collect();
-            let trimmed = trimmed.trim_end_matches(|c: char| c.is_whitespace() || c == ',');
-            if !trimmed.is_empty() {
-                return format!("{base} ({trimmed}…)");
-            }
-        }
-    }
-    let mut out: String = full.chars().take(MAX_LEN - 1).collect();
-    out.push('…');
-    out
-}
-
-pub fn build_sync_commit_message(changes: &[PendingFileChange]) -> String {
-    let mut seen_pages = BTreeSet::new();
-    let mut page_count = 0usize;
-    let mut page_names: Vec<String> = Vec::new();
-    let mut task_count = 0usize;
-    let mut other_count = 0usize;
-
-    for ch in changes {
-        if let Some(folder) = parse_page_folder_from_main_path(&ch.path) {
-            if seen_pages.insert(ch.path.as_str()) {
-                page_count += 1;
-                if let Some(bytes) = ch.content.as_deref() {
-                    let name = std::str::from_utf8(bytes)
-                        .ok()
-                        .and_then(|raw| parse_main(raw).ok())
-                        .map(|(fm, _)| fm.title.trim().to_string())
-                        .filter(|t| !t.is_empty())
-                        .unwrap_or_else(|| folder.to_string());
-                    if !page_names.contains(&name) {
-                        page_names.push(name);
-                    }
-                }
-            }
-        } else if is_task_md_path(&ch.path) {
-            task_count += 1;
-        } else {
-            other_count += 1;
-        }
-    }
-
-    if page_count == 0 && task_count == 0 {
-        let total = other_count;
-        return truncate_commit_message(
-            &format!("sync: update {total} {}", plural_word(total, "file", "files")),
-            None,
-        );
-    }
-
-    let mut summary_parts = Vec::new();
-    if page_count > 0 {
-        summary_parts.push(format!(
-            "{page_count} {}",
-            plural_word(page_count, "page", "pages")
-        ));
-    }
-    if task_count > 0 {
-        summary_parts.push(format!(
-            "{task_count} {}",
-            plural_word(task_count, "task", "tasks")
-        ));
-    }
-    if other_count > 0 {
-        summary_parts.push(format!(
-            "{other_count} {}",
-            plural_word(other_count, "file", "files")
-        ));
-    }
-
-    let base = format!("sync: update {}", summary_parts.join(", "));
-    let detail = if page_names.is_empty() {
-        None
-    } else if page_names.len() <= 3 {
-        Some(page_names.join(", "))
-    } else {
-        let extra = page_names.len() - 3;
-        Some(format!("{}, +{extra} more", page_names[..3].join(", ")))
-    };
-
-    truncate_commit_message(&base, detail.as_deref())
-}
-
 pub struct SyncEngine {
     remote: Arc<dyn SyncRemote>,
     store: Arc<dyn SyncStateStore>,
@@ -234,6 +122,14 @@ impl SyncEngine {
     pub async fn count_dirty(
         root: &Path,
         store: &dyn SyncStateStore,
+    ) -> Result<usize, DomainError> {
+        Self::count_dirty_filtered(root, store, false).await
+    }
+
+    pub async fn count_dirty_filtered(
+        root: &Path,
+        store: &dyn SyncStateStore,
+        skip_media: bool,
     ) -> Result<usize, DomainError> {
         let excluded = collect_excluded_prefixes(root);
         let local_files = scan_local_workspace(root)?;
@@ -256,6 +152,9 @@ impl SyncEngine {
             if is_path_excluded(&path, &excluded) {
                 continue;
             }
+            if skip_media && is_media_asset_rel_path(&path) {
+                continue;
+            }
             let local_sha = local_files
                 .get(&path)
                 .map(|bytes| git_blob_sha1(&path, bytes));
@@ -274,9 +173,28 @@ impl SyncEngine {
         branch: &str,
         allow_secrets: bool,
     ) -> Result<SyncOutcome, DomainError> {
+        self.sync_once_with_options(
+            root,
+            repo,
+            branch,
+            SyncOptions {
+                allow_secrets,
+                skip_media: false,
+            },
+        )
+        .await
+    }
+
+    pub async fn sync_once_with_options(
+        &self,
+        root: &Path,
+        repo: &str,
+        branch: &str,
+        opts: SyncOptions,
+    ) -> Result<SyncOutcome, DomainError> {
         let mut retries = 0usize;
         loop {
-            match self.sync_attempt(root, repo, branch, allow_secrets).await {
+            match self.sync_attempt(root, repo, branch, opts).await {
                 Ok(outcome) => return Ok(outcome),
                 Err(DomainError::NonFastForward(msg)) => {
                     if retries >= MAX_NON_FAST_FORWARD_RETRIES {
@@ -295,7 +213,7 @@ impl SyncEngine {
         root: &Path,
         repo: &str,
         branch: &str,
-        allow_secrets: bool,
+        opts: SyncOptions,
     ) -> Result<SyncOutcome, DomainError> {
         let repo = repo.trim();
         let branch = branch.trim();
@@ -308,13 +226,38 @@ impl SyncEngine {
         let stored_repo = self.store.get_meta("repo").await?;
         let stored_branch = self.store.get_meta("branch").await?;
         if stored_repo.as_deref() != Some(repo) || stored_branch.as_deref() != Some(branch) {
+            let prev_rebuild_pending = self.store.get_meta(META_CACHE_REBUILD_PENDING).await?;
             self.store.clear_all().await?;
+            self.store.set_meta("repo", repo).await?;
+            self.store.set_meta("branch", branch).await?;
+            if let Some(pending) = prev_rebuild_pending {
+                self.store
+                    .set_meta(META_CACHE_REBUILD_PENDING, &pending)
+                    .await?;
+            }
         }
 
         let excluded = collect_excluded_prefixes(root);
-        let mut local_files = scan_local_workspace(root)?;
+        let local_files = scan_local_workspace(root)?;
         let snapshot = self.remote.fetch_tree(repo, branch).await?;
         let initial_empty_remote = snapshot.head.is_none();
+
+        if initial_empty_remote {
+            // Clear stale sync_files before secret scan or bootstrap_branch can mutate remote head.
+            let prev_last_sync = self.store.get_meta("last_sync_at").await?;
+            let prev_rebuild_pending = self.store.get_meta(META_CACHE_REBUILD_PENDING).await?;
+            self.store.clear_all().await?;
+            self.store.set_meta("repo", repo).await?;
+            self.store.set_meta("branch", branch).await?;
+            if let Some(ts) = prev_last_sync {
+                self.store.set_meta("last_sync_at", &ts).await?;
+            }
+            if let Some(pending) = prev_rebuild_pending {
+                self.store
+                    .set_meta(META_CACHE_REBUILD_PENDING, &pending)
+                    .await?;
+            }
+        }
 
         let mut remote_shas: BTreeMap<String, String> = BTreeMap::new();
         for entry in snapshot.entries {
@@ -344,6 +287,9 @@ impl SyncEngine {
         let mut pending_pulls: Vec<PullOp> = Vec::new();
         let mut pending_push: Vec<(String, Option<String>, Option<Vec<u8>>)> = Vec::new();
         let mut conflict_specs: Vec<ConflictSpec> = Vec::new();
+        let mut deferred_local_media = 0usize;
+        let mut skipped_default_gitignore = false;
+        let default_gi_sha = git_blob_sha1(".gitignore", DEFAULT_GITIGNORE);
 
         for path in all_paths {
             if is_path_excluded(&path, &excluded) {
@@ -367,6 +313,11 @@ impl SyncEngine {
                         }
                     }
                 }
+            } else if opts.skip_media && is_media_asset_rel_path(&path) {
+                if local_sha != base_sha {
+                    deferred_local_media += 1;
+                }
+                continue;
             } else if local_sha == base_sha {
                 // Remote-only change -> pull
                 if let Some(rsha) = remote_sha {
@@ -381,7 +332,8 @@ impl SyncEngine {
                 // Local-only change -> push
                 if initial_empty_remote && path == ".gitignore" {
                     // bootstrap_branch creates .gitignore cleanly; avoid redundant re-upload unless user customized it.
-                    if local_bytes.map(|b| b.as_slice()) == Some(DEFAULT_GITIGNORE) {
+                    if local_sha.as_deref() == Some(default_gi_sha.as_str()) {
+                        skipped_default_gitignore = true;
                         continue;
                     }
                 }
@@ -393,6 +345,35 @@ impl SyncEngine {
                     local_sha: local_sha.unwrap_or_default(),
                     remote_sha,
                     base_sha,
+                });
+            }
+        }
+
+        // Scan pending uploads locally before fetching any remote pull/conflict blobs over HTTP.
+        if !opts.allow_secrets && !pending_push.is_empty() {
+            let mut secret_warnings: Vec<SecretFinding> = Vec::new();
+            for (path, _, content) in &pending_push {
+                if let Some(bytes) = content.as_deref() {
+                    secret_warnings.extend(scan_bytes_for_secrets(path, bytes));
+                }
+            }
+            if !secret_warnings.is_empty() {
+                let last_sync_at = self.store.get_meta("last_sync_at").await?;
+                return Ok(SyncOutcome {
+                    state: SyncState {
+                        status: SyncStatus::BlockedSecrets,
+                        repo: Some(repo.to_string()),
+                        branch: branch.to_string(),
+                        dirty_count: pending_push.len()
+                            + conflict_specs.len()
+                            + deferred_local_media,
+                        last_sync_at,
+                        conflicts: Vec::new(),
+                        secret_warnings,
+                        last_error: None,
+                    },
+                    pulled_paths: Vec::new(),
+                    pushed_paths: Vec::new(),
                 });
             }
         }
@@ -429,6 +410,86 @@ impl SyncEngine {
             conflict_blobs.insert(path, bytes);
         }
 
+        let mut conflicts = Vec::with_capacity(conflict_specs.len());
+        for spec in conflict_specs {
+            let remote_bytes = conflict_blobs.remove(&spec.path);
+            let local_bytes = local_files.get(&spec.path).map(Vec::as_slice);
+            conflicts.push(build_conflict_from_bytes(
+                &spec.path,
+                local_bytes,
+                &spec.local_sha,
+                spec.remote_sha.as_deref(),
+                spec.base_sha,
+                remote_bytes,
+            ));
+        }
+
+        let need_push = !pending_push.is_empty() || initial_empty_remote;
+        let mut pushed_paths = Vec::new();
+        let mut latest_commit_sha = snapshot.head.as_ref().map(|h| h.commit_sha.clone());
+
+        if need_push {
+            let push_changes: Vec<PendingFileChange> = pending_push
+                .iter()
+                .map(|(path, _, content)| PendingFileChange {
+                    path: path.clone(),
+                    content: content.clone(),
+                })
+                .collect();
+            let message = build_sync_commit_message(&push_changes);
+            let new_head = self
+                .remote
+                .push_commit(
+                    repo,
+                    branch,
+                    snapshot.head.as_ref(),
+                    &push_changes,
+                    &message,
+                )
+                .await?;
+            latest_commit_sha = Some(new_head.commit_sha);
+
+            // Persist pushed records & head meta before pull disk writes so partial I/O errors cannot desync base SHAs.
+            for (path, new_sha_opt, _) in pending_push {
+                if let Some(sha) = new_sha_opt {
+                    self.store
+                        .upsert_file(&SyncFileRecord {
+                            rel_path: path.clone(),
+                            base_blob_sha: Some(sha.clone()),
+                            local_blob_sha: Some(sha),
+                            last_synced_at: Some(now.clone()),
+                        })
+                        .await?;
+                } else {
+                    self.store.delete_file(&path).await?;
+                }
+                pushed_paths.push(path);
+            }
+
+            self.store.set_meta("repo", repo).await?;
+            self.store.set_meta("branch", branch).await?;
+            if let Some(ref sha) = latest_commit_sha {
+                self.store.set_meta("last_commit_sha", sha).await?;
+            }
+
+            if initial_empty_remote {
+                let write_gi = !local_files.contains_key(".gitignore");
+                if write_gi {
+                    write_file_atomic(root, ".gitignore", DEFAULT_GITIGNORE)?;
+                }
+                if write_gi || skipped_default_gitignore {
+                    self.store
+                        .upsert_file(&SyncFileRecord {
+                            rel_path: ".gitignore".to_string(),
+                            base_blob_sha: Some(default_gi_sha.clone()),
+                            local_blob_sha: Some(default_gi_sha),
+                            last_synced_at: Some(now.clone()),
+                        })
+                        .await?;
+                }
+            }
+        }
+
         for op in reconcile_ops {
             match op {
                 ReconcileOp::Upsert { path, sha } => {
@@ -445,6 +506,10 @@ impl SyncEngine {
                     self.store.delete_file(&path).await?;
                 }
             }
+        }
+
+        if !pending_pulls.is_empty() {
+            self.store.set_meta(META_CACHE_REBUILD_PENDING, "1").await?;
         }
 
         let mut pulled_paths = Vec::with_capacity(pending_pulls.len());
@@ -473,114 +538,22 @@ impl SyncEngine {
             }
         }
 
-        let mut conflicts = Vec::with_capacity(conflict_specs.len());
-        for spec in conflict_specs {
-            let remote_bytes = conflict_blobs.remove(&spec.path);
-            let local_bytes = local_files.get(&spec.path).map(Vec::as_slice);
-            conflicts.push(build_conflict_from_bytes(
-                &spec.path,
-                local_bytes,
-                &spec.local_sha,
-                spec.remote_sha.as_deref(),
-                spec.base_sha,
-                remote_bytes,
-            ));
-        }
-
-        if !allow_secrets && !pending_push.is_empty() {
-            let mut secret_warnings: Vec<SecretFinding> = Vec::new();
-            for (path, _, content) in &pending_push {
-                if let Some(bytes) = content.as_deref() {
-                    secret_warnings.extend(scan_bytes_for_secrets(path, bytes));
-                }
-            }
-            if !secret_warnings.is_empty() {
-                let last_sync_at = self.store.get_meta("last_sync_at").await?;
-                return Ok(SyncOutcome {
-                    state: SyncState {
-                        status: SyncStatus::BlockedSecrets,
-                        repo: Some(repo.to_string()),
-                        branch: branch.to_string(),
-                        dirty_count: pending_push.len() + conflicts.len(),
-                        last_sync_at,
-                        conflicts,
-                        secret_warnings,
-                        last_error: None,
-                    },
-                    pulled_paths,
-                    pushed_paths: Vec::new(),
-                });
+        if !need_push {
+            self.store.set_meta("repo", repo).await?;
+            self.store.set_meta("branch", branch).await?;
+            if let Some(sha) = latest_commit_sha {
+                self.store.set_meta("last_commit_sha", &sha).await?;
             }
         }
-
-        let mut pushed_paths = Vec::new();
-        let mut latest_commit_sha = snapshot.head.as_ref().map(|h| h.commit_sha.clone());
-
-        if !pending_push.is_empty() || (initial_empty_remote && !local_files.contains_key(".gitignore"))
-        {
-            let push_changes: Vec<PendingFileChange> = pending_push
-                .iter()
-                .map(|(path, _, content)| PendingFileChange {
-                    path: path.clone(),
-                    content: content.clone(),
-                })
-                .collect();
-            let message = build_sync_commit_message(&push_changes);
-            let new_head = self
-                .remote
-                .push_commit(
-                    repo,
-                    branch,
-                    snapshot.head.as_ref(),
-                    &push_changes,
-                    &message,
-                )
-                .await?;
-            latest_commit_sha = Some(new_head.commit_sha);
-
-            if initial_empty_remote && !local_files.contains_key(".gitignore") {
-                write_file_atomic(root, ".gitignore", DEFAULT_GITIGNORE)?;
-                let gi_sha = git_blob_sha1(".gitignore", DEFAULT_GITIGNORE);
-                self.store
-                    .upsert_file(&SyncFileRecord {
-                        rel_path: ".gitignore".to_string(),
-                        base_blob_sha: Some(gi_sha.clone()),
-                        local_blob_sha: Some(gi_sha),
-                        last_synced_at: Some(now.clone()),
-                    })
-                    .await?;
-                local_files.insert(".gitignore".to_string(), DEFAULT_GITIGNORE.to_vec());
-            }
-
-            for (path, new_sha_opt, _) in pending_push {
-                if let Some(sha) = new_sha_opt {
-                    self.store
-                        .upsert_file(&SyncFileRecord {
-                            rel_path: path.clone(),
-                            base_blob_sha: Some(sha.clone()),
-                            local_blob_sha: Some(sha),
-                            last_synced_at: Some(now.clone()),
-                        })
-                        .await?;
-                } else {
-                    self.store.delete_file(&path).await?;
-                }
-                pushed_paths.push(path);
-            }
-        }
-
-        self.store.set_meta("repo", repo).await?;
-        self.store.set_meta("branch", branch).await?;
         self.store.set_meta("last_sync_at", &now).await?;
-        if let Some(sha) = latest_commit_sha {
-            self.store.set_meta("last_commit_sha", &sha).await?;
-        }
 
-        let dirty_count = conflicts.len();
-        let status = if conflicts.is_empty() {
-            SyncStatus::Idle
-        } else {
+        let dirty_count = conflicts.len() + deferred_local_media;
+        let status = if !conflicts.is_empty() {
             SyncStatus::Conflict
+        } else if deferred_local_media > 0 {
+            SyncStatus::Dirty
+        } else {
+            SyncStatus::Idle
         };
 
         Ok(SyncOutcome {
@@ -597,6 +570,46 @@ impl SyncEngine {
             pulled_paths,
             pushed_paths,
         })
+    }
+
+    async fn fetch_conflict_remote_bytes(
+        &self,
+        repo: &str,
+        branch: &str,
+        path: &str,
+    ) -> Result<Option<(String, Vec<u8>)>, DomainError> {
+        let snapshot = self.remote.fetch_tree(repo, branch).await?;
+        if let Some(entry) = snapshot.entries.into_iter().find(|e| e.path == path) {
+            let bytes = self.remote.fetch_blob(repo, &entry.sha).await?;
+            Ok(Some((entry.sha, bytes)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn apply_conflict_remote_bytes(
+        &self,
+        root: &Path,
+        path: &str,
+        remote_file: Option<(String, Vec<u8>)>,
+        now: String,
+    ) -> Result<(), DomainError> {
+        if let Some((entry_sha, bytes)) = remote_file {
+            write_file_atomic(root, path, &bytes)?;
+            let local_sha = git_blob_sha1(path, &bytes);
+            self.store
+                .upsert_file(&SyncFileRecord {
+                    rel_path: path.to_string(),
+                    base_blob_sha: Some(entry_sha),
+                    local_blob_sha: Some(local_sha),
+                    last_synced_at: Some(now),
+                })
+                .await?;
+        } else {
+            remove_file_and_prune(root, path)?;
+            self.store.delete_file(path).await?;
+        }
+        Ok(())
     }
 
     pub async fn resolve_conflict(
@@ -616,23 +629,10 @@ impl SyncEngine {
 
         match resolution {
             SyncConflictResolution::Reload => {
-                let snapshot = self.remote.fetch_tree(repo, branch).await?;
-                if let Some(entry) = snapshot.entries.into_iter().find(|e| e.path == path) {
-                    let bytes = self.remote.fetch_blob(repo, &entry.sha).await?;
-                    write_file_atomic(root, path, &bytes)?;
-                    let local_sha = git_blob_sha1(path, &bytes);
-                    self.store
-                        .upsert_file(&SyncFileRecord {
-                            rel_path: path.to_string(),
-                            base_blob_sha: Some(entry.sha),
-                            local_blob_sha: Some(local_sha),
-                            last_synced_at: Some(now),
-                        })
-                        .await?;
-                } else {
-                    remove_file_and_prune(root, path)?;
-                    self.store.delete_file(path).await?;
-                }
+                let remote_file = self.fetch_conflict_remote_bytes(repo, branch, path).await?;
+                self.store.set_meta(META_CACHE_REBUILD_PENDING, "1").await?;
+                self.apply_conflict_remote_bytes(root, path, remote_file, now)
+                    .await?;
             }
             SyncConflictResolution::Overwrite => {
                 let local_bytes = read_synced_file(root, path)?;
@@ -669,26 +669,14 @@ impl SyncEngine {
                     .await?;
             }
             SyncConflictResolution::Duplicate => {
-                if let Some(local_bytes) = read_synced_file(root, path)? {
+                let local_bytes = read_synced_file(root, path)?;
+                let remote_file = self.fetch_conflict_remote_bytes(repo, branch, path).await?;
+                self.store.set_meta(META_CACHE_REBUILD_PENDING, "1").await?;
+                if let Some(local_bytes) = local_bytes {
                     self.save_duplicate_copy(root, path, &local_bytes)?;
                 }
-                let snapshot = self.remote.fetch_tree(repo, branch).await?;
-                if let Some(entry) = snapshot.entries.into_iter().find(|e| e.path == path) {
-                    let bytes = self.remote.fetch_blob(repo, &entry.sha).await?;
-                    write_file_atomic(root, path, &bytes)?;
-                    let local_sha = git_blob_sha1(path, &bytes);
-                    self.store
-                        .upsert_file(&SyncFileRecord {
-                            rel_path: path.to_string(),
-                            base_blob_sha: Some(entry.sha),
-                            local_blob_sha: Some(local_sha),
-                            last_synced_at: Some(now),
-                        })
-                        .await?;
-                } else {
-                    remove_file_and_prune(root, path)?;
-                    self.store.delete_file(path).await?;
-                }
+                self.apply_conflict_remote_bytes(root, path, remote_file, now)
+                    .await?;
             }
         }
         Ok(())

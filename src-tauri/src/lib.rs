@@ -1,13 +1,19 @@
+mod android_bridge;
 mod commands;
 mod events;
 mod keychain;
 mod os_notify;
 mod pdf_render;
 mod protocol;
+#[cfg(desktop)]
 mod tray;
+mod update;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(any(desktop, test))]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(desktop)]
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -27,10 +33,12 @@ struct DataDirResolution {
     single_dir_mode: bool,
 }
 
+#[cfg(any(desktop, test))]
 fn looks_like_workspace(dir: &Path) -> bool {
     dir.join("pages").is_dir() && dir.join("package.json").is_file()
 }
 
+#[cfg(any(desktop, test))]
 fn resolve_against_cwd(raw: &str, cwd: Option<&Path>) -> PathBuf {
     let p = PathBuf::from(raw);
     if p.is_absolute() {
@@ -42,6 +50,7 @@ fn resolve_against_cwd(raw: &str, cwd: Option<&Path>) -> PathBuf {
     }
 }
 
+#[cfg(any(desktop, test))]
 fn parse_cli_data_dir(args: &[String]) -> Option<String> {
     let mut i = 1usize;
     while i < args.len() {
@@ -65,6 +74,7 @@ fn parse_cli_data_dir(args: &[String]) -> Option<String> {
     None
 }
 
+#[cfg(any(desktop, test))]
 fn resolve_data_dir_from(
     args: &[String],
     env_data_dir: Option<&str>,
@@ -126,6 +136,7 @@ fn resolve_data_dir_from(
     }
 }
 
+#[cfg(desktop)]
 fn resolve_config_dir(app: &tauri::AppHandle) -> DataDirResolution {
     let args: Vec<String> = std::env::args().collect();
     let env_data_dir = std::env::var("MIZE_DATA_DIR").ok();
@@ -149,6 +160,29 @@ fn resolve_config_dir(app: &tauri::AppHandle) -> DataDirResolution {
     resolved
 }
 
+#[cfg(mobile)]
+fn resolve_config_dir(app: &tauri::AppHandle) -> DataDirResolution {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("mize-notion"));
+    let _ = fs::create_dir_all(&dir);
+    DataDirResolution {
+        dir,
+        single_dir_mode: true,
+    }
+}
+
+struct TauriNetworkMeteredPort<R: tauri::Runtime>(tauri::AppHandle<R>);
+
+#[async_trait::async_trait]
+impl<R: tauri::Runtime> mize_domain::NetworkMeteredPort for TauriNetworkMeteredPort<R> {
+    async fn is_metered(&self) -> bool {
+        android_bridge::is_network_metered(&self.0).await
+    }
+}
+
+#[cfg(any(desktop, test))]
 fn should_prevent_exit_on_request(
     quitting: bool,
     minimize_to_tray: bool,
@@ -159,8 +193,15 @@ fn should_prevent_exit_on_request(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    let builder = tauri::Builder::default()
+        .plugin(android_bridge::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init());
+
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_dialog::init());
+
+    builder
         .register_uri_scheme_protocol("mize-media", |ctx, req| {
             let state = ctx.app_handle().state::<DesktopState>();
             protocol::handle_mize_media(state.app.as_ref(), req)
@@ -168,37 +209,52 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let resolved = resolve_config_dir(&handle);
-            let secrets: Arc<dyn SecretStore> = Arc::new(KeychainSecretStore::new(
+            let keychain_store = Arc::new(KeychainSecretStore::new_with_app(
                 &resolved.dir,
                 resolved.single_dir_mode,
+                Some(handle.clone()),
             ));
+            #[cfg(mobile)]
+            tauri::async_runtime::block_on(keychain_store.migrate_legacy_plaintext_on_startup());
+            let secrets: Arc<dyn SecretStore> = keychain_store;
             let sink = Arc::new(TauriEventSink::new(handle.clone()));
-            let pdf_renderer = Arc::new(TauriDocumentRenderer::new(handle));
+            let pdf_renderer = Arc::new(TauriDocumentRenderer::new(handle.clone()));
 
             let mize_app = Arc::new(tauri::async_runtime::block_on(
                 MizeApp::open_with_renderer(resolved.dir, secrets, sink, pdf_renderer.clone()),
             )?);
+            #[cfg(mobile)]
+            os_notify::init_mobile_notifications(&handle);
             tauri::async_runtime::block_on(
                 mize_app.register_notification_channel(Arc::new(os_notify::OsNotificationChannel::new(
                     mize_app.clone(),
+                    handle.clone(),
                 ))),
+            );
+            tauri::async_runtime::block_on(
+                mize_app.register_network_port(Arc::new(TauriNetworkMeteredPort(handle.clone()))),
             );
             let initial_tray = tauri::async_runtime::block_on(mize_app.get_settings())
                 .map(|s| s.notifications.minimize_to_tray)
                 .unwrap_or(false);
+            #[cfg(desktop)]
             let root = tauri::async_runtime::block_on(mize_app.current_root());
             tauri::async_runtime::spawn(mize_app::run_auto_sync_loop(mize_app.clone()));
             tauri::async_runtime::spawn(mize_app::run_reminder_loop(mize_app.clone()));
             let state = DesktopState::new(mize_app, pdf_renderer, initial_tray);
+            #[cfg(desktop)]
             state.restart_watcher(&root);
             app.manage(state);
-            if let Err(e) = tray::setup_tray(app) {
-                eprintln!("tray setup failed: {e}");
-            }
-            if let Some(win) = app.get_webview_window("main") {
-                let is_dark = matches!(win.theme(), Ok(tauri::Theme::Dark));
-                commands::settings::apply_window_theme(&win, is_dark);
-                tray::attach_main_window_close_flush(&win);
+            #[cfg(desktop)]
+            {
+                if let Err(e) = tray::setup_tray(app) {
+                    eprintln!("tray setup failed: {e}");
+                }
+                if let Some(win) = app.get_webview_window("main") {
+                    let is_dark = matches!(win.theme(), Ok(tauri::Theme::Dark));
+                    commands::settings::apply_window_theme(&win, is_dark);
+                    tray::attach_main_window_close_flush(&win);
+                }
             }
             Ok(())
         })
@@ -226,6 +282,12 @@ pub fn run() {
             commands::settings::fs_mkdir,
             commands::settings::open_external_url,
             commands::settings::window_set_theme,
+            commands::settings::app_platform_info,
+            update::app_check_android_update,
+            commands::mobile::mobile_consume_pending_intents,
+            commands::mobile::mobile_read_shared_file,
+            commands::mobile::mobile_biometric_status,
+            commands::mobile::mobile_biometric_authenticate,
             commands::ai::ai_has_key,
             commands::ai::ai_list_models,
             commands::ai::ai_extract_document,
@@ -244,6 +306,8 @@ pub fn run() {
             commands::ai::ai_render_pdf_response,
             commands::sync::sync_get_state,
             commands::sync::sync_now,
+            commands::sync::sync_on_resume,
+            commands::sync::sync_on_background,
             commands::sync::sync_resolve_conflict,
             commands::sync::sync_get_conflict_diff,
             commands::sync::sync_github_list_repos,
@@ -268,6 +332,10 @@ pub fn run() {
             commands::notifications::notifications_ack_popup,
             commands::notifications::notifications_delete,
             commands::notifications::notifications_schedule_test,
+            commands::notifications::notifications_permission_state,
+            commands::notifications::notifications_request_permission,
+            commands::notifications::notifications_open_settings,
+            commands::notifications::notifications_consume_open_target,
             commands::notifications::tray_consume_open_notifications,
             commands::tasks::tasks_list,
             commands::tasks::tasks_get,
@@ -278,27 +346,33 @@ pub fn run() {
             commands::tasks::tasks_delete,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building Mize-Notion Desktop")
-        .run(|app_handle, event| match event {
-            tauri::RunEvent::ExitRequested { api, code, .. } if code.is_none() => {
-                let st = app_handle.state::<DesktopState>();
-                if should_prevent_exit_on_request(
-                    st.quitting.load(Ordering::SeqCst),
-                    st.minimize_to_tray.load(Ordering::Relaxed),
-                    st.pending_quit_sync.load(Ordering::SeqCst),
-                ) {
-                    api.prevent_exit();
+        .expect("error while building Mize-Notion")
+        .run(
+            |#[cfg_attr(mobile, allow(unused_variables))] app_handle,
+             #[cfg_attr(mobile, allow(unused_variables))] event| {
+                #[cfg(desktop)]
+                match event {
+                    tauri::RunEvent::ExitRequested { api, code, .. } if code.is_none() => {
+                        let st = app_handle.state::<DesktopState>();
+                        if should_prevent_exit_on_request(
+                            st.quitting.load(Ordering::SeqCst),
+                            st.minimize_to_tray.load(Ordering::Relaxed),
+                            st.pending_quit_sync.load(Ordering::SeqCst),
+                        ) {
+                            api.prevent_exit();
+                        }
+                    }
+                    #[cfg(target_os = "macos")]
+                    tauri::RunEvent::Reopen {
+                        has_visible_windows: false,
+                        ..
+                    } => {
+                        tray::show_or_recreate_main_window(app_handle, false);
+                    }
+                    _ => {}
                 }
-            }
-            #[cfg(target_os = "macos")]
-            tauri::RunEvent::Reopen {
-                has_visible_windows: false,
-                ..
-            } => {
-                tray::show_or_recreate_main_window(app_handle, false);
-            }
-            _ => {}
-        });
+            },
+        );
 }
 
 #[cfg(test)]

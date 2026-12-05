@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowUp,
@@ -14,6 +14,12 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import {
+  BACK_PRIORITY,
+  ESCAPE_PRIORITY,
+  registerBackHandler,
+  registerEscapeHandler,
+} from "@/lib/mobile/backStack";
 import { usePageWidth } from "@/lib/page-width";
 import { useTheme } from "@/lib/theme";
 import { getMizeClient, type PublicSettings, type SettingsPatch } from "@/src/client";
@@ -34,7 +40,9 @@ export function persistNotificationSettingsPatch(
   }
   void getMizeClient()
     .saveSettings({ notifications: patch })
-    .catch(() => {});
+    .catch((err) => {
+      console.warn("[SettingsDialog] Failed persisting notification settings:", err);
+    });
 }
 
 export function persistNotificationSoundSetting(next: boolean): void {
@@ -60,6 +68,8 @@ export function buildSettingsSavePatch({
   syncBranch,
   syncAutoSec,
   oauthClientId,
+  wifiOnlyMedia,
+  biometricLock,
 }: {
   baseUrl: string;
   model: string;
@@ -75,6 +85,8 @@ export function buildSettingsSavePatch({
   syncBranch: string;
   syncAutoSec: string;
   oauthClientId: string;
+  wifiOnlyMedia?: boolean;
+  biometricLock?: boolean;
 }): SettingsPatch {
   const parsedAutoSec = Math.max(10, Number.parseInt(syncAutoSec, 10) || 45);
   return {
@@ -97,9 +109,11 @@ export function buildSettingsSavePatch({
             branch: syncBranch.trim() || "main",
             autoSyncSec: parsedAutoSec,
             oauthClientId: oauthClientId.trim(),
+            ...(wifiOnlyMedia !== undefined ? { wifiOnlyMedia } : {}),
           },
         }
       : {}),
+    ...(biometricLock !== undefined ? { mobile: { biometricLock } } : {}),
   };
 }
 
@@ -149,12 +163,14 @@ export function SettingsDialog({
   const [syncBranch, setSyncBranch] = useState("main");
   const [syncAutoSec, setSyncAutoSec] = useState("45");
   const [oauthClientId, setOauthClientId] = useState("");
+  const [wifiOnlyMedia, setWifiOnlyMedia] = useState(false);
   const [ghTokenConfigured, setGhTokenConfigured] = useState(false);
 
-  // Notifications settings state
+  // Notifications & Mobile settings state
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [osEnabled, setOsEnabled] = useState(true);
   const [minimizeToTray, setMinimizeToTray] = useState(false);
+  const [biometricLock, setBiometricLock] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -221,7 +237,9 @@ export function SettingsDialog({
           setSyncBranch(s.sync.branch || "main");
           setSyncAutoSec(String(s.sync.autoSyncSec || 45));
           setOauthClientId(s.sync.oauthClientId ?? "");
+          setWifiOnlyMedia(Boolean(s.sync.wifiOnlyMedia));
         }
+        setBiometricLock(Boolean(s.mobile?.biometricLock));
         if (typeof s.githubTokenConfigured === "boolean") {
           setGhTokenConfigured(s.githubTokenConfigured);
         }
@@ -233,6 +251,35 @@ export function SettingsDialog({
         setLoaded(true);
       })
       .catch((e) => setError(e instanceof Error ? e.message : "không tải được cài đặt"));
+  }, []);
+
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const savingRef = useRef(saving);
+  savingRef.current = saving;
+  const browsingRef = useRef(browsing);
+  browsingRef.current = browsing;
+
+  const handleClose = () => {
+    if (!savingRef.current) onCloseRef.current();
+  };
+
+  useEffect(() => {
+    const dismissTopLayer = () => {
+      if (savingRef.current) return true;
+      if (browsingRef.current) {
+        setBrowsing(false);
+        return true;
+      }
+      onCloseRef.current();
+      return true;
+    };
+    const unregEsc = registerEscapeHandler(ESCAPE_PRIORITY.MODAL, dismissTopLayer);
+    const unregBack = registerBackHandler(BACK_PRIORITY.MODAL, dismissTopLayer);
+    return () => {
+      unregEsc();
+      unregBack();
+    };
   }, []);
 
   function handleToggleSound(next: boolean) {
@@ -250,7 +297,18 @@ export function SettingsDialog({
     persistNotificationSettingsPatch({ minimizeToTray: next });
   }
 
+  function handleToggleBiometricLock(next: boolean) {
+    setBiometricLock(next);
+    void getMizeClient()
+      .saveSettings({ mobile: { biometricLock: next } })
+      .catch((e) => {
+        setBiometricLock(!next);
+        setError(e instanceof Error ? e.message : "Không lưu được khóa sinh trắc học.");
+      });
+  }
+
   async function save(clearAiKey: boolean) {
+    if (saving || !loaded) return;
     setError(null);
     setSaving(true);
     try {
@@ -270,6 +328,8 @@ export function SettingsDialog({
           syncBranch,
           syncAutoSec,
           oauthClientId,
+          wifiOnlyMedia,
+          biometricLock,
         })
       );
       setApiKey("");
@@ -291,7 +351,7 @@ export function SettingsDialog({
   }
 
   const inputCls =
-    "rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 text-[13px] text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/15 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-indigo-500/60";
+    "rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 text-base text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-white/30 sm:text-[13px]";
 
   const tabs: { id: SettingsTab; label: string; Icon: typeof Settings }[] = [
     { id: "general", label: "Chung", Icon: SlidersHorizontal },
@@ -301,27 +361,26 @@ export function SettingsDialog({
 
   return (
     <div
-      className="fixed inset-0 z-30 flex items-center justify-center bg-black/40 backdrop-blur-[2px]"
-      onClick={onClose}
+      className="fixed inset-0 z-30 flex items-center justify-center bg-black/40 p-0 backdrop-blur-[2px] sm:p-4"
+      onClick={handleClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Cài đặt"
         onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (shouldCloseSettingsOnEscape(e.key)) onClose();
-        }}
-        className="mx-4 flex max-h-[86vh] w-full max-w-lg animate-pop-in flex-col rounded-2xl border border-zinc-200/90 bg-white p-5 shadow-popover dark:border-white/[0.1] dark:bg-[#18181b]"
+        className="safe-pt safe-pb safe-px flex h-dvh w-full max-w-none animate-pop-in flex-col rounded-none border border-zinc-200/90 bg-white shadow-popover dark:border-white/[0.1] dark:bg-[#18181b] sm:h-auto sm:max-h-[86dvh] sm:max-w-lg sm:rounded-2xl"
       >
+        <div className="flex min-h-0 flex-1 flex-col p-4 sm:p-5">
         <div className="flex items-center justify-between border-b border-zinc-100 pb-3 dark:border-white/[0.07]">
           {browsing ? (
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                disabled={saving}
                 onClick={() => setBrowsing(false)}
                 aria-label="Quay lại cài đặt"
-                className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:hover:bg-white/[0.07] dark:hover:text-zinc-100"
+                className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50 dark:hover:bg-white/[0.07] dark:hover:text-zinc-100"
               >
                 <ArrowLeft className="h-4 w-4" strokeWidth={1.75} />
               </button>
@@ -331,24 +390,34 @@ export function SettingsDialog({
             </div>
           ) : (
             <div className="flex items-center gap-2">
-              <Settings className="h-4 w-4 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleClose}
+                aria-label="Quay lại"
+                className="flex h-9 w-9 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50 dark:hover:bg-white/[0.07] dark:hover:text-zinc-100 sm:hidden"
+              >
+                <ArrowLeft className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+              <Settings className="hidden h-4 w-4 text-zinc-500 dark:text-zinc-400 sm:block" strokeWidth={1.75} />
               <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Cài đặt</h2>
             </div>
           )}
           <button
             type="button"
-            onClick={onClose}
+            disabled={saving}
+            onClick={handleClose}
             aria-label="Đóng"
-            className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/[0.07] dark:hover:text-zinc-200"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-50 dark:hover:bg-white/[0.07] dark:hover:text-zinc-200"
           >
             <X className="h-4 w-4" strokeWidth={1.75} />
           </button>
         </div>
 
         {!loaded && !error ? (
-          <p className="mt-4 text-xs text-zinc-500">Đang tải…</p>
+          <p className="mt-4 flex-1 text-xs text-zinc-500">Đang tải…</p>
         ) : browsing ? (
-          <div className="mt-3 flex min-h-0 flex-col gap-2.5 text-sm">
+          <div className="mt-3 flex min-h-0 flex-1 flex-col gap-2.5 text-sm">
             <div className="flex items-center gap-1.5 rounded-lg border border-zinc-200/80 bg-zinc-50 px-2.5 py-1.5 dark:border-white/[0.08] dark:bg-white/[0.03]">
               {browseParent !== null && browsePath ? (
                 <button
@@ -402,7 +471,7 @@ export function SettingsDialog({
                             {e.name}
                           </span>
                           {e.hasPages ? (
-                            <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+                            <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-700 dark:bg-white/[0.08] dark:text-zinc-300">
                               pages
                             </span>
                           ) : null}
@@ -461,14 +530,14 @@ export function SettingsDialog({
                   void checkDir(browsePath);
                   setBrowsing(false);
                 }}
-                className="rounded-lg bg-zinc-900 px-3 py-1.5 text-[13px] font-medium text-white transition hover:bg-zinc-800 disabled:opacity-40 dark:bg-indigo-500 dark:hover:bg-indigo-400"
+                className="rounded-lg bg-zinc-900 px-3 py-1.5 text-[13px] font-medium text-white transition hover:bg-zinc-800 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
               >
                 Chọn thư mục này
               </button>
             </div>
           </div>
         ) : (
-          <div className="mt-3 flex min-h-0 flex-col gap-3">
+          <div className="mt-3 flex min-h-0 flex-1 flex-col gap-3">
             {/* Tab Bar */}
             <div
               role="tablist"
@@ -487,7 +556,7 @@ export function SettingsDialog({
                     onClick={() => setActiveTab(id)}
                     className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
                       selected
-                        ? "bg-white text-zinc-900 shadow-soft dark:bg-white/[0.1] dark:text-zinc-100"
+                        ? "bg-white text-zinc-900 ring-1 ring-zinc-200/80 dark:bg-white/[0.1] dark:text-zinc-100 dark:ring-white/[0.12]"
                         : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
                     }`}
                   >
@@ -519,6 +588,8 @@ export function SettingsDialog({
                   onToggleOsEnabled={handleToggleOsEnabled}
                   minimizeToTray={minimizeToTray}
                   onToggleMinimizeToTray={handleToggleMinimizeToTray}
+                  biometricLock={biometricLock}
+                  onToggleBiometricLock={handleToggleBiometricLock}
                   inputCls={inputCls}
                 />
               )}
@@ -550,6 +621,8 @@ export function SettingsDialog({
                   setSyncAutoSec={setSyncAutoSec}
                   oauthClientId={oauthClientId}
                   setOauthClientId={setOauthClientId}
+                  wifiOnlyMedia={wifiOnlyMedia}
+                  setWifiOnlyMedia={setWifiOnlyMedia}
                   tokenConfigured={ghTokenConfigured}
                   setTokenConfigured={setGhTokenConfigured}
                   inputCls={inputCls}
@@ -569,22 +642,24 @@ export function SettingsDialog({
             <div className="flex shrink-0 justify-end gap-2 border-t border-zinc-100 pt-3 dark:border-white/[0.07]">
               <button
                 type="button"
-                onClick={onClose}
-                className="rounded-lg border border-zinc-200 px-3 py-1.5 text-[13px] font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-white/[0.1] dark:text-zinc-200 dark:hover:bg-white/[0.06]"
+                disabled={saving}
+                onClick={handleClose}
+                className="rounded-lg border border-zinc-200 px-3 py-1.5 text-[13px] font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:text-zinc-200 dark:hover:bg-white/[0.06]"
               >
                 Hủy
               </button>
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || !loaded}
                 onClick={() => void save(false)}
-                className="rounded-lg bg-zinc-900 px-3.5 py-1.5 text-[13px] font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-indigo-500 dark:hover:bg-indigo-400"
+                className="rounded-lg bg-zinc-900 px-3.5 py-1.5 text-[13px] font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
               >
                 {saving ? "Đang lưu…" : "Lưu"}
               </button>
             </div>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

@@ -18,6 +18,19 @@ export function resetMizeClient(): void {
 }
 
 export { createTauriClient, isTauriRuntime };
+export {
+  buildPlatformCapabilities,
+  canUsePageWidthPref,
+  detectMobileUserAgent,
+  getActivePlatformInfo,
+  getPlatformCapabilities,
+  resetPlatformInfoOverride,
+  setPlatformInfoOverride,
+  type PlatformCapabilities,
+  type PlatformInfo,
+  type PlatformOs,
+  type ViewportKind,
+} from "./platform";
 export { createTauriWindowActions, type WindowControlActions } from "./windowControls";
 export type {
   ActiveReminderContext,
@@ -25,7 +38,9 @@ export type {
   AiChatMessageInput,
   AiChatRequest,
   AiStreamEvent,
+  AndroidUpdateInfo,
   ApplyTemplateInput,
+  BiometricStatus,
   BrowseEntry,
   BrowseResponse,
   BuiltinTemplate,
@@ -49,9 +64,13 @@ export type {
   ExtractedDocumentResult,
   FullTextHit,
   IndexView,
+  MobileIntentEvent,
+  MobileSettings,
   MizeClient,
   MizeEventHandlers,
   NormalizedCrop,
+  NotificationOpenTarget,
+  NotificationPermissionState,
   PageAssetInfo,
   PageDetail,
   PagePatch,
@@ -62,6 +81,7 @@ export type {
   PublicSyncSettings,
   RebuildResult,
   SettingsPatch,
+  SharedFileEntry,
   SyncState,
   TaskFilter,
   TaskItem,

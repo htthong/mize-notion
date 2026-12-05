@@ -67,7 +67,7 @@ export function AiSettingsTab({
   return (
     <div className="space-y-3 text-sm">
       <div className="flex items-center gap-1.5">
-        <Sparkles className="h-3.5 w-3.5 text-indigo-500" strokeWidth={1.75} />
+        <Sparkles className="h-3.5 w-3.5 text-zinc-700 dark:text-zinc-200" strokeWidth={1.75} />
         <p className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
           Nhà cung cấp AI (OpenAI-compatible)
         </p>
@@ -88,7 +88,7 @@ export function AiSettingsTab({
               }}
               className={`rounded-md border px-2 py-0.5 text-[11.5px] font-medium transition ${
                 active
-                  ? "border-indigo-500/60 bg-indigo-50 text-indigo-700 dark:border-indigo-400/50 dark:bg-indigo-950/50 dark:text-indigo-200"
+                  ? "border-zinc-400 bg-zinc-200/70 text-zinc-900 dark:border-white/25 dark:bg-white/[0.12] dark:text-zinc-100"
                   : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-300 dark:hover:bg-white/[0.07]"
               }`}
             >

@@ -1,4 +1,7 @@
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
+import type { PlatformInfo } from "./platform";
+
+export type { PlatformInfo } from "./platform";
 
 export interface UnusedAssetItem {
   pageId: string;
@@ -106,6 +109,11 @@ export interface PublicSyncSettings {
   branch: string;
   autoSyncSec: number;
   oauthClientId?: string;
+  wifiOnlyMedia?: boolean;
+}
+
+export interface MobileSettings {
+  biometricLock: boolean;
 }
 
 export interface PublicSettings {
@@ -116,6 +124,7 @@ export interface PublicSettings {
   sync?: PublicSyncSettings;
   githubTokenConfigured?: boolean;
   notifications?: NotificationSettings;
+  mobile?: MobileSettings;
 }
 
 export interface SettingsPatch {
@@ -128,11 +137,15 @@ export interface SettingsPatch {
     autoSyncSec?: unknown;
     oauthClientId?: unknown;
     githubToken?: unknown;
+    wifiOnlyMedia?: unknown;
   };
   notifications?: {
     soundEnabled?: boolean;
     osEnabled?: boolean;
     minimizeToTray?: boolean;
+  };
+  mobile?: {
+    biometricLock?: boolean;
   };
 }
 
@@ -458,6 +471,46 @@ export interface UpsertReminderInput {
   targetId?: string;
 }
 
+export type NotificationPermissionState =
+  | "granted"
+  | "denied"
+  | "prompt"
+  | "prompt-with-rationale"
+  | "unsupported";
+
+export interface NotificationOpenTarget {
+  reminderId?: string;
+  targetKind?: ReminderTargetKind;
+  targetId?: string;
+  openThread: boolean;
+}
+
+export interface AndroidUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  downloadUrl?: string;
+  notes: string;
+}
+
+export interface SharedFileEntry {
+  path: string;
+  name: string;
+  mimeType: string;
+  size: number;
+}
+
+export type MobileIntentEvent =
+  | { kind: "shareText"; text: string; subject?: string }
+  | { kind: "shareFiles"; files: SharedFileEntry[] }
+  | { kind: "shortcut"; action: string };
+
+export interface BiometricStatus {
+  available: boolean;
+  enrolled: boolean;
+}
+
 export interface NotificationSnapshot {
   unread: ReminderItem[];
   missedPopup: ReminderItem[];
@@ -562,6 +615,8 @@ export interface SettingsClient {
   pickFolder?: () => Promise<string | null>;
   openExternalUrl?: (url: string) => Promise<void>;
   setWindowTheme?: (theme: "light" | "dark") => Promise<void>;
+  getPlatformInfo?: () => Promise<PlatformInfo>;
+  checkAndroidUpdate?: () => Promise<AndroidUpdateInfo>;
 }
 
 export interface AiClient {
@@ -602,7 +657,9 @@ export interface AiClient {
 
 export interface SyncClient {
   getSyncState?: () => Promise<SyncState>;
-  syncNow?: (allowSecrets?: boolean) => Promise<SyncState>;
+  syncNow?: (allowSecrets?: boolean, forceMedia?: boolean) => Promise<SyncState>;
+  syncOnResume?: (minIntervalSec?: number) => Promise<SyncState>;
+  syncOnBackground?: (timeoutMs?: number) => Promise<SyncState>;
   syncOnFocus?: () => Promise<SyncState | null>;
   forceCloseApp?: () => Promise<void>;
   resetCloseHold?: () => Promise<void>;
@@ -637,6 +694,17 @@ export interface NotificationsClient {
   scheduleTestReminder?: (delaySecs?: number, title?: string) => Promise<ReminderItem>;
   consumeTrayOpenNotifications?: () => Promise<boolean>;
   signalCloseReady?: () => Promise<void>;
+  getNotificationPermission?: () => Promise<NotificationPermissionState>;
+  requestNotificationPermission?: () => Promise<NotificationPermissionState>;
+  openNotificationSettings?: () => Promise<void>;
+  consumeNotificationOpenTarget?: () => Promise<NotificationOpenTarget | null>;
+}
+
+export interface MobileClient {
+  consumeMobilePendingIntents?: () => Promise<MobileIntentEvent[]>;
+  readSharedFileBytes?: (path: string) => Promise<Uint8Array>;
+  getBiometricStatus?: () => Promise<BiometricStatus>;
+  authenticateBiometric?: (reason: string) => Promise<boolean>;
 }
 
 export interface TasksClient {
@@ -656,4 +724,5 @@ export interface MizeClient
     AiClient,
     SyncClient,
     NotificationsClient,
+    MobileClient,
     TasksClient {}

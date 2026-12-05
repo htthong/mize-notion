@@ -2,6 +2,12 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, FileText, Globe, Pin, Search } from "lucide-react";
+import {
+  BACK_PRIORITY,
+  ESCAPE_PRIORITY,
+  registerBackHandler,
+  registerEscapeHandler,
+} from "@/lib/mobile/backStack";
 import type { PageMeta } from "@/lib/pages/types";
 
 export interface ContextPagePickerProps {
@@ -36,25 +42,28 @@ export function ContextPagePicker({
 
   useEffect(() => {
     if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        // Capture-phase stop prevents Shell's Escape handler from closing the whole AI panel.
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
+    const close = () => {
+      setOpen(false);
+      triggerRef.current?.focus();
     };
+    const unregEsc = registerEscapeHandler(ESCAPE_PRIORITY.POPOVER, () => {
+      close();
+      return true;
+    });
+    const unregBack = registerBackHandler(BACK_PRIORITY.PALETTE, () => {
+      close();
+      return true;
+    });
     const onMouseDown = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
         setOpen(false);
       }
     };
-    window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("mousedown", onMouseDown);
     const t = window.setTimeout(() => searchInputRef.current?.focus(), 0);
     return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
+      unregEsc();
+      unregBack();
       window.removeEventListener("mousedown", onMouseDown);
       window.clearTimeout(t);
     };
