@@ -352,7 +352,9 @@ export function checkFileContent(relPath, content, options = {}) {
         const resolved = resolveInternalImport(normPath, spec);
         if (
           resolved &&
-          /^src\/client\/(?:tauriClient|windowControls|platform)(?:\.[cm]?tsx?)?$/.test(resolved)
+          /^src\/client\/(?:tauriClient|windowControls|platform|web(?:\/.*)?)(?:\.[cm]?tsx?)?$/.test(
+            resolved
+          )
         ) {
           violations.push({
             rule: "fe-client-public-entry",

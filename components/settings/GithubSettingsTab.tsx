@@ -11,13 +11,19 @@ import {
   LogOut,
   RefreshCw,
 } from "lucide-react";
-import { getMizeClient } from "@/src/client";
+import {
+  getMizeClient,
+  getPlatformCapabilities,
+  getWebRuntimeBridge,
+  type WebLogoutSummary,
+} from "@/src/client";
 import type {
   DeviceFlowStart,
   GithubRepoSummary,
   GithubUserProfile,
 } from "@/src/client/MizeClient";
 import { useSync } from "@/store/useSync";
+import { WebLogoutConfirmModal } from "./WebLogoutConfirmModal";
 
 interface GithubSettingsTabProps {
   syncEnabled: boolean;
@@ -64,12 +70,18 @@ export function GithubSettingsTab({
   setTokenConfigured,
   inputCls,
 }: GithubSettingsTabProps) {
+  const caps = getPlatformCapabilities();
+  const webBridge = getWebRuntimeBridge();
+  const webSnap = webBridge?.getSnapshot() ?? null;
   const syncBusy = useSync((s) => s.busy);
-  const [ghUser, setGhUser] = useState<GithubUserProfile | null>(null);
+  const [ghUser, setGhUser] = useState<GithubUserProfile | null>(() => webSnap?.user ?? null);
   const [loadingUser, setLoadingUser] = useState(false);
   const [tokenInput, setTokenInput] = useState("");
   const [loggingInToken, setLoggingInToken] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [webLogoutSummary, setWebLogoutSummary] = useState<WebLogoutSummary | null>(null);
+  const [webLogoutKeepCache, setWebLogoutKeepCache] = useState(false);
+  const [webLogoutError, setWebLogoutError] = useState<string | null>(null);
 
   const [showOAuthSetup, setShowOAuthSetup] = useState(false);
   const [deviceFlow, setDeviceFlow] = useState<DeviceFlowStart | null>(null);
@@ -78,7 +90,7 @@ export function GithubSettingsTab({
   const pollTimerRef = useRef<number | null>(null);
   const cancelledRef = useRef(false);
 
-  const [ghRepos, setGhRepos] = useState<GithubRepoSummary[]>([]);
+  const [ghRepos, setGhRepos] = useState<GithubRepoSummary[]>(() => webSnap?.repos ?? []);
   const [loadingRepos, setLoadingRepos] = useState(false);
   const [verifyingRepo, setVerifyingRepo] = useState(false);
   const [showCreateRepo, setShowCreateRepo] = useState(false);
@@ -212,6 +224,17 @@ export function GithubSettingsTab({
   }
 
   async function handleLogout() {
+    if (caps.isWeb && webBridge) {
+      setWebLogoutError(null);
+      setWebLogoutKeepCache(false);
+      try {
+        const summary = await webBridge.getLogoutSummary();
+        setWebLogoutSummary(summary);
+      } catch {
+        setWebLogoutSummary({ dirtyCount: 0, noSyncCount: 0 });
+      }
+      return;
+    }
     const fn = getMizeClient().logoutGithub;
     if (!fn) return;
     stopDevicePolling();
@@ -227,6 +250,30 @@ export function GithubSettingsTab({
       setAuthMsg("Đã đăng xuất GitHub.");
     } catch (e) {
       setAuthMsg(`⚠ ${e instanceof Error ? e.message : "Đăng xuất thất bại"}`);
+    } finally {
+      setLoggingOut(false);
+    }
+  }
+
+  async function executeWebLogout(syncFirst: boolean) {
+    if (!webBridge) return;
+    setLoggingOut(true);
+    setWebLogoutError(null);
+    try {
+      const res = await webBridge.logoutWithOptions({
+        syncFirst,
+        keepLocalCache: webLogoutKeepCache,
+      });
+      if (!res.ok) {
+        setWebLogoutError(res.error || "Không thể đăng xuất.");
+        return;
+      }
+      setWebLogoutSummary(null);
+      setGhUser(null);
+      setGhRepos([]);
+      setTokenConfigured(false);
+    } catch (e) {
+      setWebLogoutError(e instanceof Error ? e.message : "Đăng xuất thất bại.");
     } finally {
       setLoggingOut(false);
     }
@@ -467,6 +514,20 @@ export function GithubSettingsTab({
               <p className="text-[11.5px] text-zinc-600 dark:text-zinc-300">{oauthStatus}</p>
             )}
           </div>
+        ) : caps.isWeb ? (
+          <div className="flex items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+            <span>Chưa có phiên GitHub đang hoạt động.</span>
+            {webBridge && (
+              <button
+                type="button"
+                onClick={() => webBridge.startLogin()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900"
+              >
+                <LogIn className="h-3.5 w-3.5" strokeWidth={1.75} />
+                Đăng nhập GitHub
+              </button>
+            )}
+          </div>
         ) : (
           <div className="space-y-2.5">
             {/* Option 1: Browser OAuth Device Flow */}
@@ -582,15 +643,17 @@ export function GithubSettingsTab({
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs text-zinc-500 dark:text-zinc-400">Repository (owner/repo)</span>
             <div className="flex items-center gap-1">
-              <button
-                type="button"
-                disabled={!tokenConfigured}
-                onClick={() => setShowCreateRepo((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 py-0.5 text-[11.5px] font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-45 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
-              >
-                <FolderPlus className="h-3 w-3" />
-                Tạo repo mới
-              </button>
+              {!caps.isWeb && (
+                <button
+                  type="button"
+                  disabled={!tokenConfigured}
+                  onClick={() => setShowCreateRepo((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 py-0.5 text-[11.5px] font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-45 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+                >
+                  <FolderPlus className="h-3 w-3" />
+                  Tạo repo mới
+                </button>
+              )}
               <button
                 type="button"
                 disabled={loadingRepos || !tokenConfigured}
@@ -684,7 +747,7 @@ export function GithubSettingsTab({
           </label>
         </div>
 
-        {setWifiOnlyMedia && (
+        {!caps.isWeb && setWifiOnlyMedia && (
           <div className="flex items-center justify-between gap-3 rounded-lg border border-zinc-200/70 bg-white px-2.5 py-2 dark:border-white/[0.08] dark:bg-white/[0.03]">
             <div className="min-w-0">
               <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
@@ -737,6 +800,30 @@ export function GithubSettingsTab({
 
         {syncMsg && <p className="text-xs text-zinc-600 dark:text-zinc-300">{syncMsg}</p>}
       </div>
+      {caps.isWeb && webSnap?.appInstallUrl && (
+        <a
+          href={webSnap.appInstallUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1.5 text-xs text-zinc-500 underline underline-offset-2 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+        >
+          <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.75} />
+          Quản lý quyền repository trên GitHub App
+        </a>
+      )}
+
+      {webLogoutSummary && (
+        <WebLogoutConfirmModal
+          summary={webLogoutSummary}
+          busy={loggingOut}
+          error={webLogoutError}
+          keepLocalCache={webLogoutKeepCache}
+          onToggleKeepLocalCache={setWebLogoutKeepCache}
+          onSyncAndLogout={() => void executeWebLogout(true)}
+          onConfirmLogout={() => void executeWebLogout(false)}
+          onCancel={() => setWebLogoutSummary(null)}
+        />
+      )}
     </div>
   );
 }

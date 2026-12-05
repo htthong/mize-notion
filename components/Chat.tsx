@@ -38,6 +38,7 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
   const workspaceView = useWorkspaceView((s) => s.view);
   const unreadReminders = useNotifications((s) => s.unread);
   const aiThreadOpen = useNotifications((s) => s.aiThreadOpen);
+  const showReminderBell = getPlatformCapabilities().supportsReminders || unreadReminders.length > 0;
 
   const [cropModalTarget, setCropModalTarget] = useState<PreparedAttachment | null>(null);
   const [reviewEdits, setReviewEdits] = useState<boolean>(
@@ -128,28 +129,30 @@ export function Chat({ onClose, expanded = false, onToggleExpand }: ChatProps) {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            onClick={() => useNotifications.getState().openAiNotifications()}
-            title={unreadBadge ? "Mở luồng thông báo AI" : "Luồng thông báo AI"}
-            aria-label={
-              unreadBadge
-                ? `Thông báo nhắc hẹn (${unreadReminders.length} chưa đọc)`
-                : "Thông báo nhắc hẹn"
-            }
-            className={`relative flex h-9 items-center justify-center gap-1 rounded-md transition sm:h-7 ${
-              unreadBadge
-                ? "bg-red-50 px-2 text-red-600 ring-1 ring-red-500/30 hover:bg-red-100 dark:bg-red-500/15 dark:text-red-300 dark:hover:bg-red-500/25 sm:px-1.5"
-                : "w-9 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100 sm:w-7"
-            }`}
-          >
-            <Bell className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
-            {unreadBadge && (
-              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white">
-                {unreadBadge}
-              </span>
-            )}
-          </button>
+          {showReminderBell && (
+            <button
+              type="button"
+              onClick={() => useNotifications.getState().openAiNotifications()}
+              title={unreadBadge ? "Mở luồng thông báo AI" : "Luồng thông báo AI"}
+              aria-label={
+                unreadBadge
+                  ? `Thông báo nhắc hẹn (${unreadReminders.length} chưa đọc)`
+                  : "Thông báo nhắc hẹn"
+              }
+              className={`relative flex h-9 items-center justify-center gap-1 rounded-md transition sm:h-7 ${
+                unreadBadge
+                  ? "bg-red-50 px-2 text-red-600 ring-1 ring-red-500/30 hover:bg-red-100 dark:bg-red-500/15 dark:text-red-300 dark:hover:bg-red-500/25 sm:px-1.5"
+                  : "w-9 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100 sm:w-7"
+              }`}
+            >
+              <Bell className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
+              {unreadBadge && (
+                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white">
+                  {unreadBadge}
+                </span>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => session.setHistoryOpen((v) => !v)}

@@ -1,9 +1,48 @@
-import type { MizeClient } from "./MizeClient";
+import type {
+  GithubRepoSummary,
+  GithubUserProfile,
+  MizeClient,
+} from "./MizeClient";
+import { setWebRuntimeFlag } from "./platform";
 import { createTauriClient, isTauriRuntime } from "./tauriClient";
+
+export interface WebAuthSnapshot {
+  status: "loading" | "unauthenticated" | "session_expired" | "select_repo" | "ready";
+  user: GithubUserProfile | null;
+  repos: GithubRepoSummary[];
+  selectedRepo: string;
+  selectedBranch: string;
+  appInstallUrl?: string;
+  authError?: string | null;
+}
+
+export interface WebLogoutSummary {
+  dirtyCount: number;
+  noSyncCount: number;
+}
+
+export interface WebRuntimeBridge {
+  getSnapshot(): WebAuthSnapshot;
+  subscribe(cb: (snap: WebAuthSnapshot) => void): () => void;
+  startLogin(): void;
+  selectRepo(repo: string, branch?: string): Promise<void>;
+  getLogoutSummary(): Promise<WebLogoutSummary>;
+  logoutWithOptions(opts: {
+    syncFirst?: boolean;
+    keepLocalCache: boolean;
+  }): Promise<{ ok: boolean; error?: string }>;
+  getCacheStats(): Promise<{ fileCount: number; totalBytes: number; dirtyCount: number }>;
+  clearCacheAndResync(): Promise<void>;
+  hasUnsyncedChanges(): Promise<boolean>;
+  isSyncing(): boolean;
+  recoverImageLoadError(): Promise<boolean>;
+  dispose(): void;
+}
 
 export const tauriClient: MizeClient = createTauriClient();
 
 let activeClient: MizeClient = tauriClient;
+let activeWebBridge: WebRuntimeBridge | null = null;
 
 export function getMizeClient(): MizeClient {
   return activeClient;
@@ -15,6 +54,23 @@ export function setMizeClient(client: MizeClient): void {
 
 export function resetMizeClient(): void {
   activeClient = tauriClient;
+}
+
+export function getWebRuntimeBridge(): WebRuntimeBridge | null {
+  return activeWebBridge;
+}
+
+export function setWebRuntimeBridge(bridge: WebRuntimeBridge | null): void {
+  activeWebBridge = bridge;
+  setWebRuntimeFlag(bridge !== null);
+}
+
+export async function loadWebRuntime(): Promise<{
+  client: MizeClient;
+  bridge: WebRuntimeBridge;
+}> {
+  const mod = await import("./web");
+  return mod.initWebRuntime();
 }
 
 export { createTauriClient, isTauriRuntime };
