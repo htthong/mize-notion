@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { RefreshCw, Sparkles } from "lucide-react";
-import { getMizeClient } from "@/src/client";
+import { getMizeClient, getPlatformCapabilities } from "@/src/client";
 
 const AI_PRESETS = [
   { label: "OpenAI", baseUrl: "", model: "gpt-4o-mini" },
@@ -180,6 +180,12 @@ export function AiSettingsTab({
           className={inputCls}
         />
       </label>
+
+      {getPlatformCapabilities().isWeb && (
+        <p className="rounded-lg border border-zinc-200/80 bg-[#f7f7f5]/80 px-2.5 py-2 text-[11.5px] leading-relaxed text-zinc-500 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-400">
+          API key chỉ lưu trên trình duyệt này (BYOK), không lưu trên máy chủ Cloudflare và sẽ tự xóa khi bạn đăng xuất.
+        </p>
+      )}
     </div>
   );
 }

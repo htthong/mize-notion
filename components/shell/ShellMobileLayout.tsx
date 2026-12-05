@@ -132,7 +132,7 @@ export function ShellMobileLayout({
               type="button"
               onClick={onOpenPalette}
               aria-label="Tìm nhanh"
-              className="flex h-9 w-9 items-center justify-center rounded-md text-zinc-600 dark:text-zinc-300"
+              className="flex h-10 w-10 items-center justify-center rounded-md text-zinc-600 dark:text-zinc-300"
             >
               <Search className="h-4 w-4" strokeWidth={1.75} />
             </button>
@@ -140,7 +140,7 @@ export function ShellMobileLayout({
               type="button"
               onClick={() => onOpenSettings("general")}
               aria-label="Cài đặt"
-              className="flex h-9 w-9 items-center justify-center rounded-md text-zinc-600 dark:text-zinc-300"
+              className="flex h-10 w-10 items-center justify-center rounded-md text-zinc-600 dark:text-zinc-300"
             >
               <Settings className="h-4 w-4" strokeWidth={1.75} />
             </button>

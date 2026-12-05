@@ -25,6 +25,7 @@ import {
   canUsePageWidthPref,
   getMizeClient,
   getPlatformCapabilities,
+  getWebRuntimeBridge,
   type AndroidUpdateInfo,
   type ChatCacheStats,
   type NotificationPermissionState,
@@ -153,6 +154,14 @@ export function GeneralSettingsTab({
   const [chatCacheStats, setChatCacheStats] = useState<ChatCacheStats | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
   const [cacheMsg, setCacheMsg] = useState<string | null>(null);
+  const [webCacheStats, setWebCacheStats] = useState<{
+    fileCount: number;
+    totalBytes: number;
+    dirtyCount: number;
+  } | null>(null);
+  const [resettingWebCache, setResettingWebCache] = useState(false);
+  const [webCacheMsg, setWebCacheMsg] = useState<string | null>(null);
+  const webBridge = getWebRuntimeBridge();
   const [testingNotif, setTestingNotif] = useState(false);
   const [notifMsg, setNotifMsg] = useState<string | null>(null);
 
@@ -180,6 +189,15 @@ export function GeneralSettingsTab({
 
   useEffect(() => {
     void refreshChatCacheStats();
+    if (caps.isWeb && webBridge) {
+      void webBridge
+        .getCacheStats()
+        .then((stats) => setWebCacheStats(stats))
+        .catch(() => {
+          // Optional stats read in tests.
+        });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -467,105 +485,158 @@ export function GeneralSettingsTab({
         </div>
       )}
 
-      <div className="space-y-2.5 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
-        <span className="block text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
-          Thông báo nhắc hẹn
-        </span>
-        <SettingSwitchRow
-          label="Âm thanh nhắc nhẹ trong app"
-          checked={soundEnabled}
-          onToggle={onToggleSoundEnabled}
-          icon={
-            soundEnabled ? (
-              <Volume2 className="h-3.5 w-3.5 shrink-0 text-zinc-800 dark:text-zinc-100" strokeWidth={1.75} />
-            ) : (
-              <VolumeX className="h-3.5 w-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
-            )
-          }
-        />
-        <SettingSwitchRow
-          label="Thông báo hệ điều hành (OS Push)"
-          checked={osEnabled}
-          onToggle={onToggleOsEnabled}
-          icon={
-            <Bell
-              className={`h-3.5 w-3.5 shrink-0 ${osEnabled ? "text-zinc-800 dark:text-zinc-100" : "text-zinc-400"}`}
-              strokeWidth={1.75}
-            />
-          }
-        />
-        {!caps.isMobile && (
+      {caps.supportsReminders && (
+        <div className="space-y-2.5 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
+          <span className="block text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
+            Thông báo nhắc hẹn
+          </span>
           <SettingSwitchRow
-            label="Đóng cửa sổ ẩn xuống khay hệ thống (nhẹ RAM)"
-            checked={minimizeToTray}
-            onToggle={onToggleMinimizeToTray}
+            label="Âm thanh nhắc nhẹ trong app"
+            checked={soundEnabled}
+            onToggle={onToggleSoundEnabled}
             icon={
-              <Minimize2
-                className={`h-3.5 w-3.5 shrink-0 ${minimizeToTray ? "text-zinc-800 dark:text-zinc-100" : "text-zinc-400"}`}
+              soundEnabled ? (
+                <Volume2 className="h-3.5 w-3.5 shrink-0 text-zinc-800 dark:text-zinc-100" strokeWidth={1.75} />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
+              )
+            }
+          />
+          <SettingSwitchRow
+            label="Thông báo hệ điều hành (OS Push)"
+            checked={osEnabled}
+            onToggle={onToggleOsEnabled}
+            icon={
+              <Bell
+                className={`h-3.5 w-3.5 shrink-0 ${osEnabled ? "text-zinc-800 dark:text-zinc-100" : "text-zinc-400"}`}
                 strokeWidth={1.75}
               />
             }
           />
-        )}
-        {caps.os === "android" && notifPerm && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200/70 bg-white px-2.5 py-2 text-xs dark:border-white/[0.08] dark:bg-white/[0.03]">
-            <span className="text-zinc-600 dark:text-zinc-300">
-              {notifPerm === "granted"
-                ? "✓ Quyền thông báo Android: Đã bật"
-                : notifPerm === "denied"
-                  ? "⚠ Quyền thông báo Android: Đang tắt"
-                  : "Quyền thông báo Android: Chưa cấp"}
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {notifPerm !== "granted" && (
+          {!caps.isMobile && !caps.isWeb && (
+            <SettingSwitchRow
+              label="Đóng cửa sổ ẩn xuống khay hệ thống (nhẹ RAM)"
+              checked={minimizeToTray}
+              onToggle={onToggleMinimizeToTray}
+              icon={
+                <Minimize2
+                  className={`h-3.5 w-3.5 shrink-0 ${minimizeToTray ? "text-zinc-800 dark:text-zinc-100" : "text-zinc-400"}`}
+                  strokeWidth={1.75}
+                />
+              }
+            />
+          )}
+          {caps.os === "android" && notifPerm && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200/70 bg-white px-2.5 py-2 text-xs dark:border-white/[0.08] dark:bg-white/[0.03]">
+              <span className="text-zinc-600 dark:text-zinc-300">
+                {notifPerm === "granted"
+                  ? "✓ Quyền thông báo Android: Đã bật"
+                  : notifPerm === "denied"
+                    ? "⚠ Quyền thông báo Android: Đang tắt"
+                    : "Quyền thông báo Android: Chưa cấp"}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {notifPerm !== "granted" && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRequestAndroidPermission()}
+                    className="rounded-md bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-white dark:bg-zinc-100 dark:text-zinc-900"
+                  >
+                    Cấp quyền
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => void handleRequestAndroidPermission()}
-                  className="rounded-md bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-white dark:bg-zinc-100 dark:text-zinc-900"
+                  onClick={() => {
+                    const fn = getMizeClient().openNotificationSettings;
+                    if (!fn) return;
+                    void fn().catch((err) => {
+                      setNotifMsg(
+                        err instanceof Error ? `⚠ ${err.message}` : "⚠ Không thể mở cài đặt thông báo Android."
+                      );
+                    });
+                  }}
+                  className="rounded-md border border-zinc-200 px-2.5 py-1 text-[11px] font-medium text-zinc-700 dark:border-white/[0.1] dark:text-zinc-200"
                 >
-                  Cấp quyền
+                  Mở cài đặt Android
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  const fn = getMizeClient().openNotificationSettings;
-                  if (!fn) return;
-                  void fn().catch((err) => {
-                    setNotifMsg(
-                      err instanceof Error ? `⚠ ${err.message}` : "⚠ Không thể mở cài đặt thông báo Android."
-                    );
-                  });
-                }}
-                className="rounded-md border border-zinc-200 px-2.5 py-1 text-[11px] font-medium text-zinc-700 dark:border-white/[0.1] dark:text-zinc-200"
-              >
-                Mở cài đặt Android
-              </button>
+              </div>
             </div>
+          )}
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              disabled={testingNotif}
+              onClick={() => void runTestReminder(5, "Nhắc hẹn thử nghiệm")}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+            >
+              <Bell className="h-3 w-3" strokeWidth={1.75} />
+              Thử nhắc sau 5 giây
+            </button>
+            <button
+              type="button"
+              disabled={testingNotif}
+              onClick={() => void runTestReminder(-180, "Nhắc hẹn quá giờ thử nghiệm")}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-600 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
+            >
+              <Clock className="h-3 w-3" strokeWidth={1.75} />
+              Thử nhắc quá giờ
+            </button>
           </div>
-        )}
-        <div className="flex flex-wrap gap-1.5">
+          {notifMsg && <p className="text-xs text-zinc-600 dark:text-zinc-300">{notifMsg}</p>}
+        </div>
+      )}
+
+      {caps.isWeb && webBridge && (
+        <div className="space-y-2 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
+          <span className="block text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
+            Bộ nhớ trình duyệt (Cache cục bộ)
+          </span>
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+            {webCacheStats
+              ? `${webCacheStats.fileCount} tệp đệm · ${
+                  webCacheStats.totalBytes >= 1024 * 1024
+                    ? `${(webCacheStats.totalBytes / (1024 * 1024)).toFixed(1)} MB`
+                    : `${Math.max(1, Math.round(webCacheStats.totalBytes / 1024))} KB`
+                }${webCacheStats.dirtyCount > 0 ? ` · ${webCacheStats.dirtyCount} thay đổi chưa push` : ""}`
+              : "Ghi chú được lưu tạm trong IndexedDB của trình duyệt và đồng bộ lên GitHub."}
+          </p>
           <button
             type="button"
-            disabled={testingNotif}
-            onClick={() => void runTestReminder(5, "Nhắc hẹn thử nghiệm")}
+            disabled={resettingWebCache}
+            onClick={async () => {
+              const dirty = webCacheStats?.dirtyCount ?? 0;
+              if (
+                dirty > 0 &&
+                !window.confirm(
+                  `Hiện có ${dirty} thay đổi chưa đồng bộ lên GitHub. Xóa cache cục bộ sẽ làm mất các thay đổi này. Bạn vẫn muốn tiếp tục?`
+                )
+              ) {
+                return;
+              }
+              setResettingWebCache(true);
+              setWebCacheMsg(null);
+              try {
+                await webBridge.clearCacheAndResync();
+                await usePages.getState().refresh();
+                setWebCacheStats(await webBridge.getCacheStats());
+                setWebCacheMsg("✓ Đã xóa cache cục bộ và tải lại từ GitHub.");
+              } catch (err) {
+                setWebCacheMsg(
+                  `⚠ ${err instanceof Error ? err.message : "Không thể làm mới cache cục bộ."}`
+                );
+              } finally {
+                setResettingWebCache(false);
+              }
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
           >
-            <Bell className="h-3 w-3" strokeWidth={1.75} />
-            Thử nhắc sau 5 giây
+            <RefreshCw className={`h-3 w-3 ${resettingWebCache ? "animate-spin" : ""}`} strokeWidth={1.75} />
+            {resettingWebCache ? "Đang tải lại…" : "Xóa cache & tải lại từ GitHub"}
           </button>
-          <button
-            type="button"
-            disabled={testingNotif}
-            onClick={() => void runTestReminder(-180, "Nhắc hẹn quá giờ thử nghiệm")}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-600 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
-          >
-            <Clock className="h-3 w-3" strokeWidth={1.75} />
-            Thử nhắc quá giờ
-          </button>
+          {webCacheMsg && <p className="text-xs text-zinc-600 dark:text-zinc-300">{webCacheMsg}</p>}
         </div>
-        {notifMsg && <p className="text-xs text-zinc-600 dark:text-zinc-300">{notifMsg}</p>}
-      </div>
+      )}
 
       <div className="space-y-2 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
         <span className="block text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">

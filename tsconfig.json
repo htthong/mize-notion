@@ -17,5 +17,5 @@
     }
   },
   "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["node_modules", "dist", "target", "src-tauri"]
+  "exclude": ["node_modules", "dist", "target", "src-tauri", "functions"]
 }

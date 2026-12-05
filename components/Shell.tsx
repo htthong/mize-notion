@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { PanelLeft } from "lucide-react";
+import { PanelLeft, Search, Settings } from "lucide-react";
 import { LEFT_DEFAULT, clampLeftWidth } from "@/lib/layout";
 import { readUiStorage, writeUiStorage } from "@/lib/ui-storage";
 import { getMizeClient, getPlatformCapabilities } from "@/src/client";
@@ -574,13 +574,13 @@ export function Shell({
       >
         <header
           data-tauri-drag-region={showWindowControls ? true : undefined}
-          className={`flex h-11 shrink-0 select-none items-center justify-between border-b border-zinc-200/60 bg-white/95 ${showWindowControls ? "pl-3 pr-0" : "px-3"} dark:border-white/[0.06] dark:bg-[#141416]/95`}
+          className={`flex min-h-[48px] shrink-0 select-none items-center justify-between border-b border-zinc-200/60 bg-white/95 ${showWindowControls ? "pl-3 pr-0" : "px-3"} dark:border-white/[0.06] dark:bg-[#141416]/95`}
         >
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
             aria-label="Mở cây trang"
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-zinc-200/80 bg-white px-2.5 text-xs font-medium text-zinc-700 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-zinc-200/80 bg-white px-3 text-xs font-medium text-zinc-700 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200"
           >
             <PanelLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
             Cây
@@ -598,7 +598,24 @@ export function Shell({
           {showWindowControls ? (
             <WindowControls forceShow={forceWindowControls} />
           ) : (
-            <div className="min-w-[2.5rem]" />
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setPaletteOpen(true)}
+                aria-label="Tìm nhanh"
+                className="flex h-10 w-10 items-center justify-center rounded-md text-zinc-600 transition hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-white/[0.06]"
+              >
+                <Search className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+              <button
+                type="button"
+                onClick={() => openSettings("general")}
+                aria-label="Cài đặt"
+                className="flex h-10 w-10 items-center justify-center rounded-md text-zinc-600 transition hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-white/[0.06]"
+              >
+                <Settings className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+            </div>
           )}
         </header>
         <main className="min-h-0 flex-1 overflow-y-auto">{mainContent}</main>
