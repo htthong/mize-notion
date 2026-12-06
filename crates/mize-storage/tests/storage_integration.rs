@@ -1181,7 +1181,7 @@ async fn sqlite_task_index_crud_filters_ordering_and_rebuild_preserves_reminders
     fs::write(
         tasks_dir.join(format!("ban-sao-khong-chuan_{}.md", disk_t1.id)),
         format!(
-            "---\nid: {}\ntitle: Đọc tài liệu\nstatus: todo\ncreated: 2026-11-30T08:00:00.000Z\nupdated: 2099-01-01T00:00:00.000Z\n---\nBản không chuẩn\n",
+            "---\nid: '{}'\ntitle: Đọc tài liệu\nstatus: todo\ncreated: 2026-11-30T08:00:00.000Z\nupdated: 2099-01-01T00:00:00.000Z\n---\nBản không chuẩn\n",
             disk_t1.id
         ),
     )
