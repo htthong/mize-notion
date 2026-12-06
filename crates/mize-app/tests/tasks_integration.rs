@@ -831,7 +831,7 @@ async fn malformed_external_reminder_at_skipped_without_breaking_reconcile_or_op
     fs::write(
         tasks_dir.join(&corrupted_target.file_name),
         format!(
-            "---\nid: {}\ntitle: {}\nstatus: todo\nreminderAt: not-an-iso-timestamp\ncreated: 2026-11-30T08:00:00.000Z\nupdated: 2026-11-30T09:00:00.000Z\n---\n",
+            "---\nid: '{}'\ntitle: {}\nstatus: todo\nreminderAt: not-an-iso-timestamp\ncreated: 2026-11-30T08:00:00.000Z\nupdated: 2026-11-30T09:00:00.000Z\n---\n",
             corrupted_target.id, corrupted_target.title
         ),
     )

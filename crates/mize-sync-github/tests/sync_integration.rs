@@ -375,7 +375,7 @@ impl SyncRemote for FakeRemote {
 
 fn page_md(id: &str, title: &str, body: &str) -> String {
     format!(
-        "---\nid: {id}\ntitle: {title}\nparentId: root\ncreated: 2026-11-29T00:00:00Z\nupdated: 2026-11-29T00:00:00Z\n---\n{body}\n"
+        "---\nid: '{id}'\ntitle: {title}\nparentId: root\ncreated: 2026-11-29T00:00:00Z\nupdated: 2026-11-29T00:00:00Z\n---\n{body}\n"
     )
 }
 
@@ -633,7 +633,7 @@ fn device_flow_poll_parser_handles_all_states() {
 fn page_md_no_sync(id: &str, title: &str, body: &str, no_sync: bool) -> String {
     if no_sync {
         format!(
-            "---\nid: {id}\ntitle: {title}\nparentId: root\ncreated: 2026-11-29T00:00:00Z\nupdated: 2026-11-29T00:00:00Z\nnoSync: true\n---\n{body}\n"
+            "---\nid: '{id}'\ntitle: {title}\nparentId: root\ncreated: 2026-11-29T00:00:00Z\nupdated: 2026-11-29T00:00:00Z\nnoSync: true\n---\n{body}\n"
         )
     } else {
         page_md(id, title, body)
@@ -819,7 +819,7 @@ fn task_md(id: &str, title: &str, due_date: Option<&str>, notes: &str) -> String
         .map(|d| format!("dueDate: {d}\n"))
         .unwrap_or_default();
     format!(
-        "---\nid: {id}\ntitle: {title}\nstatus: todo\n{due_line}created: 2026-11-30T08:00:00Z\nupdated: 2026-11-30T08:00:00Z\n---\n{notes}"
+        "---\nid: '{id}'\ntitle: {title}\nstatus: todo\n{due_line}created: 2026-11-30T08:00:00Z\nupdated: 2026-11-30T08:00:00Z\n---\n{notes}"
     )
 }
 

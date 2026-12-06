@@ -489,7 +489,7 @@ async fn get_page_version_diff_compares_disk_main_md_against_remote_commit() {
 
     let rel_path = format!("pages/{}/main.md", page.folder);
     let historical_md = format!(
-        "---\nid: {}\ntitle: Old Title\nparentId: root\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\nline 1\nline 2 old\nline 3 added\n",
+        "---\nid: '{}'\ntitle: Old Title\nparentId: root\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\nline 1\nline 2 old\nline 3 added\n",
         page.id
     );
     remote.set_file_at_commit("deadbeef1234", &rel_path, historical_md.into_bytes());
@@ -537,7 +537,7 @@ async fn restore_page_version_restores_title_and_body_preserving_folder_sets_dir
 
     let rel_path = format!("pages/{original_folder}/main.md");
     let historical_md = format!(
-        "---\nid: {}\ntitle: Historical Restored Title\nparentId: root\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\nRestored line 1\nRestored line 2\n",
+        "---\nid: '{}'\ntitle: Historical Restored Title\nparentId: root\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\nRestored line 1\nRestored line 2\n",
         page.id
     );
     remote.set_file_at_commit("cafe0001", &rel_path, historical_md.into_bytes());
@@ -621,7 +621,7 @@ async fn restore_page_version_does_not_hold_write_lock_during_remote_fetch() {
     let page = app.create_page("Lock Ordering Page", "root").await.unwrap();
     let rel_path = format!("pages/{}/main.md", page.folder);
     let historical_md = format!(
-        "---\nid: {}\ntitle: Restored After Concurrent Write\nparentId: root\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\nRestored concurrently\n",
+        "---\nid: '{}'\ntitle: Restored After Concurrent Write\nparentId: root\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\nRestored concurrently\n",
         page.id
     );
     remote.set_file_at_commit("abc12345", &rel_path, historical_md.into_bytes());
@@ -672,7 +672,7 @@ async fn restore_page_version_revalidates_after_fetch_before_overwriting() {
         app.update_body(&page.id, "Keep this body").await.unwrap();
         let rel_path = format!("pages/{}/main.md", page.folder);
         let historical_md = format!(
-            "---\nid: {}\ntitle: Should Not Apply\nparentId: root\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\nStale overwrite\n",
+            "---\nid: '{}'\ntitle: Should Not Apply\nparentId: root\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\nStale overwrite\n",
             page.id
         );
         remote.set_file_at_commit("11223344", &rel_path, historical_md.into_bytes());
@@ -713,7 +713,7 @@ async fn restore_page_version_revalidates_after_fetch_before_overwriting() {
         let page = app.create_page("Revalidate Delete", "root").await.unwrap();
         let rel_path = format!("pages/{}/main.md", page.folder);
         let historical_md = format!(
-            "---\nid: {}\ntitle: Should Not Recreate\nparentId: root\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\nGhost body\n",
+            "---\nid: '{}'\ntitle: Should Not Recreate\nparentId: root\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\nGhost body\n",
             page.id
         );
         remote.set_file_at_commit("55667788", &rel_path, historical_md.into_bytes());
@@ -753,7 +753,7 @@ async fn restore_page_version_revalidates_after_fetch_before_overwriting() {
         app.update_body(&page.id, "Body after move").await.unwrap();
         let rel_path = format!("pages/{}/main.md", page.folder);
         let historical_md = format!(
-            "---\nid: {}\ntitle: Old Folder Title\nparentId: root\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\nStale body\n",
+            "---\nid: '{}'\ntitle: Old Folder Title\nparentId: root\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\nStale body\n",
             page.id
         );
         remote.set_file_at_commit("99aabbcc", &rel_path, historical_md.into_bytes());

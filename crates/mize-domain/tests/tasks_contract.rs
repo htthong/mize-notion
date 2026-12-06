@@ -1085,3 +1085,54 @@ async fn recurring_task_next_due_date_and_toggle_spawn_contract() {
         Some("2026-12-03T01:00:00.000Z")
     );
 }
+
+#[test]
+fn task_and_main_frontmatter_roundtrip_ambiguous_yaml_short_ids() {
+    use mize_domain::frontmatter::{parse_main, stringify_main};
+    use mize_domain::MainFrontmatter;
+
+    let tricky_ids = [
+        "0000", "0123", "0079", "0x1a", "0o10", "1e02", "0e00", "12e3", "9e99", "null", "true",
+        "inf", "nan",
+    ];
+    for id in tricky_ids {
+        let task_fm = TaskFrontmatter {
+            id: id.to_string(),
+            title: "Kiểm tra ID".to_string(),
+            status: TaskStatus::Todo,
+            due_date: None,
+            due_time: None,
+            reminder_at: None,
+            repeat: None,
+            page_id: None,
+            completed_at: None,
+            created: "2026-11-30T08:00:00.000Z".to_string(),
+            updated: "2026-11-30T08:00:00.000Z".to_string(),
+        };
+        let raw_task = stringify_task(&task_fm, "notes\n");
+        let (parsed_task, _) = parse_task(&raw_task)
+            .unwrap_or_else(|e| panic!("task roundtrip failed for id={id:?} raw={raw_task:?}: {e}"));
+        assert_eq!(
+            parsed_task.id, id,
+            "task id mutated for id={id:?} raw={raw_task:?}"
+        );
+
+        let main_fm = MainFrontmatter {
+            id: id.to_string(),
+            title: "Trang".to_string(),
+            parent_id: "root".to_string(),
+            created: "2026-11-30T08:00:00.000Z".to_string(),
+            updated: "2026-11-30T08:00:00.000Z".to_string(),
+            icon: None,
+            no_sync: false,
+            is_template: false,
+        };
+        let raw_main = stringify_main(&main_fm, "body\n");
+        let (parsed_main, _) = parse_main(&raw_main)
+            .unwrap_or_else(|e| panic!("main roundtrip failed for id={id:?} raw={raw_main:?}: {e}"));
+        assert_eq!(
+            parsed_main.id, id,
+            "main id mutated for id={id:?} raw={raw_main:?}"
+        );
+    }
+}
