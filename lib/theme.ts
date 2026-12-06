@@ -6,6 +6,8 @@ export type ThemePref = "system" | "light" | "dark";
 export type EffectiveTheme = "light" | "dark";
 
 export const THEME_STORAGE_KEY = "mize:theme";
+export const THEME_COLOR_LIGHT = "#ffffff";
+export const THEME_COLOR_DARK = "#141416";
 
 export function parseThemePref(v: unknown): ThemePref {
   return v === "light" || v === "dark" || v === "system" ? v : "system";
@@ -35,6 +37,13 @@ export function applyThemeToDocument(pref: ThemePref): EffectiveTheme {
   if (typeof document !== "undefined") {
     document.documentElement.classList.toggle("dark", effective === "dark");
     document.documentElement.style.colorScheme = effective;
+    const themeColorMeta = document.querySelector?.('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      themeColorMeta.setAttribute(
+        "content",
+        effective === "dark" ? THEME_COLOR_DARK : THEME_COLOR_LIGHT
+      );
+    }
   }
   return effective;
 }
