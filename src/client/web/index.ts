@@ -4,6 +4,7 @@ import {
   type MizeClient,
   type WebRuntimeBridge,
 } from "@/src/client";
+import { registerWebServiceWorker } from "./pwa";
 import { createWebClientBundle, type WebClientBundle } from "./webClient";
 
 let singleton: WebClientBundle | null = null;
@@ -17,6 +18,7 @@ export async function initWebRuntime(): Promise<{
     setMizeClient(singleton.client);
     setWebRuntimeBridge(singleton.bridge);
     void singleton.bootstrap();
+    registerWebServiceWorker();
   }
   return { client: singleton.client, bridge: singleton.bridge };
 }
