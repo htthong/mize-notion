@@ -6,19 +6,34 @@ import {
   buildClientTimeContext,
   buildMonthGrid,
   buildWeekDates,
+  computeNextRecurringReminderIso,
   countTodayBadge,
   defaultReminderTimeForDate,
+  diffDaysYmd,
+  expandRecurringTasksInRange,
   formatMonthHeading,
+  formatReminderDateTimeLabel,
+  formatReminderLeadOffsetLabel,
+  formatReminderTooltipLabel,
   formatShortDateLabel,
+  formatShortDayMonth,
   formatVietnameseDateHeading,
   formatYmd,
+  isLocalDateTimeInPast,
   localDateTimeToUtcIso,
+  nextRepeatDueDateYmd,
   parseYmd,
   partitionTodayTasks,
+  resolveEffectiveTaskReminderIso,
   setYearMonthYmd,
+  shiftReminderForNextOccurrence,
+  shiftReminderOnReschedule,
+  syncReminderOnDueDateChange,
   tasksForDate,
+  tasksForDateWithOccurrences,
   tasksForPage,
   todayYmd,
+  toggleReminderFieldState,
   utcIsoToLocalDateAndTime,
 } from "../lib/tasks/selectors";
 import { resetMizeClient, setMizeClient, tauriClient } from "../src/client";
@@ -204,6 +219,206 @@ describe("tasks date & formatting selectors", () => {
 
     expect(formatMonthHeading("2026-11-30")).toBe("Tháng 11 / 2026");
     expect(formatMonthHeading("2026-01-05")).toBe("Tháng 1 / 2026");
+  });
+
+  it("computes DST-safe calendar day diffs via diffDaysYmd", () => {
+    expect(diffDaysYmd("2026-12-16", "2026-12-17")).toBe(1);
+    expect(diffDaysYmd("2026-12-18", "2026-12-17")).toBe(-1);
+    expect(Object.is(diffDaysYmd("2026-12-17", "2026-12-17"), 0)).toBe(true);
+    expect(diffDaysYmd("2024-02-28", "2024-03-01")).toBe(2);
+    expect(diffDaysYmd("2026-02-28", "2026-03-01")).toBe(1);
+    expect(diffDaysYmd("2026-12-31", "2027-01-02")).toBe(2);
+    // Spring-forward / fall-back DST transition windows in US/EU zones
+    expect(diffDaysYmd("2026-03-07", "2026-03-09")).toBe(2);
+    expect(diffDaysYmd("2026-10-31", "2026-11-02")).toBe(2);
+    expect(diffDaysYmd("2026-02-29", "2026-03-01")).toBeNull();
+    expect(diffDaysYmd("invalid", "2026-12-17")).toBeNull();
+    expect(diffDaysYmd("2026-12-16", "")).toBeNull();
+  });
+
+  it("formats reminder date+time labels, tooltips, lead offsets, and past checks", () => {
+    const today = "2026-12-07";
+    const todayIso = localDateTimeToUtcIso("2026-12-07", "09:00")!;
+    const yesterdayIso = localDateTimeToUtcIso("2026-12-06", "09:00")!;
+    const tomorrowIso = localDateTimeToUtcIso("2026-12-08", "09:00")!;
+    const sameYearIso = localDateTimeToUtcIso("2026-12-16", "09:00")!;
+    const nextYearIso = localDateTimeToUtcIso("2027-01-15", "08:30")!;
+    const newYearDayIso = localDateTimeToUtcIso("2027-01-01", "09:00")!;
+    const newYearEveIso = localDateTimeToUtcIso("2026-12-31", "23:30")!;
+
+    expect(formatReminderDateTimeLabel(todayIso, { todayYmd: today })).toBe("Hôm nay · 09:00");
+    expect(
+      formatReminderDateTimeLabel(todayIso, { todayYmd: today, alwaysShowDate: false })
+    ).toBe("09:00");
+    expect(formatReminderDateTimeLabel(yesterdayIso, { todayYmd: today })).toBe(
+      "Hôm qua · 09:00"
+    );
+    expect(
+      formatReminderDateTimeLabel(yesterdayIso, { todayYmd: today, alwaysShowDate: false })
+    ).toBe("Hôm qua · 09:00");
+    expect(formatReminderDateTimeLabel(tomorrowIso, { todayYmd: today })).toBe(
+      "Ngày mai · 09:00"
+    );
+    expect(formatReminderDateTimeLabel(sameYearIso, { todayYmd: today })).toBe(
+      "16/12 · 09:00"
+    );
+    expect(formatReminderDateTimeLabel(nextYearIso, { todayYmd: today })).toBe(
+      "15/01/2027 · 08:30"
+    );
+    expect(formatReminderDateTimeLabel(newYearDayIso, { todayYmd: "2026-12-31" })).toBe(
+      "Ngày mai · 09:00"
+    );
+    expect(formatReminderDateTimeLabel(newYearEveIso, { todayYmd: "2027-01-01" })).toBe(
+      "Hôm qua · 23:30"
+    );
+    expect(formatReminderDateTimeLabel("", { todayYmd: today })).toBe("");
+    expect(formatReminderDateTimeLabel("bad-iso", { todayYmd: today })).toBe("");
+
+    expect(formatReminderTooltipLabel(sameYearIso)).toBe("T4, 16/12/2026 · 09:00");
+    expect(formatReminderTooltipLabel("")).toBe("");
+    expect(formatReminderTooltipLabel("bad-iso")).toBe("");
+
+    expect(formatReminderLeadOffsetLabel("2026-12-16", "2026-12-17")).toBe("Trước 1 ngày");
+    expect(formatReminderLeadOffsetLabel("2026-12-14", "2026-12-17")).toBe("Trước 3 ngày");
+    expect(formatReminderLeadOffsetLabel("2026-12-19", "2026-12-17")).toBe("Sau 2 ngày");
+    expect(formatReminderLeadOffsetLabel("2026-12-17", "2026-12-17")).toBeNull();
+    expect(formatReminderLeadOffsetLabel("2026-12-16", "")).toBeNull();
+    expect(formatReminderLeadOffsetLabel("2026-12-16", undefined)).toBeNull();
+
+    const refNow = new Date(2026, 11, 7, 10, 0, 0, 0);
+    expect(isLocalDateTimeInPast("2026-12-07", "09:59", refNow)).toBe(true);
+    expect(isLocalDateTimeInPast("2026-12-06", "23:59", refNow)).toBe(true);
+    expect(isLocalDateTimeInPast("2026-12-07", "10:01", refNow)).toBe(false);
+    expect(isLocalDateTimeInPast("2026-12-16", "09:00", refNow)).toBe(false);
+    expect(isLocalDateTimeInPast("invalid", "09:00", refNow)).toBe(false);
+  });
+
+  it("syncs reminder fields on dueDate change and handles safe toggle state transitions", () => {
+    const refNow = new Date(2026, 11, 7, 10, 0, 0, 0);
+    const today = "2026-12-07";
+
+    // Disabled reminder silently follows next dueDate + default time
+    expect(
+      syncReminderOnDueDateChange(
+        { enabled: false, reminderDate: today, reminderTime: "10:30", dueDate: today },
+        "2026-12-20",
+        { today, reminderDateManuallyEdited: false, now: refNow }
+      )
+    ).toEqual({ reminderDate: "2026-12-20", reminderTime: "09:00" });
+
+    // Enabled + not manually edited preserves leadDays (+1, 0, -1)
+    expect(
+      syncReminderOnDueDateChange(
+        {
+          enabled: true,
+          reminderDate: "2026-12-16",
+          reminderTime: "09:00",
+          dueDate: "2026-12-17",
+        },
+        "2026-12-20",
+        { today, reminderDateManuallyEdited: false }
+      )
+    ).toEqual({ reminderDate: "2026-12-19", reminderTime: "09:00" });
+
+    expect(
+      syncReminderOnDueDateChange(
+        {
+          enabled: true,
+          reminderDate: "2026-12-17",
+          reminderTime: "08:00",
+          dueDate: "2026-12-17",
+        },
+        "2026-12-20",
+        { today, reminderDateManuallyEdited: false }
+      )
+    ).toEqual({ reminderDate: "2026-12-20", reminderTime: "08:00" });
+
+    expect(
+      syncReminderOnDueDateChange(
+        {
+          enabled: true,
+          reminderDate: "2026-12-18",
+          reminderTime: "10:00",
+          dueDate: "2026-12-17",
+        },
+        "2026-12-20",
+        { today, reminderDateManuallyEdited: false }
+      )
+    ).toEqual({ reminderDate: "2026-12-21", reminderTime: "10:00" });
+
+    // Enabled + manually edited keeps user's manual reminderDate intact
+    expect(
+      syncReminderOnDueDateChange(
+        {
+          enabled: true,
+          reminderDate: "2026-12-15",
+          reminderTime: "09:00",
+          dueDate: "2026-12-17",
+        },
+        "2026-12-20",
+        { today, reminderDateManuallyEdited: true }
+      )
+    ).toEqual({ reminderDate: "2026-12-15", reminderTime: "09:00" });
+
+    // Clearing dueDate preserves active reminderDate
+    expect(
+      syncReminderOnDueDateChange(
+        {
+          enabled: true,
+          reminderDate: "2026-12-16",
+          reminderTime: "09:00",
+          dueDate: "2026-12-17",
+        },
+        "",
+        { today, reminderDateManuallyEdited: false }
+      )
+    ).toEqual({ reminderDate: "2026-12-16", reminderTime: "09:00" });
+
+    // Undated -> dated respects preserveWhenUndated (TaskDetailStrip vs quick-create)
+    expect(
+      syncReminderOnDueDateChange(
+        { enabled: true, reminderDate: "2026-12-16", reminderTime: "09:00", dueDate: "" },
+        "2026-12-20",
+        { today, reminderDateManuallyEdited: false, preserveWhenUndated: true }
+      )
+    ).toEqual({ reminderDate: "2026-12-16", reminderTime: "09:00" });
+
+    expect(
+      syncReminderOnDueDateChange(
+        { enabled: true, reminderDate: "2026-12-07", reminderTime: "10:30", dueDate: "" },
+        "2026-12-20",
+        { today, reminderDateManuallyEdited: false, preserveWhenUndated: false }
+      )
+    ).toEqual({ reminderDate: "2026-12-20", reminderTime: "10:30" });
+
+    // toggleReminderFieldState fills empty fields on enable and unlocks customized on disable
+    expect(
+      toggleReminderFieldState(
+        { enabled: false, reminderDate: "", reminderTime: "", customized: false },
+        "2026-12-17",
+        today,
+        refNow
+      )
+    ).toEqual({
+      enabled: true,
+      reminderDate: "2026-12-17",
+      reminderTime: "09:00",
+      customized: false,
+    });
+
+    expect(
+      toggleReminderFieldState(
+        { enabled: true, reminderDate: "2026-12-16", reminderTime: "09:00", customized: true },
+        "2026-12-17",
+        today,
+        refNow
+      )
+    ).toEqual({
+      enabled: false,
+      reminderDate: "2026-12-16",
+      reminderTime: "09:00",
+      customized: false,
+    });
   });
 });
 
@@ -807,5 +1022,242 @@ describe("tauriClient tasks IPC and events", () => {
     expect(listTasks).toHaveBeenCalledTimes(2);
     expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(["t_rec", "t_rec_next"]);
     expect(useTasks.getState().loading).toBe(false);
+  });
+});
+
+describe("BL-40 recurring virtual occurrences & reminder parity selectors", () => {
+  it("computes nextRepeatDueDateYmd matching Rust TaskRepeat::next_due_date across boundaries", () => {
+    expect(nextRepeatDueDateYmd("2026-12-03", "daily")).toBe("2026-12-04");
+    expect(nextRepeatDueDateYmd("2026-12-31", "daily")).toBe("2027-01-01");
+    expect(nextRepeatDueDateYmd("2024-02-28", "daily")).toBe("2024-02-29");
+    expect(nextRepeatDueDateYmd("2024-02-29", "daily")).toBe("2024-03-01");
+    expect(nextRepeatDueDateYmd("2026-02-28", "daily")).toBe("2026-03-01");
+
+    // Weekdays: Thu -> Fri, Fri -> Mon, Sat -> Mon, Sun -> Mon
+    expect(nextRepeatDueDateYmd("2026-12-03", "weekdays")).toBe("2026-12-04");
+    expect(nextRepeatDueDateYmd("2026-12-04", "weekdays")).toBe("2026-12-07");
+    expect(nextRepeatDueDateYmd("2026-12-05", "weekdays")).toBe("2026-12-07");
+    expect(nextRepeatDueDateYmd("2026-12-06", "weekdays")).toBe("2026-12-07");
+
+    // Weekly across month & year end
+    expect(nextRepeatDueDateYmd("2026-12-04", "weekly")).toBe("2026-12-11");
+    expect(nextRepeatDueDateYmd("2026-12-28", "weekly")).toBe("2027-01-04");
+    expect(nextRepeatDueDateYmd("invalid", "daily")).toBe("");
+    expect(formatShortDayMonth("2026-12-07")).toBe("07/12");
+  });
+
+  it("expands daily, weekdays, weekly virtual occurrences cleanly including far-future O(1) jumps", () => {
+    const today = "2026-12-07"; // Monday
+    const tasks = [
+      makeTask("d1", { title: "Đọc sách", dueDate: "2026-12-07", dueTime: "20:00", repeat: "daily" }),
+      makeTask("w1", { title: "Standup", dueDate: "2026-12-07", dueTime: "09:00", repeat: "weekdays" }),
+      makeTask("wk1", { title: "Họp tuần", dueDate: "2026-12-09", dueTime: "14:00", repeat: "weekly" }),
+      makeTask("done_rep", {
+        title: "Chuỗi đã đóng",
+        status: "done",
+        dueDate: "2026-12-07",
+        repeat: "daily",
+      }),
+    ];
+
+    const map = expandRecurringTasksInRange(tasks, "2026-12-07", "2026-12-16", today);
+
+    // Day 0 (2026-12-07): only real tasks (not virtual duplicates)
+    const dec07 = map.get("2026-12-07") ?? [];
+    expect(dec07.filter((o) => !o.isVirtual).map((o) => o.sourceTask.id)).toEqual([
+      "w1",
+      "d1",
+      "done_rep",
+    ]);
+    expect(dec07.some((o) => o.isVirtual)).toBe(false);
+
+    // Saturday 2026-12-12: daily projects, weekdays skips, done_rep never projects
+    const sat = map.get("2026-12-12") ?? [];
+    expect(sat.map((o) => `${o.sourceTask.id}:${o.isVirtual}`)).toEqual(["d1:true"]);
+
+    // Monday 2026-12-14: weekdays resumes sorted before 20:00 daily
+    const mon = map.get("2026-12-14") ?? [];
+    expect(mon.map((o) => `${o.sourceTask.id}:${o.isVirtual}`)).toEqual([
+      "w1:true",
+      "d1:true",
+    ]);
+
+    // Wednesday 2026-12-16: weekly projects (+7 from Dec 9) along with weekdays & daily
+    const wed = map.get("2026-12-16") ?? [];
+    expect(wed.map((o) => `${o.sourceTask.id}:${o.isVirtual}`)).toEqual([
+      "w1:true",
+      "wk1:true",
+      "d1:true",
+    ]);
+
+    // Far-future year jump (2030) works instantaneously via O(1) fast-forward
+    const farMap = expandRecurringTasksInRange(tasks, "2030-05-01", "2030-05-07", today);
+    // 2030-05-01 is Wednesday -> matches wk1 (Wed), w1 (weekday), d1 (daily)
+    expect((farMap.get("2030-05-01") ?? []).map((o) => o.sourceTask.id)).toEqual([
+      "w1",
+      "wk1",
+      "d1",
+    ]);
+  });
+
+  it("enforces overdue start >= today, deduplicates real/virtual with newest-source priority, and keeps TodayView/badge strictly real", () => {
+    const today = "2026-12-07"; // Monday
+    const tasks = [
+      makeTask("over_daily", {
+        title: "Uống thuốc",
+        dueDate: "2026-12-04", // Friday (3 days overdue)
+        dueTime: "08:00",
+        repeat: "daily",
+      }),
+      makeTask("over_evening", {
+        title: "Uống thuốc",
+        dueDate: "2026-12-04",
+        dueTime: "20:00",
+        repeat: "daily",
+      }),
+      makeTask("over_weekly", {
+        title: "Tổng kết",
+        dueDate: "2026-12-02", // Wednesday
+        dueTime: "16:00",
+        repeat: "weekly",
+      }),
+      // Duplicate series: older reopened overdue + newer real task on Dec 8 -> virtuals after Dec 8 must anchor to newer
+      makeTask("old_dup", {
+        title: "Viết nhật ký",
+        dueDate: "2026-12-05",
+        repeat: "daily",
+        notes: "Ghi chú cũ",
+      }),
+      makeTask("new_dup", {
+        title: "Viết nhật ký",
+        dueDate: "2026-12-08",
+        repeat: "daily",
+        notes: "Ghi chú mới nhất",
+      }),
+      // Real completed task on Dec 9 suppresses virtual for that same series on Dec 9
+      makeTask("done_dec9", {
+        title: "Uống thuốc",
+        status: "done",
+        dueDate: "2026-12-09",
+        dueTime: "08:00",
+        repeat: "daily",
+      }),
+    ];
+
+    const map = expandRecurringTasksInRange(tasks, "2026-12-02", "2026-12-10", today);
+
+    // Past days Dec 5 & Dec 6 have NO virtual pills for overdue tasks
+    expect((map.get("2026-12-05") ?? []).filter((o) => o.isVirtual)).toHaveLength(0);
+    expect((map.get("2026-12-06") ?? []).filter((o) => o.isVirtual)).toHaveLength(0);
+
+    // Today (Dec 7): overdue daily tasks project starting >= today (both 08:00 and 20:00 preserved!), weekly stays Wed Dec 9
+    const dec07 = map.get("2026-12-07") ?? [];
+    expect(dec07.map((o) => `${o.sourceTask.id}:${o.isVirtual}`)).toEqual([
+      "over_daily:true",
+      "over_evening:true",
+      "old_dup:true",
+    ]);
+
+    // Dec 8: real new_dup takes precedence over virtual old_dup (zero duplicate)
+    const dec08 = map.get("2026-12-08") ?? [];
+    const journalDec08 = dec08.filter((o) => o.sourceTask.title === "Viết nhật ký");
+    expect(journalDec08).toHaveLength(1);
+    expect(journalDec08[0].isVirtual).toBe(false);
+    expect(journalDec08[0].sourceTask.id).toBe("new_dup");
+
+    // Dec 9: virtual for "Viết nhật ký" anchors to NEWEST active task (`new_dup`, dueDate DESC)
+    // AND real done `done_dec9` suppresses virtual `over_daily` (08:00) while keeping `over_evening` (20:00) and `over_weekly` (16:00)
+    const dec09 = tasksForDateWithOccurrences(tasks, "2026-12-09", today);
+    expect(dec09.map((o) => `${o.sourceTask.id}:${o.isVirtual}`)).toEqual([
+      "over_weekly:true",
+      "over_evening:true",
+      "new_dup:true",
+      "done_dec9:false",
+    ]);
+
+    // Weekend overdue weekdays task starts projecting on Monday
+    const satToday = "2026-12-05"; // Saturday
+    const wdTask = makeTask("wd_over", {
+      title: "Kiểm tra mail",
+      dueDate: "2026-12-03",
+      repeat: "weekdays",
+    });
+    const wdMap = expandRecurringTasksInRange([wdTask], "2026-12-03", "2026-12-08", satToday);
+    expect(wdMap.get("2026-12-04")).toBeUndefined();
+    expect(wdMap.get("2026-12-05")).toBeUndefined();
+    expect(wdMap.get("2026-12-06")).toBeUndefined();
+    expect((wdMap.get("2026-12-07") ?? []).map((o) => o.sourceTask.id)).toEqual(["wd_over"]);
+
+    // TodayView & Badge remain strictly real tasks (zero virtual inflation)
+    const parts = partitionTodayTasks(tasks, today);
+    expect(parts.overdue.map((t) => t.id)).toEqual([
+      "over_weekly",
+      "over_daily",
+      "over_evening",
+      "old_dup",
+    ]);
+    expect(parts.today).toEqual([]);
+    expect(parts.upcoming.map((t) => t.id)).toEqual(["new_dup"]);
+    expect(countTodayBadge(tasks, today)).toBe(4);
+  });
+
+  it("shifts reschedule reminders and computes recurring rollover without negative-diff bugs", () => {
+    const nowMorning = new Date(2026, 11, 7, 10, 0, 0, 0); // 2026-12-07 10:00 local
+
+    // Overdue task with 20:00 yesterday reminder -> preserves 20:00 today when moved to today
+    const yest20 = localDateTimeToUtcIso("2026-12-06", "20:00")!;
+    expect(shiftReminderOnReschedule(yest20, "2026-12-06", "2026-12-07", nowMorning)).toBe(
+      localDateTimeToUtcIso("2026-12-07", "20:00")
+    );
+
+    // Overdue task with 08:00 yesterday reminder -> already passed today at 10:00 -> cleared
+    const yest08 = localDateTimeToUtcIso("2026-12-06", "08:00")!;
+    expect(shiftReminderOnReschedule(yest08, "2026-12-06", "2026-12-07", nowMorning)).toBeUndefined();
+
+    // Overdue task with 1-day-early 20:00 reminder (due Dec 6, rem Dec 5 20:00) -> falls back to Dec 7 20:00
+    const dec05_20 = localDateTimeToUtcIso("2026-12-05", "20:00")!;
+    expect(shiftReminderOnReschedule(dec05_20, "2026-12-06", "2026-12-07", nowMorning)).toBe(
+      localDateTimeToUtcIso("2026-12-07", "20:00")
+    );
+
+    // Already-future reminder stays intact
+    const futureRem = localDateTimeToUtcIso("2026-12-09", "11:00")!;
+    expect(shiftReminderOnReschedule(futureRem, "2026-12-06", "2026-12-07", nowMorning)).toBe(
+      futureRem
+    );
+
+    // shiftReminderForNextOccurrence preserves leadDays for future occurrence
+    expect(
+      shiftReminderForNextOccurrence(
+        localDateTimeToUtcIso("2026-12-06", "09:00")!,
+        "2026-12-07",
+        "2026-12-14",
+        nowMorning
+      )
+    ).toBe(localDateTimeToUtcIso("2026-12-13", "09:00"));
+
+    // BL-41 multi-day early reminder on future weekly dueDate (due Dec 10, rem Dec 6 09:00, leadDays=4, now Dec 7 10:00)
+    // Must clamp fast-forward >= baseDate (no backwards jump / negative diff) -> falls back to dueDate Dec 10 09:00
+    const earlyWeekly = makeTask("early_wk", {
+      dueDate: "2026-12-10",
+      repeat: "weekly",
+      reminderAt: localDateTimeToUtcIso("2026-12-06", "09:00")!,
+    });
+    expect(computeNextRecurringReminderIso(earlyWeekly, nowMorning)).toBe(
+      localDateTimeToUtcIso("2026-12-10", "09:00")
+    );
+    expect(resolveEffectiveTaskReminderIso(earlyWeekly, nowMorning)).toBe(
+      localDateTimeToUtcIso("2026-12-10", "09:00")
+    );
+
+    // Overdue daily task (due Dec 6, rem Dec 6 20:00) at Dec 7 10:00 rolls over to Dec 7 20:00
+    const overdueDaily = makeTask("ov_daily", {
+      dueDate: "2026-12-06",
+      repeat: "daily",
+      reminderAt: yest20,
+    });
+    expect(resolveEffectiveTaskReminderIso(overdueDaily, nowMorning)).toBe(
+      localDateTimeToUtcIso("2026-12-07", "20:00")
+    );
   });
 });

@@ -17,6 +17,13 @@ pub(super) struct PendingToolCall {
     pub(super) last_progress_bytes: usize,
 }
 
+#[derive(Default)]
+pub(super) struct SseStepResult {
+    pub(super) text: String,
+    pub(super) reasoning: String,
+    pub(super) tool_calls: BTreeMap<usize, PendingToolCall>,
+}
+
 const STREAM_TOOL_PROGRESS_STEP_BYTES: usize = 1536;
 
 pub(super) fn allocate_unique_stream_id(
@@ -87,8 +94,7 @@ fn accumulate_tool_call_delta(
 
 pub(super) fn process_sse_data_line(
     data_str: &str,
-    step_text: &mut String,
-    tool_calls: &mut BTreeMap<usize, PendingToolCall>,
+    acc: &mut SseStepResult,
     seen_stream_ids: &mut HashSet<String>,
     emit: &mut dyn FnMut(AiStreamEvent),
 ) -> Result<bool, DomainError> {
@@ -120,19 +126,33 @@ pub(super) fn process_sse_data_line(
         return Ok(false);
     };
 
+    let reasoning_chunk = delta
+        .get("reasoning_content")
+        .and_then(Value::as_str)
+        .filter(|r| !r.is_empty())
+        .or_else(|| {
+            delta
+                .get("reasoning")
+                .and_then(Value::as_str)
+                .filter(|r| !r.is_empty())
+        });
+    if let Some(reasoning) = reasoning_chunk {
+        acc.reasoning.push_str(reasoning);
+    }
+
     if let Some(content) = delta
         .get("content")
         .and_then(Value::as_str)
         .filter(|c| !c.is_empty())
     {
-        step_text.push_str(content);
+        acc.text.push_str(content);
         emit(AiStreamEvent::TextDelta {
             delta: content.to_string(),
         });
     }
     if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
         for tc in tcs {
-            accumulate_tool_call_delta(tc, tool_calls, seen_stream_ids, emit);
+            accumulate_tool_call_delta(tc, &mut acc.tool_calls, seen_stream_ids, emit);
         }
     }
 
@@ -145,19 +165,18 @@ mod tests {
 
     #[test]
     fn process_sse_streams_tool_call_progress_with_stable_id_and_throttle() {
-        let mut step_text = String::new();
-        let mut tool_calls = BTreeMap::new();
+        let mut acc = SseStepResult::default();
         let mut seen_stream_ids = HashSet::new();
         let mut events = Vec::new();
 
         // Chunk 0: tool name only (empty args) — waits for first arg chunk before emitting
         let chunk0 = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_abc","function":{"name":"updateContent","arguments":""}}]}}]}"#;
-        assert!(!process_sse_data_line(chunk0, &mut step_text, &mut tool_calls, &mut seen_stream_ids, &mut |e| events.push(e)).unwrap());
+        assert!(!process_sse_data_line(chunk0, &mut acc, &mut seen_stream_ids, &mut |e| events.push(e)).unwrap());
         assert!(events.is_empty());
 
         // Chunk 1: first args chunk emits immediately with _streaming: true
         let chunk1 = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"pageId\":\"zc3e\""}}]}}]}"#;
-        assert!(!process_sse_data_line(chunk1, &mut step_text, &mut tool_calls, &mut seen_stream_ids, &mut |e| events.push(e)).unwrap());
+        assert!(!process_sse_data_line(chunk1, &mut acc, &mut seen_stream_ids, &mut |e| events.push(e)).unwrap());
         assert_eq!(events.len(), 1);
         match &events[0] {
             AiStreamEvent::ToolCall {
@@ -178,7 +197,7 @@ mod tests {
             r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"function":{{"arguments":"{}"}}}}]}}}}]}}"#,
             "a".repeat(200)
         );
-        assert!(!process_sse_data_line(&small, &mut step_text, &mut tool_calls, &mut seen_stream_ids, &mut |e| events.push(e)).unwrap());
+        assert!(!process_sse_data_line(&small, &mut acc, &mut seen_stream_ids, &mut |e| events.push(e)).unwrap());
         assert_eq!(events.len(), 1);
 
         // Chunk 3: pushes past 1536 bytes -> emits updated progress with same id
@@ -186,7 +205,7 @@ mod tests {
             r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"function":{{"arguments":"{}"}}}}]}}}}]}}"#,
             "b".repeat(1500)
         );
-        assert!(!process_sse_data_line(&large, &mut step_text, &mut tool_calls, &mut seen_stream_ids, &mut |e| events.push(e)).unwrap());
+        assert!(!process_sse_data_line(&large, &mut acc, &mut seen_stream_ids, &mut |e| events.push(e)).unwrap());
         assert_eq!(events.len(), 2);
         match &events[1] {
             AiStreamEvent::ToolCall {
@@ -210,16 +229,15 @@ mod tests {
         assert_eq!(allocate_unique_stream_id("call_0", &mut seen), "call_0#3");
 
         // Late provider id arriving after synthesized stream_id must not alter emitted stream_id
-        let mut step_text = String::new();
-        let mut tool_calls = BTreeMap::new();
+        let mut acc = SseStepResult::default();
         let mut events = Vec::new();
         let c0 = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"getPage","arguments":"{\"id\":\"a\"}"}}]}}]}"#;
-        process_sse_data_line(c0, &mut step_text, &mut tool_calls, &mut seen, &mut |e| events.push(e)).unwrap();
+        process_sse_data_line(c0, &mut acc, &mut seen, &mut |e| events.push(e)).unwrap();
         let c1 = format!(
             r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"late_real_id","function":{{"arguments":"{}"}}}}]}}}}]}}"#,
             " ".repeat(1600)
         );
-        process_sse_data_line(&c1, &mut step_text, &mut tool_calls, &mut seen, &mut |e| events.push(e)).unwrap();
+        process_sse_data_line(&c1, &mut acc, &mut seen, &mut |e| events.push(e)).unwrap();
         assert_eq!(events.len(), 2);
         let id0 = match &events[0] {
             AiStreamEvent::ToolCall { tool_call_id, .. } => tool_call_id.clone(),
@@ -230,6 +248,39 @@ mod tests {
             _ => panic!("expected ToolCall"),
         };
         assert_eq!(id0, id1);
-        assert_eq!(tool_calls[&0].provider_id, "late_real_id");
+        assert_eq!(acc.tool_calls[&0].provider_id, "late_real_id");
+    }
+
+    #[test]
+    fn process_sse_accumulates_reasoning_content_silently_without_duplicating_alias() {
+        let mut acc = SseStepResult::default();
+        let mut seen = HashSet::new();
+        let mut events = Vec::new();
+
+        // Reasoning-only chunk must NOT emit TextDelta or error
+        let r1 = r#"{"choices":[{"delta":{"role":"assistant","content":null,"reasoning_content":"Step 1. "}}]}"#;
+        assert!(!process_sse_data_line(r1, &mut acc, &mut seen, &mut |e| events.push(e)).unwrap());
+        assert!(events.is_empty());
+
+        // Dual reasoning_content + reasoning on same delta must NOT double-append
+        let r2 = r#"{"choices":[{"delta":{"reasoning_content":"Step 2. ","reasoning":"Step 2. "}}]}"#;
+        assert!(!process_sse_data_line(r2, &mut acc, &mut seen, &mut |e| events.push(e)).unwrap());
+
+        // Fallback to delta.reasoning when reasoning_content is null/absent
+        let r3 = r#"{"choices":[{"delta":{"reasoning_content":null,"reasoning":"Step 3."}}]}"#;
+        assert!(!process_sse_data_line(r3, &mut acc, &mut seen, &mut |e| events.push(e)).unwrap());
+
+        // Empty/null reasoning chunks are ignored cleanly
+        let r4 = r#"{"choices":[{"delta":{"reasoning_content":"","reasoning":null}}]}"#;
+        assert!(!process_sse_data_line(r4, &mut acc, &mut seen, &mut |e| events.push(e)).unwrap());
+
+        // User-visible content still emits normally
+        let c1 = r#"{"choices":[{"delta":{"content":"Final answer"}}]}"#;
+        assert!(!process_sse_data_line(c1, &mut acc, &mut seen, &mut |e| events.push(e)).unwrap());
+
+        assert_eq!(acc.reasoning, "Step 1. Step 2. Step 3.");
+        assert_eq!(acc.text, "Final answer");
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], AiStreamEvent::TextDelta { delta } if delta == "Final answer"));
     }
 }

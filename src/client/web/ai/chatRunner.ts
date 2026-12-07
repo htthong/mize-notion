@@ -10,6 +10,7 @@ import type { WebSettingsStore } from "../storage/settingsStore";
 import type { WorkspaceStore } from "../storage/workspaceStore";
 import type { AuthFetchFn } from "../sync/githubProxyApi";
 import { streamWebChatCompletion } from "./aiProxyClient";
+import type { OpenCodeReasoningRuntime } from "./opencodeReasoning";
 import {
   DEFAULT_MODEL,
   MAX_AUTO_COMPACTS,
@@ -28,12 +29,17 @@ import {
   type OpenAiChatMessage,
 } from "./vision";
 
+type ChatLoopMessage = OpenAiChatMessage & {
+  reasoning_content?: string;
+};
+
 export interface WebAiRunnerDeps {
   store: WorkspaceStore;
   media: WebMediaManager;
   settings: WebSettingsStore;
   fetchAuth: AuthFetchFn;
   requestPdfRender?: (req: DocumentRenderRequest) => Promise<DocumentRenderResponse>;
+  reasoningRuntime?: OpenCodeReasoningRuntime;
 }
 
 function serializeIncomingMessages(messages: AiChatMessageInput[]): OpenAiChatMessage[] {
@@ -118,7 +124,7 @@ export async function startWebAiChat(
       tasks,
     });
 
-    let messages: OpenAiChatMessage[] = [
+    let messages: ChatLoopMessage[] = [
       { role: "system", content: systemStatic },
       ...(contextPrompt ? [{ role: "system", content: contextPrompt }] : []),
       ...serializeIncomingMessages(req.messages),
@@ -206,6 +212,7 @@ export async function startWebAiChat(
           messages,
           tools: WEB_AI_TOOL_DEFINITIONS,
           signal: controller.signal,
+          reasoningRuntime: deps.reasoningRuntime,
           onTextDelta: (delta) => onEvent({ type: "text-delta", delta }),
           onToolCallProgress: (id, name, argBytes) => {
             onEvent({
@@ -228,7 +235,7 @@ export async function startWebAiChat(
           args: safeParseArgs(tc.arguments),
         }));
 
-        messages.push({
+        const assistantMsg: ChatLoopMessage = {
           role: "assistant",
           content: completion.text || null,
           tool_calls: parsedCalls.map((c) => ({
@@ -236,7 +243,13 @@ export async function startWebAiChat(
             type: "function",
             function: { name: c.name, arguments: c.rawArgs || "{}" },
           })),
-        });
+        };
+        if (completion.reasoningContent.length > 0) {
+          assistantMsg.reasoning_content = completion.reasoningContent;
+        } else if (completion.requiresReasoningReplay) {
+          assistantMsg.reasoning_content = "";
+        }
+        messages.push(assistantMsg);
 
         const stepNum = budget.recordToolRound(parsedCalls.map((c) => c.name));
         const roundEntries: Array<{ name: string; args: Record<string, unknown>; result: unknown }> = [];

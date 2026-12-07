@@ -2630,14 +2630,22 @@ async fn move_page_and_tree_snapshot_respect_is_template() {
 
     let view = ws.mem.get_view().await.unwrap();
     let snap = build_tree_snapshot(&view.pages, TREE_SNAPSHOT_LIMIT);
-    let snap_json: Vec<serde_json::Value> = serde_json::from_str(&snap.text).unwrap();
-    let reg_entry = snap_json
-        .iter()
-        .find(|e| e["id"] == regular.id)
+    let reg_entry = snap.entries.iter().find(|e| e.id == regular.id).unwrap();
+    assert!(!reg_entry.is_template);
+    let tpl_entry = snap.entries.iter().find(|e| e.id == tpl.id).unwrap();
+    assert!(tpl_entry.is_template);
+    let reg_line = snap
+        .text
+        .lines()
+        .find(|l| l.contains(&format!("[{}]", regular.id)))
         .unwrap();
-    assert!(reg_entry.get("isTemplate").is_none());
-    let tpl_entry = snap_json.iter().find(|e| e["id"] == tpl.id).unwrap();
-    assert_eq!(tpl_entry["isTemplate"], true);
+    assert!(!reg_line.contains("[template]"));
+    let tpl_line = snap
+        .text
+        .lines()
+        .find(|l| l.contains(&format!("[{}]", tpl.id)))
+        .unwrap();
+    assert!(tpl_line.contains("[template]"));
 
     let err_move_tpl = execute_tool(
         &ws,
@@ -2769,4 +2777,374 @@ async fn ai_template_tools_list_create_and_save_as_template() {
     let sys_prompt = build_static_system_prompt();
     assert!(sys_prompt.contains("listTemplates"));
     assert!(sys_prompt.contains("createPageFromTemplate"));
+}
+
+#[test]
+fn bl38_static_prompt_and_tool_schemas_cover_note_writing_blocknote_and_templates() {
+    let sys = build_static_system_prompt();
+    // Preserved concise no-filler style & language preservation
+    assert!(sys.contains("PHONG CÁCH TRẢ LỜI"));
+    assert!(sys.contains("KHÔNG chào hỏi"));
+    assert!(sys.contains("KHÔNG tự giới thiệu"));
+    assert!(sys.contains("KHÔNG thêm câu kết gợi mở"));
+    assert!(sys.contains("TUYỆT ĐỐI không tự ý nhắc"));
+    assert!(sys.contains("giữ nguyên ngôn ngữ gốc của trang"));
+
+    // Ask/Suggest vs Edit/Write + Surgical edit + truncation protection
+    assert!(sys.contains("Phân định Hỏi/Đề xuất vs Ghi/Sửa trang"));
+    assert!(sys.contains("Surgical edit"));
+    assert!(sys.contains("- [x]"));
+    assert!(sys.contains("./assets/..."));
+    assert!(sys.contains("không chèn lời mở đầu, giải thích hay kết luận kiểu hội thoại vào `main.md`"));
+    assert!(sys.contains("8.000 ký tự"));
+    assert!(sys.contains("getPage(id)"));
+    assert!(sys.contains("allowDropAssets:true"));
+
+    // BlockNote / TOC / Chat Markdown compatibility
+    assert!(sys.contains("KHÔNG lặp tiêu đề trang bằng `#`"));
+    assert!(sys.contains("`##`"));
+    assert!(sys.contains("`###`"));
+    assert!(sys.contains("PageCardBlock"));
+    assert!(sys.contains("1 dòng độc lập"));
+
+    // Checklist vs Tasks, Rule 5 createPageFromTemplate, 3-step split, searchContent, 6 templates
+    assert!(sys.contains("Checklist Markdown `- [ ]`"));
+    assert!(sys.contains("`createSubPage` hoặc `createPageFromTemplate`"));
+    assert!(sys.contains("Quy trình 3 bước"));
+    assert!(sys.contains("`searchContent`"));
+    for tpl_id in [
+        "paper-reading",
+        "experiment-log",
+        "meeting-notes",
+        "weekly-plan",
+        "tech-spec",
+        "project-hub",
+    ] {
+        assert!(sys.contains(tpl_id), "missing template id in system prompt: {tpl_id}");
+    }
+
+    // Tool definitions reflect truncation & asset guard
+    let defs = mize_ai::tool_definitions();
+    let get_page_def = defs
+        .iter()
+        .find(|d| d["function"]["name"] == "getPage")
+        .unwrap();
+    assert!(get_page_def["function"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("8.000 ký tự"));
+
+    let upd_def = defs
+        .iter()
+        .find(|d| d["function"]["name"] == "updateContent")
+        .unwrap();
+    assert!(upd_def["function"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("allowDropAssets:true"));
+    assert_eq!(
+        upd_def["function"]["parameters"]["properties"]["allowDropAssets"]["type"],
+        "boolean"
+    );
+}
+
+#[tokio::test]
+async fn bl38_update_content_protects_embedded_assets_and_allows_explicit_drop() {
+    let ws = FakeWorkspace::new();
+    let page = ws.create_page("Ghi chú có ảnh", "root").await.unwrap();
+    let initial_body = "## Kiến trúc\n\n![Sơ đồ cũ](./assets/arch-v1.png)\n\nGhi chú thêm.";
+    let meta = ws.update_body(&page.id, initial_body).await.unwrap();
+    let ctx = ResolvedTimeContext::from_parts("2026-12-07", "10:00", 420, None).unwrap();
+
+    // Dropping ./assets/... without allowDropAssets is rejected (direct mode)
+    let dropped = execute_tool_with_options(
+        &ws,
+        "updateContent",
+        json!({
+            "pageId": page.id,
+            "newBody": "## Kiến trúc\n\nĐã viết lại không còn ảnh.",
+            "baseUpdated": meta.updated
+        }),
+        &ctx,
+        false,
+    )
+    .await
+    .result;
+    assert_eq!(dropped["error"], "would drop page assets");
+    assert_eq!(dropped["droppedAssets"], json!(["./assets/arch-v1.png"]));
+
+    // Asset guard also blocks before returning a contentDiff proposal in review mode
+    let review_dropped = execute_tool_with_options(
+        &ws,
+        "updateContent",
+        json!({
+            "pageId": page.id,
+            "newBody": "## Kiến trúc\n\nMất ảnh ở review mode.",
+            "baseUpdated": meta.updated
+        }),
+        &ctx,
+        true,
+    )
+    .await
+    .result;
+    assert_eq!(review_dropped["error"], "would drop page assets");
+    assert!(review_dropped["proposal"].is_null());
+
+    // Editing alt text while preserving ./assets/arch-v1.png succeeds
+    let alt_updated = execute_tool_with_options(
+        &ws,
+        "updateContent",
+        json!({
+            "pageId": page.id,
+            "newBody": "## Kiến trúc\n\n![Sơ đồ hệ thống mới](./assets/arch-v1.png)\n\nGhi chú cập nhật.",
+            "baseUpdated": meta.updated
+        }),
+        &ctx,
+        false,
+    )
+    .await
+    .result;
+    assert!(alt_updated.get("error").is_none());
+    let next_updated = alt_updated["meta"]["updated"].as_str().unwrap().to_string();
+
+    // Explicit allowDropAssets: true permits removing the image
+    let allowed = execute_tool_with_options(
+        &ws,
+        "updateContent",
+        json!({
+            "pageId": page.id,
+            "newBody": "## Kiến trúc\n\nĐã gỡ ảnh theo yêu cầu.",
+            "baseUpdated": next_updated,
+            "allowDropAssets": true
+        }),
+        &ctx,
+        false,
+    )
+    .await
+    .result;
+    assert!(allowed.get("error").is_none());
+    assert_eq!(
+        ws.get_page(&page.id).await.unwrap().unwrap().body,
+        "## Kiến trúc\n\nĐã gỡ ảnh theo yêu cầu."
+    );
+}
+
+#[test]
+fn bl38_indented_tree_prioritizes_active_branch_handles_cycles_and_renders_breadcrumb_and_template_flag() {
+    let make_meta = |id: &str, title: &str, parent_id: &str, is_template: bool| PageMeta {
+        id: id.to_string(),
+        title: title.to_string(),
+        folder: format!("f_{id}"),
+        parent_id: parent_id.to_string(),
+        updated: "2026-12-07T00:00:00Z".to_string(),
+        links_out: Vec::new(),
+        icon: None,
+        no_sync: false,
+        is_template,
+    };
+
+    // 125 pages where active branch starts with "Zebra" (alphabetically past limit 100)
+    let mut pages: Vec<PageMeta> = (0..120)
+        .map(|i| make_meta(&format!("a{i:03}"), &format!("Alpha Note {i:03}"), "root", false))
+        .collect();
+    pages.push(make_meta("z_root", "Zebra Hub", "root", false));
+    pages.push(make_meta("z_sub", "Zebra Sub", "z_root", false));
+    pages.push(make_meta("z_cur", "Zebra Active", "z_sub", false));
+    pages.push(make_meta("z_sib", "Zebra Sibling", "z_sub", false));
+    pages.push(make_meta("z_child", "Zebra Child", "z_cur", false));
+
+    // Standard snapshot stored in TreeSnapshot (as called by chat/mod.rs), then focused in build_context_block_full
+    let raw_tree = build_tree_snapshot(&pages, TREE_SNAPSHOT_LIMIT);
+    let fm = MainFrontmatter {
+        id: "z_cur".to_string(),
+        title: "Zebra Active".to_string(),
+        parent_id: "z_sub".to_string(),
+        created: "2026-12-07T00:00:00Z".to_string(),
+        updated: "2026-12-07T01:00:00Z".to_string(),
+        icon: None,
+        no_sync: false,
+        is_template: false,
+    };
+    let long_body = "x".repeat(BODY_CONTEXT_LIMIT + 123);
+    let body_snap = truncate_body(&long_body, BODY_CONTEXT_LIMIT);
+    let ctx = build_context_block_full(&raw_tree, Some((&fm, &body_snap)), &[], &[], 0, None, &[], &[]);
+
+    // Active branch prioritized and properly indented
+    assert!(ctx.contains("- [z_root] Zebra Hub"));
+    assert!(ctx.contains("  - [z_sub] Zebra Sub"));
+    assert!(ctx.contains("    - [z_cur] Zebra Active [đang mở]"));
+    assert!(ctx.contains("      - [z_child] Zebra Child"));
+    assert!(ctx.contains("    - [z_sib] Zebra Sibling"));
+    assert!(ctx.contains("còn 25 trang khác"));
+    // Breadcrumb, isTemplate: false, and truncation warning
+    assert!(ctx.contains("vị trí (breadcrumb): Zebra Hub [z_root] > Zebra Sub [z_sub] > Zebra Active"));
+    assert!(ctx.contains("isTemplate: false"));
+    assert!(ctx.contains("CẢNH BÁO CẮT NỘI DUNG"));
+    assert!(ctx.contains("getPage(\"z_cur\")"));
+
+    // Template page shows explicit isTemplate: true warning and Mẫu của tôi breadcrumb
+    let tpl_fm = MainFrontmatter {
+        id: "tpl_1".to_string(),
+        title: "Khuôn Paper".to_string(),
+        parent_id: "root".to_string(),
+        created: "2026-12-07T00:00:00Z".to_string(),
+        updated: "2026-12-07T01:00:00Z".to_string(),
+        icon: None,
+        no_sync: false,
+        is_template: true,
+    };
+    let short_body = truncate_body("Body", BODY_CONTEXT_LIMIT);
+    let tpl_ctx =
+        build_context_block_full(&raw_tree, Some((&tpl_fm, &short_body)), &[], &[], 0, None, &[], &[]);
+    assert!(tpl_ctx.contains("isTemplate: true (TRANG MẪU"));
+    assert!(tpl_ctx.contains("vị trí (breadcrumb): Mẫu của tôi > Khuôn Paper"));
+
+    // Intentional limit == 0 is preserved inside build_context_block_full (no silent override to 100)
+    let zero_tree = build_tree_snapshot(&pages, 0);
+    assert!(zero_tree.entries.is_empty());
+    assert!(zero_tree.truncated);
+    let zero_ctx =
+        build_context_block_full(&zero_tree, Some((&fm, &short_body)), &[], &[], 0, None, &[], &[]);
+    assert!(zero_ctx.contains("tối đa 0, đã cắt bớt, tổng 125 trang"));
+    assert!(zero_ctx.contains("còn 125 trang khác"));
+
+    // Cycle + orphan + self-parent safety
+    let cyclic_pages = vec![
+        make_meta("cyc_a", "Cycle A", "cyc_b", false),
+        make_meta("cyc_b", "Cycle B", "cyc_a", false),
+        make_meta("orphan_1", "Orphan", "missing_parent", false),
+        make_meta("self_1", "Self Loop", "self_1", false),
+    ];
+    let cyc_snap = mize_ai::prompt::build_tree_snapshot_for_page(&cyclic_pages, 10, Some("cyc_a"));
+    assert_eq!(cyc_snap.entries.len(), 4);
+    assert!(cyc_snap.text.contains("[cyc_a] Cycle A [đang mở]"));
+    assert!(cyc_snap.text.contains("[orphan_1] Orphan"));
+    assert!(cyc_snap.text.contains("[self_1] Self Loop"));
+
+    let self_fm = MainFrontmatter {
+        id: "self_1".to_string(),
+        title: "Self Loop".to_string(),
+        parent_id: "self_1".to_string(),
+        created: "2026-12-07T00:00:00Z".to_string(),
+        updated: "2026-12-07T01:00:00Z".to_string(),
+        icon: None,
+        no_sync: false,
+        is_template: false,
+    };
+    let self_ctx =
+        build_context_block_full(&cyc_snap, Some((&self_fm, &short_body)), &[], &[], 0, None, &[], &[]);
+    assert!(!self_ctx.contains("Self Loop [self_1] > Self Loop"));
+    assert!(!self_ctx.contains("vị trí (breadcrumb):"));
+}
+
+#[test]
+fn bl38_compacted_continuation_generalizes_across_note_task_and_image_runs() {
+    let orig: Vec<IncomingChatMessage> = serde_json::from_value(json!([
+        { "role": "user", "content": "Tổng hợp các ghi chú nghiên cứu" }
+    ]))
+    .unwrap();
+
+    // 1. Pure note/research run: no hardcoded image-only prompt
+    let mut note_ledger = ProgressLedger::default();
+    note_ledger.record_round(
+        "Đã đọc 3 trang liên quan.",
+        &[("createSubPage", &json!({}), &json!({ "id": "p2", "title": "Tổng hợp" }))],
+    );
+    let note_conv = build_compacted_continuation(
+        "sys",
+        "FRESH_CTX",
+        &orig,
+        &note_ledger,
+        1,
+        MAX_AUTO_COMPACTS,
+    );
+    let note_prompt = note_conv.last().unwrap()["content"].as_str().unwrap();
+    assert!(!note_prompt.contains("nếu đã đủ ảnh"));
+    assert!(!note_prompt.contains("cắt trùng các ảnh"));
+    assert!(note_prompt.contains("gọi getPage trước nếu nội dung trang bị cắt"));
+
+    // 2. Pending contentDiff proposal
+    let mut diff_ledger = ProgressLedger::default();
+    diff_ledger.record_round(
+        "",
+        &[(
+            "updateContent",
+            &json!({}),
+            &json!({ "proposal": true, "kind": "contentDiff", "pageId": "p1" }),
+        )],
+    );
+    let diff_conv = build_compacted_continuation(
+        "sys",
+        "FRESH_CTX",
+        &orig,
+        &diff_ledger,
+        1,
+        MAX_AUTO_COMPACTS,
+    );
+    let diff_prompt = diff_conv.last().unwrap()["content"].as_str().unwrap();
+    assert!(diff_prompt.contains("contentDiff"));
+    assert!(diff_prompt.contains("KHÔNG gọi lại updateContent"));
+
+    // 3. Pending proposeTaskPlan
+    let mut task_ledger = ProgressLedger::default();
+    task_ledger.record_round(
+        "",
+        &[(
+            "proposeTaskPlan",
+            &json!({}),
+            &json!({ "proposal": true, "summary": "Lịch hôm nay", "items": [{ "op": "create" }] }),
+        )],
+    );
+    let task_conv = build_compacted_continuation(
+        "sys",
+        "FRESH_CTX",
+        &orig,
+        &task_ledger,
+        1,
+        MAX_AUTO_COMPACTS,
+    );
+    let task_prompt = task_conv.last().unwrap()["content"].as_str().unwrap();
+    assert!(task_prompt.contains("proposeTaskPlan"));
+    assert!(task_prompt.contains("KHÔNG tạo/sửa trùng"));
+
+    // 4. Uninserted saved image (without subsequent updateContent) reminds conditionally to insert
+    let mut img_ledger = ProgressLedger::default();
+    img_ledger.record_round(
+        "",
+        &[(
+            "saveDocumentImageToPage",
+            &json!({ "page": 3 }),
+            &json!({ "sourcePage": 3, "relPath": "./assets/fig3.png", "appended": false }),
+        )],
+    );
+    let img_conv = build_compacted_continuation(
+        "sys",
+        "FRESH_CTX",
+        &orig,
+        &img_ledger,
+        1,
+        MAX_AUTO_COMPACTS,
+    );
+    let img_prompt = img_conv.last().unwrap()["content"].as_str().unwrap();
+    assert!(img_prompt.contains("chưa chèn vào main.md"));
+
+    // 5. After updateContent already ran AND fresh context no longer lists unreferenced assets, stop nagging
+    img_ledger.record_round(
+        "",
+        &[(
+            "updateContent",
+            &json!({}),
+            &json!({ "meta": { "id": "p1" }, "body": "![Fig 3](./assets/fig3.png)" }),
+        )],
+    );
+    let post_insert_conv = build_compacted_continuation(
+        "sys",
+        "FRESH_CTX_CLEAN",
+        &orig,
+        &img_ledger,
+        2,
+        MAX_AUTO_COMPACTS,
+    );
+    let post_insert_prompt = post_insert_conv.last().unwrap()["content"].as_str().unwrap();
+    assert!(!post_insert_prompt.contains("vẫn còn ảnh trong assets/ chưa chèn vào main.md"));
 }

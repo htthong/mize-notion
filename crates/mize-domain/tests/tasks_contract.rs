@@ -1136,3 +1136,279 @@ fn task_and_main_frontmatter_roundtrip_ambiguous_yaml_short_ids() {
         );
     }
 }
+
+#[tokio::test]
+async fn bl40_reschedule_overdue_at_preserves_future_today_reminder_and_clears_passed_time() {
+    // 2026-12-07 10:00 UTC+7 == 2026-12-07T03:00:00Z
+    let (svc, _, _, clock) = make_task_service("2026-12-06T01:00:00Z");
+
+    // Yesterday evening 20:00+07:00 (= 13:00Z) -> still future on 2026-12-07 at 10:00+07:00
+    let evening_daily = svc
+        .create_task(CreateTaskInput {
+            title: "Đọc sách tối".to_string(),
+            due_date: Some("2026-12-06".to_string()),
+            due_time: Some("20:00".to_string()),
+            reminder_at: Some("2026-12-06T13:00:00Z".to_string()),
+            repeat: Some(TaskRepeat::Daily),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // Yesterday morning 08:00+07:00 (= 01:00Z) -> already passed on 2026-12-07 at 10:00+07:00
+    let morning_task = svc
+        .create_task(CreateTaskInput {
+            title: "Gửi mail sáng".to_string(),
+            due_date: Some("2026-12-06".to_string()),
+            reminder_at: Some("2026-12-06T01:00:00Z".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // 1-day-early evening reminder (due Dec 6, rem Dec 5 20:00+07:00) -> falls back to Dec 7 20:00+07:00
+    let lead_day_task = svc
+        .create_task(CreateTaskInput {
+            title: "Chuẩn bị họp".to_string(),
+            due_date: Some("2026-12-06".to_string()),
+            reminder_at: Some("2026-12-05T13:00:00Z".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // Already future reminder -> kept intact
+    let already_future = svc
+        .create_task(CreateTaskInput {
+            title: "Theo dõi tiến độ".to_string(),
+            due_date: Some("2026-12-06".to_string()),
+            reminder_at: Some("2026-12-09T02:00:00Z".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    clock.set("2026-12-07T03:00:00Z"); // 2026-12-07 10:00 UTC+7
+    let moved = svc.reschedule_overdue_at("2026-12-07", Some(420)).await.unwrap();
+    assert_eq!(moved.len(), 4);
+
+    let r_ev = svc.get_task(&evening_daily.id).await.unwrap().unwrap();
+    assert_eq!(r_ev.due_date.as_deref(), Some("2026-12-07"));
+    assert_eq!(
+        r_ev.reminder_at.as_deref(),
+        Some("2026-12-07T13:00:00.000Z")
+    );
+
+    let r_am = svc.get_task(&morning_task.id).await.unwrap().unwrap();
+    assert_eq!(r_am.due_date.as_deref(), Some("2026-12-07"));
+    assert_eq!(r_am.reminder_at, None);
+
+    let r_lead = svc.get_task(&lead_day_task.id).await.unwrap().unwrap();
+    assert_eq!(r_lead.due_date.as_deref(), Some("2026-12-07"));
+    assert_eq!(
+        r_lead.reminder_at.as_deref(),
+        Some("2026-12-07T13:00:00.000Z")
+    );
+
+    let r_fut = svc.get_task(&already_future.id).await.unwrap().unwrap();
+    assert_eq!(r_fut.due_date.as_deref(), Some("2026-12-07"));
+    assert_eq!(
+        r_fut.reminder_at.as_deref(),
+        Some("2026-12-09T02:00:00.000Z")
+    );
+}
+
+#[test]
+fn bl40_recurring_reminder_rollover_handles_lead_days_dismiss_snooze_and_same_day_unread() {
+    use chrono::{DateTime, Utc};
+    use mize_domain::tasks::{
+        compute_next_recurring_reminder_utc, resolve_effective_task_reminder_utc,
+    };
+
+    let parse_utc = |iso: &str| DateTime::parse_from_rfc3339(iso).unwrap().with_timezone(&Utc);
+    let make_item = |id: &str, due: Option<&str>, rem: Option<&str>, rep: Option<TaskRepeat>| TaskItem {
+        id: id.to_string(),
+        file_name: format!("{id}.md"),
+        title: format!("Task {id}"),
+        status: TaskStatus::Todo,
+        due_date: due.map(str::to_string),
+        due_time: None,
+        reminder_at: rem.map(str::to_string),
+        repeat: rep,
+        page_id: None,
+        notes: String::new(),
+        completed_at: None,
+        created: "2026-12-01T00:00:00.000Z".to_string(),
+        updated: "2026-12-01T00:00:00.000Z".to_string(),
+    };
+    let make_rem = |fire_at: &str, status: ReminderStatus, snoozed_from: Option<&str>| ReminderItem {
+        id: "r1".to_string(),
+        source_key: Some("task:t1".to_string()),
+        title: "Task t1".to_string(),
+        body: None,
+        fire_at: fire_at.to_string(),
+        snoozed_from: snoozed_from.map(str::to_string),
+        status,
+        popup_acked: false,
+        target_kind: None,
+        target_id: Some("t1".to_string()),
+        created_at: "2026-12-01T00:00:00.000Z".to_string(),
+        updated_at: "2026-12-01T00:00:00.000Z".to_string(),
+    };
+
+    // 1. Overdue daily (due Dec 6, rem Dec 6 20:00+07 = 13:00Z) checked on Dec 7 09:00+07 (= 02:00Z)
+    let daily = make_item(
+        "t1",
+        Some("2026-12-06"),
+        Some("2026-12-06T13:00:00.000Z"),
+        Some(TaskRepeat::Daily),
+    );
+    let now_dec7_am = parse_utc("2026-12-07T02:00:00Z");
+    assert_eq!(
+        resolve_effective_task_reminder_utc(&daily, None, now_dec7_am, 420).unwrap(),
+        Some("2026-12-07T13:00:00.000Z".to_string())
+    );
+
+    // 2. BL-41 multi-day early reminder on FUTURE weekly due_date (due Dec 10, rem Dec 6 09:00+07, lead_days=4)
+    // Checked on Dec 7 10:00+07 (= 03:00Z): must NOT jump backwards / produce negative diff -> falls back to Dec 10 09:00+07 (= 02:00Z)
+    let early_weekly = make_item(
+        "t_early",
+        Some("2026-12-10"),
+        Some("2026-12-06T02:00:00.000Z"),
+        Some(TaskRepeat::Weekly),
+    );
+    let now_dec7_10am = parse_utc("2026-12-07T03:00:00Z");
+    assert_eq!(
+        compute_next_recurring_reminder_utc(&early_weekly, now_dec7_10am, 420),
+        Some("2026-12-10T02:00:00.000Z".to_string())
+    );
+    assert_eq!(
+        resolve_effective_task_reminder_utc(&early_weekly, None, now_dec7_10am, 420).unwrap(),
+        Some("2026-12-10T02:00:00.000Z".to_string())
+    );
+
+    // 3. Same-day dismiss -> rollover -> subsequent rebuild/title-edit regression guard:
+    // Dec 6 20:05+07 (13:05Z): user dismissed today's 20:00 reminder -> rolls over to Dec 7 20:00+07
+    let now_dec6_2005 = parse_utc("2026-12-06T13:05:00Z");
+    let dismissed_dec6 = make_rem("2026-12-06T13:00:00.000Z", ReminderStatus::Dismissed, None);
+    let rolled = resolve_effective_task_reminder_utc(&daily, Some(&dismissed_dec6), now_dec6_2005, 420)
+        .unwrap();
+    assert_eq!(rolled.as_deref(), Some("2026-12-07T13:00:00.000Z"));
+
+    // Dec 6 20:15+07 (13:15Z): existing row is now Scheduled for Dec 7 20:00+07; rebuild/title-edit MUST NOT revert to Dec 6 20:00!
+    let now_dec6_2015 = parse_utc("2026-12-06T13:15:00Z");
+    let scheduled_dec7 = make_rem("2026-12-07T13:00:00.000Z", ReminderStatus::Scheduled, None);
+    assert_eq!(
+        resolve_effective_task_reminder_utc(&daily, Some(&scheduled_dec7), now_dec6_2015, 420)
+            .unwrap()
+            .as_deref(),
+        Some("2026-12-07T13:00:00.000Z")
+    );
+
+    // 4. Same-day Fired unread alert is NOT overwritten on title edit
+    let fired_dec6 = make_rem("2026-12-06T13:00:00.000Z", ReminderStatus::Fired, None);
+    assert_eq!(
+        resolve_effective_task_reminder_utc(&daily, Some(&fired_dec6), now_dec6_2005, 420)
+            .unwrap()
+            .as_deref(),
+        Some("2026-12-06T13:00:00.000Z")
+    );
+
+    // 5. Overnight rollover replaces yesterday's unread Fired alert with today's upcoming occurrence
+    assert_eq!(
+        resolve_effective_task_reminder_utc(&daily, Some(&fired_dec6), now_dec7_am, 420)
+            .unwrap()
+            .as_deref(),
+        Some("2026-12-07T13:00:00.000Z")
+    );
+
+    // 6. Active future snooze preserved on title edit, but cleared when task reminder clock time changes (20:00 -> 18:00)
+    let now_dec7_2005 = parse_utc("2026-12-07T13:05:00Z");
+    let snoozed_dec7 = make_rem(
+        "2026-12-07T13:30:00.000Z",
+        ReminderStatus::Scheduled,
+        Some("2026-12-07T13:00:00.000Z"),
+    );
+    assert_eq!(
+        resolve_effective_task_reminder_utc(&daily, Some(&snoozed_dec7), now_dec7_2005, 420)
+            .unwrap()
+            .as_deref(),
+        Some("2026-12-07T13:30:00.000Z")
+    );
+
+    let daily_edited_clock = make_item(
+        "t1",
+        Some("2026-12-06"),
+        Some("2026-12-06T11:00:00.000Z"), // 18:00+07 instead of 20:00+07
+        Some(TaskRepeat::Daily),
+    );
+    assert_eq!(
+        resolve_effective_task_reminder_utc(
+            &daily_edited_clock,
+            Some(&snoozed_dec7),
+            now_dec7_2005,
+            420
+        )
+        .unwrap()
+        .as_deref(),
+        Some("2026-12-08T11:00:00.000Z")
+    );
+
+    // 7. Weekdays skips weekend (overdue Fri Dec 4 09:00+07 checked on Sat Dec 5 10:00+07 -> Mon Dec 7 09:00+07)
+    let weekdays = make_item(
+        "t_wd",
+        Some("2026-12-04"),
+        Some("2026-12-04T02:00:00.000Z"),
+        Some(TaskRepeat::Weekdays),
+    );
+    let now_sat = parse_utc("2026-12-05T03:00:00Z");
+    assert_eq!(
+        compute_next_recurring_reminder_utc(&weekdays, now_sat, 420).as_deref(),
+        Some("2026-12-07T02:00:00.000Z")
+    );
+}
+
+#[test]
+fn bl40_project_virtual_occurrences_in_range_matches_frontend_rules() {
+    use mize_domain::tasks::project_virtual_occurrences_in_range;
+
+    let mk = |id: &str, title: &str, status: TaskStatus, due: &str, time: Option<&str>, rep: Option<TaskRepeat>| TaskItem {
+        id: id.to_string(),
+        file_name: format!("{id}.md"),
+        title: title.to_string(),
+        status,
+        due_date: Some(due.to_string()),
+        due_time: time.map(str::to_string),
+        reminder_at: None,
+        repeat: rep,
+        page_id: None,
+        notes: String::new(),
+        completed_at: None,
+        created: "2026-12-01T00:00:00.000Z".to_string(),
+        updated: "2026-12-01T00:00:00.000Z".to_string(),
+    };
+
+    let tasks = vec![
+        mk("over_d", "Uống thuốc", TaskStatus::Todo, "2026-12-04", Some("08:00"), Some(TaskRepeat::Daily)),
+        mk("over_d2", "Uống thuốc", TaskStatus::Todo, "2026-12-04", Some("20:00"), Some(TaskRepeat::Daily)),
+        mk("wk", "Họp tuần", TaskStatus::Todo, "2026-12-02", Some("14:00"), Some(TaskRepeat::Weekly)),
+        mk("done_d", "Đã tắt", TaskStatus::Done, "2026-12-07", Some("10:00"), Some(TaskRepeat::Daily)),
+        mk("old_j", "Nhật ký", TaskStatus::Todo, "2026-12-05", None, Some(TaskRepeat::Daily)),
+        mk("new_j", "Nhật ký", TaskStatus::Todo, "2026-12-08", None, Some(TaskRepeat::Daily)),
+        mk("done_09", "Uống thuốc", TaskStatus::Done, "2026-12-09", Some("08:00"), Some(TaskRepeat::Daily)),
+    ];
+
+    // Past window before today (2026-12-07) yields zero virtual occurrences
+    assert!(project_virtual_occurrences_in_range(&tasks, "2026-12-05", "2026-12-06", "2026-12-07").is_empty());
+
+    // Target 2026-12-09 (Wed):
+    // - `over_d` (08:00) suppressed by real done `done_09`
+    // - `wk` (14:00) projects from Wed Dec 2 -> Wed Dec 9
+    // - `over_d2` (20:00) projects independently of 08:00
+    // - `new_j` (newest due_date DESC) wins over `old_j`
+    // - `done_d` never projects
+    let dec09 = project_virtual_occurrences_in_range(&tasks, "2026-12-09", "2026-12-09", "2026-12-07");
+    let ids: Vec<&str> = dec09.iter().map(|o| o.source_task.id.as_str()).collect();
+    assert_eq!(ids, vec!["wk", "over_d2", "new_j"]);
+    assert!(dec09.iter().all(|o| o.is_virtual && o.occurrence_date == "2026-12-09"));
+}

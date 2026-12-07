@@ -1,10 +1,14 @@
 "use client";
 
 import type { FormEvent } from "react";
-import { Bell, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import type { PageMeta } from "@/lib/pages/types";
-import { formatVietnameseDateHeading } from "@/lib/tasks/selectors";
+import {
+  formatVietnameseDateHeading,
+  type CalendarTaskOccurrence,
+} from "@/lib/tasks/selectors";
 import type { TaskItem } from "@/src/client/MizeClient";
+import { ReminderDateTimeFields } from "./ReminderDateTimeFields";
 import { TaskDetailStrip } from "./TaskDetailStrip";
 import { TaskRow } from "./TaskRow";
 
@@ -12,37 +16,56 @@ export function CalendarDayAgenda({
   calendarDate,
   newTitle,
   reminderEnabled,
+  reminderDate,
   reminderTime,
   submitting,
   dayTasks,
+  dayOccurrences,
   selectedTaskId,
   pages,
   onChangeTitle,
   onToggleReminder,
+  onChangeReminderDate,
+  onSelectReminderPreset,
   onChangeReminderTime,
   onQuickAdd,
   onToggleTask,
   onSelectTask,
   onOpenPage,
   onRescheduleTask,
+  onJumpToSourceDate,
 }: {
   calendarDate: string;
   newTitle: string;
   reminderEnabled: boolean;
+  reminderDate: string;
   reminderTime: string;
   submitting: boolean;
-  dayTasks: TaskItem[];
+  dayTasks?: TaskItem[];
+  dayOccurrences?: CalendarTaskOccurrence[];
   selectedTaskId: string | null;
   pages: Record<string, PageMeta>;
   onChangeTitle: (value: string) => void;
   onToggleReminder: () => void;
+  onChangeReminderDate: (value: string) => void;
+  onSelectReminderPreset?: (value: string) => void;
   onChangeReminderTime: (value: string) => void;
   onQuickAdd: (e: FormEvent) => void;
   onToggleTask: (taskId: string, nextDone: boolean) => void;
   onSelectTask: (taskId: string | null) => void;
   onOpenPage: (pageId: string) => void;
   onRescheduleTask: (task: TaskItem, targetYmd: string) => void;
+  onJumpToSourceDate?: (ymd: string, taskId: string) => void;
 }) {
+  const occurrences: CalendarTaskOccurrence[] =
+    dayOccurrences ??
+    (dayTasks ?? []).map((task) => ({
+      key: `${task.id}::${task.dueDate ?? calendarDate}`,
+      sourceTask: task,
+      occurrenceDate: task.dueDate ?? calendarDate,
+      isVirtual: false,
+    }));
+
   return (
     <aside
       aria-label="Chi tiết ngày đang chọn"
@@ -71,54 +94,68 @@ export function CalendarDayAgenda({
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            aria-pressed={reminderEnabled}
-            onClick={onToggleReminder}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-              reminderEnabled
-                ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
-                : "border-zinc-200/80 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
-            }`}
-          >
-            <Bell className="h-3 w-3 shrink-0" strokeWidth={1.75} />
-            <span>{reminderEnabled ? "Nhắc lúc" : "Nhắc giờ"}</span>
-          </button>
-          {reminderEnabled && (
-            <input
-              type="time"
-              aria-label="Giờ nhắc hẹn"
-              value={reminderTime}
-              onChange={(e) => onChangeReminderTime(e.target.value)}
-              className="rounded-md border border-zinc-200/90 bg-white px-2 py-1 text-base text-zinc-700 outline-none focus:border-zinc-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:focus:border-white/30 sm:text-[11px]"
-            />
-          )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <ReminderDateTimeFields
+            enabled={reminderEnabled}
+            reminderDate={reminderDate}
+            reminderTime={reminderTime}
+            dueDate={calendarDate}
+            compact
+            toggleLabelOn="Nhắc hẹn"
+            toggleLabelOff="Nhắc hẹn"
+            onToggle={onToggleReminder}
+            onChangeDate={onChangeReminderDate}
+            onSelectPreset={onSelectReminderPreset}
+            onChangeTime={onChangeReminderTime}
+          />
         </div>
       </form>
 
       <div className="mt-4 space-y-1">
-        {dayTasks.length === 0 ? (
+        {occurrences.length === 0 ? (
           <p className="py-4 text-center text-xs text-zinc-400 dark:text-zinc-500">
             Không có việc nào trong ngày này.
           </p>
         ) : (
-          dayTasks.map((task) => {
+          occurrences.map((occ) => {
+            const task = occ.sourceTask;
             const isSelected = selectedTaskId === task.id;
+            const sourceDueDate = task.dueDate;
             return (
-              <div key={task.id}>
+              <div key={occ.key}>
                 <TaskRow
                   task={task}
+                  isVirtual={occ.isVirtual}
                   selected={isSelected}
                   pageMeta={task.pageId ? pages[task.pageId] : undefined}
-                  onToggle={(nextDone) => onToggleTask(task.id, nextDone)}
+                  onToggle={
+                    occ.isVirtual
+                      ? undefined
+                      : (nextDone) => onToggleTask(task.id, nextDone)
+                  }
                   onSelect={() => onSelectTask(isSelected ? null : task.id)}
                   onOpenPage={onOpenPage}
-                  onReschedule={(targetYmd) => onRescheduleTask(task, targetYmd)}
+                  onReschedule={
+                    occ.isVirtual
+                      ? undefined
+                      : (targetYmd) => onRescheduleTask(task, targetYmd)
+                  }
                 />
                 {isSelected && (
                   <TaskDetailStrip
                     task={task}
+                    virtualOccurrenceContext={
+                      occ.isVirtual
+                        ? {
+                            occurrenceDate: occ.occurrenceDate,
+                            sourceDueDate,
+                            onJumpToSourceDate:
+                              sourceDueDate && onJumpToSourceDate
+                                ? () => onJumpToSourceDate(sourceDueDate, task.id)
+                                : undefined,
+                          }
+                        : undefined
+                    }
                     onClose={() => onSelectTask(null)}
                     onDeleted={() => onSelectTask(null)}
                   />

@@ -24,14 +24,20 @@ import {
   buildMonthGrid,
   buildWeekDates,
   defaultReminderTimeForDate,
+  diffDaysYmd,
+  expandRecurringTasksInRange,
   formatMonthHeading,
   formatVietnameseDateHeading,
   localDateTimeToUtcIso,
   parseYmd,
   setYearMonthYmd,
-  tasksForDate,
+  syncReminderOnDueDateChange,
+  tasksForDateWithOccurrences,
   todayYmd,
+  toggleReminderFieldState,
   utcIsoToLocalDateAndTime,
+  type CalendarTaskOccurrence,
+  type QuickReminderState,
 } from "@/lib/tasks/selectors";
 import {
   BACK_PRIORITY,
@@ -45,6 +51,7 @@ import { usePages } from "@/store/usePages";
 import { useTasks } from "@/store/useTasks";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
 import { CalendarDayAgenda } from "./CalendarDayAgenda";
+import { CalendarOccurrencePill } from "./CalendarOccurrencePill";
 import {
   CalendarPickerPopover,
   computeCalendarPickerPosition,
@@ -77,7 +84,14 @@ export function buildCalendarReschedulePatch(
   if (task.reminderAt) {
     const local = utcIsoToLocalDateAndTime(task.reminderAt);
     if (local) {
-      const nextIso = localDateTimeToUtcIso(targetYmd, local.timeHm);
+      const leadDays = task.dueDate
+        ? diffDaysYmd(local.ymd, task.dueDate)
+        : null;
+      const nextReminderYmd =
+        leadDays !== null
+          ? addDaysYmd(targetYmd, -leadDays) || targetYmd
+          : targetYmd;
+      const nextIso = localDateTimeToUtcIso(nextReminderYmd, local.timeHm);
       if (nextIso) {
         patch.reminderAt = nextIso;
       }
@@ -91,6 +105,7 @@ export interface CalendarViewProps {
   onOpenLeft?: () => void;
   initialMode?: "month" | "week";
   initialPickerOpen?: boolean;
+  initialSelectedTaskId?: string | null;
   windowControls?: ReactNode;
 }
 
@@ -99,6 +114,7 @@ export function CalendarView({
   onOpenLeft,
   initialMode = "month",
   initialPickerOpen = false,
+  initialSelectedTaskId = null,
   windowControls,
 }: CalendarViewProps) {
   const tasks = useTasks((s) => s.tasks);
@@ -111,13 +127,45 @@ export function CalendarView({
   const setCalendarDate = useWorkspaceView((s) => s.setCalendarDate);
 
   const [mode, setMode] = useState<"month" | "week">(initialMode);
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(initialSelectedTaskId);
   const [newTitle, setNewTitle] = useState("");
-  const [reminderEnabled, setReminderEnabled] = useState(false);
-  const [reminderTime, setReminderTime] = useState(() =>
-    defaultReminderTimeForDate(calendarDate)
-  );
+  const [quickReminder, setQuickReminder] = useState<QuickReminderState>(() => ({
+    enabled: false,
+    reminderDate: calendarDate,
+    reminderTime: defaultReminderTimeForDate(calendarDate),
+    customized: false,
+  }));
+  const prevCalendarDateRef = useRef(calendarDate);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    const prev = prevCalendarDateRef.current;
+    if (prev === calendarDate) return;
+    prevCalendarDateRef.current = calendarDate;
+    const currentToday = todayYmd();
+    setQuickReminder((cur) => {
+      const synced = syncReminderOnDueDateChange(
+        {
+          enabled: cur.enabled,
+          reminderDate: cur.reminderDate,
+          reminderTime: cur.reminderTime,
+          dueDate: prev,
+        },
+        calendarDate,
+        {
+          today: currentToday,
+          reminderDateManuallyEdited: cur.customized,
+          preserveWhenUndated: false,
+        }
+      );
+      return {
+        ...cur,
+        reminderDate: synced.reminderDate,
+        reminderTime: synced.reminderTime,
+        customized: cur.enabled ? cur.customized : false,
+      };
+    });
+  }, [calendarDate]);
 
   const today = todayYmd();
   const parsed = parseYmd(calendarDate) ?? parseYmd(today) ?? new Date();
@@ -202,32 +250,32 @@ export function CalendarView({
     [calendarDate]
   );
 
-  const tasksByDate = useMemo(() => {
-    const map = new Map<string, TaskItem[]>();
-    for (const task of tasks) {
-      if (!task.dueDate) continue;
-      const list = map.get(task.dueDate);
-      if (list) list.push(task);
-      else map.set(task.dueDate, [task]);
-    }
-    return map;
-  }, [tasks]);
+  const monthOccurrencesByDate = useMemo(() => {
+    const first = monthCells[0]?.ymd;
+    const last = monthCells[monthCells.length - 1]?.ymd;
+    if (!first || !last) return new Map<string, CalendarTaskOccurrence[]>();
+    return expandRecurringTasksInRange(tasks, first, last, today);
+  }, [tasks, monthCells, today]);
 
-  const dayTasks = useMemo(
-    () => tasksForDate(tasks, calendarDate),
-    [tasks, calendarDate]
+  const weekOccurrencesByDate = useMemo(() => {
+    const first = weekDates[0]?.ymd;
+    const last = weekDates[weekDates.length - 1]?.ymd;
+    if (!first || !last) return new Map<string, CalendarTaskOccurrence[]>();
+    return expandRecurringTasksInRange(tasks, first, last, today);
+  }, [tasks, weekDates, today]);
+
+  const dayOccurrences = useMemo(
+    () => tasksForDateWithOccurrences(tasks, calendarDate, today),
+    [tasks, calendarDate, today]
   );
 
-  const selectedTask = selectedTaskId
-    ? dayTasks.find((t) => t.id === selectedTaskId) ?? null
+  const selectedOccurrence = selectedTaskId
+    ? dayOccurrences.find((o) => o.sourceTask.id === selectedTaskId) ?? null
     : null;
 
   const selectDay = (ymd: string) => {
     setCalendarDate(ymd);
     setSelectedTaskId(null);
-    if (!reminderEnabled) {
-      setReminderTime(defaultReminderTimeForDate(ymd));
-    }
   };
 
   const togglePicker = () => {
@@ -262,9 +310,10 @@ export function CalendarView({
     setSubmitting(true);
     try {
       const reminderAt = resolveReminderUtcIso(
+        quickReminder.reminderDate || undefined,
         calendarDate,
-        reminderEnabled,
-        reminderTime,
+        quickReminder.enabled,
+        quickReminder.reminderTime,
         today
       );
       const created = await createTask({
@@ -283,9 +332,6 @@ export function CalendarView({
   const openTaskOnCalendar = (ymd: string, taskId: string) => {
     setCalendarDate(ymd);
     setSelectedTaskId(taskId);
-    if (!reminderEnabled) {
-      setReminderTime(defaultReminderTimeForDate(ymd));
-    }
   };
 
   const handlePillDragStart = (e: DragEvent<HTMLButtonElement>, task: TaskItem) => {
@@ -515,14 +561,22 @@ export function CalendarView({
               </div>
               <div className="grid flex-1 auto-rows-[minmax(48px,auto)] grid-cols-7 gap-1 sm:auto-rows-[minmax(76px,1fr)]">
                 {monthCells.map((cell) => {
-                  const cellTasks = tasksByDate.get(cell.ymd) ?? [];
-                  const openTasks = cellTasks.filter((t) => t.status === "todo");
-                  const hasOverdue = openTasks.some(
-                    (t) => Boolean(t.dueDate && t.dueDate < today)
+                  const cellOccurrences = monthOccurrencesByDate.get(cell.ymd) ?? [];
+                  const openOccurrences = cellOccurrences.filter(
+                    (o) => o.sourceTask.status === "todo"
                   );
-                  const hasScheduled = openTasks.some(
-                    (t) => Boolean(t.dueDate && t.dueDate >= today)
+                  const hasOverdue = openOccurrences.some(
+                    (o) =>
+                      !o.isVirtual &&
+                      Boolean(o.sourceTask.dueDate && o.sourceTask.dueDate < today)
                   );
+                  const hasScheduledReal = openOccurrences.some(
+                    (o) =>
+                      !o.isVirtual &&
+                      Boolean(o.sourceTask.dueDate && o.sourceTask.dueDate >= today)
+                  );
+                  const hasVirtualOnly =
+                    !hasScheduledReal && openOccurrences.some((o) => o.isVirtual);
                   const isToday = cell.ymd === today;
                   const isSelected = cell.ymd === calendarDate;
                   const isDragOver = dragOverYmd === cell.ymd;
@@ -560,7 +614,7 @@ export function CalendarView({
                           {cell.day}
                         </span>
 
-                        {(hasOverdue || hasScheduled) && (
+                        {(hasOverdue || hasScheduledReal || hasVirtualOnly) && (
                           <span className="flex items-center gap-1">
                             {hasOverdue && (
                               <span
@@ -568,46 +622,43 @@ export function CalendarView({
                                 className="h-1.5 w-1.5 rounded-full bg-amber-500"
                               />
                             )}
-                            {hasScheduled && (
+                            {hasScheduledReal && (
                               <span
                                 aria-label="Có việc đã lên lịch"
                                 className="h-1.5 w-1.5 rounded-full bg-zinc-700 dark:bg-zinc-300"
+                              />
+                            )}
+                            {hasVirtualOnly && (
+                              <span
+                                aria-label="Có kỳ lặp dự kiến"
+                                className="h-1.5 w-1.5 rounded-full bg-zinc-400/80 dark:bg-zinc-500"
                               />
                             )}
                           </span>
                         )}
                       </div>
 
-                      {openTasks.length > 0 && (
+                      {openOccurrences.length > 0 && (
                         <div className="mt-1 hidden space-y-0.5 sm:block">
-                          {openTasks.slice(0, 2).map((t) => (
-                            <button
-                              key={t.id}
-                              type="button"
-                              draggable={!isMobile}
-                              onDragStart={(e) => handlePillDragStart(e, t)}
+                          {openOccurrences.slice(0, 2).map((occ) => (
+                            <CalendarOccurrencePill
+                              key={occ.key}
+                              occurrence={occ}
+                              variant="month"
+                              today={today}
+                              isSelected={
+                                selectedTaskId === occ.sourceTask.id &&
+                                calendarDate === occ.occurrenceDate
+                              }
+                              isMobile={isMobile}
+                              onSelect={openTaskOnCalendar}
+                              onDragStart={handlePillDragStart}
                               onDragEnd={handlePillDragEnd}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openTaskOnCalendar(cell.ymd, t.id);
-                              }}
-                              title="Bấm để sửa hoặc kéo sang ngày khác"
-                              className={`block w-full truncate rounded px-1 py-0.5 text-left text-[10px] font-medium transition hover:brightness-95 ${
-                                selectedTaskId === t.id
-                                  ? "ring-1 ring-zinc-900/40 dark:ring-white/40"
-                                  : ""
-                              } ${
-                                t.dueDate && t.dueDate < today
-                                  ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
-                                  : "bg-zinc-100 text-zinc-800 dark:bg-white/[0.08] dark:text-zinc-200"
-                              }`}
-                            >
-                              {t.title}
-                            </button>
+                            />
                           ))}
-                          {openTasks.length > 2 && (
+                          {openOccurrences.length > 2 && (
                             <div className="px-1 text-[10px] text-zinc-400">
-                              +{openTasks.length - 2}
+                              +{openOccurrences.length - 2}
                             </div>
                           )}
                         </div>
@@ -620,7 +671,7 @@ export function CalendarView({
           ) : (
             <div className="flex flex-1 flex-col gap-2">
               {weekDates.map((d) => {
-                const items = tasksForDate(tasks, d.ymd);
+                const items = weekOccurrencesByDate.get(d.ymd) ?? [];
                 const isToday = d.ymd === today;
                 const isSelected = d.ymd === calendarDate;
                 const isDragOver = dragOverYmd === d.ymd;
@@ -667,32 +718,21 @@ export function CalendarView({
                         </span>
                       ) : (
                         <div className="flex flex-wrap gap-1.5">
-                          {items.map((t) => (
-                            <button
-                              key={t.id}
-                              type="button"
-                              draggable={!isMobile && t.status === "todo"}
-                              onDragStart={(e) => handlePillDragStart(e, t)}
+                          {items.map((occ) => (
+                            <CalendarOccurrencePill
+                              key={occ.key}
+                              occurrence={occ}
+                              variant="week"
+                              today={today}
+                              isSelected={
+                                selectedTaskId === occ.sourceTask.id &&
+                                calendarDate === occ.occurrenceDate
+                              }
+                              isMobile={isMobile}
+                              onSelect={openTaskOnCalendar}
+                              onDragStart={handlePillDragStart}
                               onDragEnd={handlePillDragEnd}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openTaskOnCalendar(d.ymd, t.id);
-                              }}
-                              title="Bấm để mở chi tiết"
-                              className={`inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-xs transition hover:brightness-95 ${
-                                selectedTaskId === t.id
-                                  ? "ring-1 ring-zinc-900/40 dark:ring-white/40"
-                                  : ""
-                              } ${
-                                t.status === "done"
-                                  ? "bg-zinc-100 text-zinc-400 line-through dark:bg-white/[0.05] dark:text-zinc-500"
-                                  : t.dueDate && t.dueDate < today
-                                    ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
-                                    : "bg-zinc-100 text-zinc-800 dark:bg-white/[0.08] dark:text-zinc-200"
-                              }`}
-                            >
-                              <span className="truncate">{t.title}</span>
-                            </button>
+                            />
                           ))}
                         </div>
                       )}
@@ -707,19 +747,41 @@ export function CalendarView({
         <CalendarDayAgenda
           calendarDate={calendarDate}
           newTitle={newTitle}
-          reminderEnabled={reminderEnabled}
-          reminderTime={reminderTime}
+          reminderEnabled={quickReminder.enabled}
+          reminderDate={quickReminder.reminderDate}
+          reminderTime={quickReminder.reminderTime}
           submitting={submitting}
-          dayTasks={dayTasks}
-          selectedTaskId={selectedTask?.id ?? null}
+          dayOccurrences={dayOccurrences}
+          selectedTaskId={selectedOccurrence?.sourceTask.id ?? null}
           pages={pages}
           onChangeTitle={setNewTitle}
-          onToggleReminder={() => setReminderEnabled((v) => !v)}
-          onChangeReminderTime={setReminderTime}
+          onToggleReminder={() =>
+            setQuickReminder((cur) =>
+              toggleReminderFieldState(cur, calendarDate, todayYmd())
+            )
+          }
+          onChangeReminderDate={(value) =>
+            setQuickReminder((cur) => ({
+              ...cur,
+              reminderDate: value,
+              customized: true,
+            }))
+          }
+          onSelectReminderPreset={(value) =>
+            setQuickReminder((cur) => ({
+              ...cur,
+              reminderDate: value,
+              customized: false,
+            }))
+          }
+          onChangeReminderTime={(value) =>
+            setQuickReminder((cur) => ({ ...cur, reminderTime: value }))
+          }
           onQuickAdd={(e) => void handleQuickAdd(e)}
           onToggleTask={(taskId, nextDone) => void toggleTask(taskId, nextDone)}
           onSelectTask={setSelectedTaskId}
           onOpenPage={openPage}
+          onJumpToSourceDate={openTaskOnCalendar}
           onRescheduleTask={(task, targetYmd) => {
             if (task.dueDate === targetYmd) return;
             void updateTask(task.id, buildCalendarReschedulePatch(task, targetYmd));

@@ -19,6 +19,17 @@ const INITIAL_SNAPSHOT: WebAuthSnapshot = {
   selectedBranch: "main",
 };
 
+const IMAGE_RECOVERY_EXPIRY_MARGIN_MS = 5 * 60 * 1000;
+const ME_PROBE_CACHE_TTL_MS = 5_000;
+
+export type MediaRecoveryAction = "refresh_and_reload" | "reload_only" | "ignore";
+
+export interface MediaAuthProbeMe {
+  authenticated?: boolean;
+  expiresAt?: number | null;
+  canRefresh?: boolean;
+}
+
 /**
  * Revision-aware retry gate for private `/api/media/*` image recovery.
  * Allows an `<img>` element to retry once per media recovery epoch so a long-lived
@@ -33,6 +44,85 @@ export function shouldRetryMediaImage(
   if (lastRev === currentRev) return false;
   retriedAtRev.set(img, currentRev);
   return true;
+}
+
+/**
+ * Classifies how an `<img>` load failure on `/api/media/*` should be handled:
+ * - `"refresh_and_reload"`: session can refresh and is near/past expiry, or media probe confirms 401 `TOKEN_EXPIRED`.
+ * - `"reload_only"`: media probe already returned 200 OK (e.g. another tab rotated the cookie concurrently).
+ * - `"ignore"`: offline, 404/403/5xx, unauthenticated, or non-refreshable session (never trigger spurious refresh).
+ */
+export async function resolveMediaAuthRecoveryAction(
+  src: string,
+  opts: {
+    fetchImpl?: typeof fetch;
+    isOnline?: () => boolean;
+    now?: () => number;
+    probeMe?: () => Promise<MediaAuthProbeMe | null>;
+  } = {}
+): Promise<MediaRecoveryAction> {
+  const isOnline =
+    opts.isOnline ?? (() => typeof navigator === "undefined" || navigator.onLine !== false);
+  if (!isOnline()) return "ignore";
+
+  const fetchFn = opts.fetchImpl ?? ((input, init) => fetch(input, init));
+  const nowFn = opts.now ?? (() => Date.now());
+
+  const defaultProbeMe = async (): Promise<MediaAuthProbeMe | null> => {
+    try {
+      const res = await fetchFn("/api/auth/me", {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as unknown;
+      return data && typeof data === "object" ? (data as MediaAuthProbeMe) : null;
+    } catch {
+      // Transient error while probing auth state: avoid triggering destructive refresh.
+      return null;
+    }
+  };
+
+  const me = await (opts.probeMe ? opts.probeMe() : defaultProbeMe());
+  if (!me || !me.authenticated || !me.canRefresh) {
+    return "ignore";
+  }
+
+  if (
+    typeof me.expiresAt === "number" &&
+    nowFn() >= me.expiresAt - IMAGE_RECOVERY_EXPIRY_MARGIN_MS
+  ) {
+    return "refresh_and_reload";
+  }
+
+  // Session cookie still appears valid: probe the failing media URL to distinguish 401 TOKEN_EXPIRED,
+  // concurrent-refresh 200 OK, and ordinary 404/network errors.
+  try {
+    const res = await fetchFn(src, {
+      method: "GET",
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+    if (res.status === 401) {
+      const body = (await res.json().catch(() => null)) as
+        | { code?: string; canRefresh?: boolean }
+        | null;
+      return body?.code === "TOKEN_EXPIRED" && Boolean(body.canRefresh)
+        ? "refresh_and_reload"
+        : "ignore";
+    }
+    if (res.body && typeof res.body.cancel === "function") {
+      await res.body.cancel().catch(() => {
+        // Ignore stream cancellation errors on already-closed or synthetic Response bodies.
+      });
+    }
+    return res.ok ? "reload_only" : "ignore";
+  } catch {
+    // Network failure probing media URL: do not trigger auth refresh.
+    return "ignore";
+  }
 }
 
 export function WebAppHost() {
@@ -84,11 +174,59 @@ export function WebAppHost() {
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [snapshot.status, bridge]);
 
-  // Recover private /api/media/* <img> loads if token expired while tab was sleeping
+  // Recover private /api/media/* <img> loads only when token expiry is confirmed
   useEffect(() => {
     if (snapshot.status !== "ready" || !bridge) return;
+    let disposed = false;
     const retriedAtRev = new WeakMap<object, number>();
     let recoveryEpoch = 0;
+    let cachedMe: { value: MediaAuthProbeMe | null; at: number } | null = null;
+    let inFlightMe: Promise<MediaAuthProbeMe | null> | null = null;
+
+    const invalidateMeCache = () => {
+      cachedMe = null;
+    };
+
+    const probeMeCoalesced = async (): Promise<MediaAuthProbeMe | null> => {
+      const now = Date.now();
+      if (cachedMe && now - cachedMe.at < ME_PROBE_CACHE_TTL_MS) {
+        return cachedMe.value;
+      }
+      if (inFlightMe) return inFlightMe;
+      const run = (async () => {
+        try {
+          const res = await fetch("/api/auth/me", {
+            method: "GET",
+            credentials: "same-origin",
+            cache: "no-store",
+            headers: { Accept: "application/json" },
+          });
+          if (!res.ok) return null;
+          const data = (await res.json()) as unknown;
+          return data && typeof data === "object" ? (data as MediaAuthProbeMe) : null;
+        } catch {
+          // Transient error probing /api/auth/me: ignore image recovery instead of forcing refresh.
+          return null;
+        }
+      })();
+      inFlightMe = run;
+      try {
+        const value = await run;
+        cachedMe = { value, at: Date.now() };
+        return value;
+      } finally {
+        if (inFlightMe === run) {
+          inFlightMe = null;
+        }
+      }
+    };
+
+    const reloadImg = (target: HTMLImageElement, src: string) => {
+      if (disposed || !target.isConnected) return;
+      const base = src.split("?", 1)[0];
+      target.src = `${base}?rev=${Date.now()}`;
+    };
+
     const onImgError = (e: Event) => {
       const target = e.target;
       if (!(target instanceof HTMLImageElement)) return;
@@ -96,10 +234,17 @@ export function WebAppHost() {
       if (!src.startsWith("/api/media/")) return;
       const attemptEpoch = recoveryEpoch;
       if (!shouldRetryMediaImage(retriedAtRev, target, attemptEpoch)) return;
-      void bridge.recoverImageLoadError().then((ok) => {
-        if (!ok) return;
-        const base = src.split("?", 1)[0];
-        target.src = `${base}?rev=${Date.now()}`;
+      void resolveMediaAuthRecoveryAction(src, { probeMe: probeMeCoalesced }).then((action) => {
+        if (disposed || action === "ignore") return;
+        if (action === "reload_only") {
+          reloadImg(target, src);
+          return;
+        }
+        return bridge.recoverImageLoadError().then((ok) => {
+          invalidateMeCache();
+          if (!ok) return;
+          reloadImg(target, src);
+        });
       });
     };
     const onImgLoad = (e: Event) => {
@@ -113,6 +258,7 @@ export function WebAppHost() {
     const onOnlineOrVisible = () => {
       if (document.visibilityState !== "hidden") {
         recoveryEpoch += 1;
+        invalidateMeCache();
       }
     };
     window.addEventListener("error", onImgError, true);
@@ -120,6 +266,7 @@ export function WebAppHost() {
     window.addEventListener("online", onOnlineOrVisible);
     document.addEventListener("visibilitychange", onOnlineOrVisible);
     return () => {
+      disposed = true;
       window.removeEventListener("error", onImgError, true);
       window.removeEventListener("load", onImgLoad, true);
       window.removeEventListener("online", onOnlineOrVisible);
@@ -131,7 +278,13 @@ export function WebAppHost() {
     return (
       <WebAuthGate
         snapshot={snapshot}
-        onLogin={() => bridge?.startLogin()}
+        onLogin={() => {
+          if (bridge) {
+            bridge.startLogin();
+          } else if (typeof window !== "undefined") {
+            window.location.assign("/api/auth/login");
+          }
+        }}
         onSelectRepo={async (repo, branch) => {
           await bridge?.selectRepo(repo, branch);
         }}

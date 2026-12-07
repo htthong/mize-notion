@@ -3,8 +3,64 @@ import { decryptSessionPayload, type EncryptedSessionPayload } from "./crypto";
 
 const SESSION_COOKIE_BASE = "mize_session";
 const OAUTH_STATE_COOKIE_BASE = "mize_oauth_state";
-const SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60;
+export const SESSION_MAX_AGE_SEC = 180 * 24 * 60 * 60;
+export const MIN_SESSION_SECRET_LEN = 16;
 const OAUTH_STATE_MAX_AGE_SEC = 10 * 60;
+
+export interface TrimmedAuthEnv {
+  clientId: string;
+  clientSecret: string;
+  allowedUser: string;
+  sessionSecret: string;
+}
+
+const AUTH_ENV_KEY_NAMES: Record<keyof TrimmedAuthEnv, string> = {
+  clientId: "GITHUB_APP_CLIENT_ID",
+  clientSecret: "GITHUB_APP_CLIENT_SECRET",
+  allowedUser: "ALLOWED_GITHUB_USER",
+  sessionSecret: "SESSION_SECRET",
+};
+
+function trimEnvValue(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+export function readTrimmedAuthEnv(env: MizePagesEnv): TrimmedAuthEnv {
+  return {
+    clientId: trimEnvValue(env.GITHUB_APP_CLIENT_ID),
+    clientSecret: trimEnvValue(env.GITHUB_APP_CLIENT_SECRET),
+    allowedUser: trimEnvValue(env.ALLOWED_GITHUB_USER),
+    sessionSecret: trimEnvValue(env.SESSION_SECRET),
+  };
+}
+
+export function listMissingAuthEnvKeys(
+  trimmed: TrimmedAuthEnv,
+  required: ReadonlyArray<keyof TrimmedAuthEnv>
+): string[] {
+  const missing: string[] = [];
+  for (const key of required) {
+    if (key === "sessionSecret") {
+      if (trimmed.sessionSecret.length < MIN_SESSION_SECRET_LEN) {
+        missing.push(AUTH_ENV_KEY_NAMES[key]);
+      }
+      continue;
+    }
+    if (!trimmed[key]) {
+      missing.push(AUTH_ENV_KEY_NAMES[key]);
+    }
+  }
+  return missing;
+}
+
+export function sanitizeAuthLogCode(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "")
+    .slice(0, 64);
+}
 
 export function isHttpsRequest(request: Request): boolean {
   try {
@@ -91,7 +147,9 @@ export async function readSessionCookie(
   const cookies = parseCookieHeader(request.headers.get("Cookie"));
   const raw = cookies[sessionCookieName(isHttps)] ?? cookies[SESSION_COOKIE_BASE];
   if (!raw) return null;
-  return decryptSessionPayload(raw, env.SESSION_SECRET);
+  const secret = trimEnvValue(env.SESSION_SECRET);
+  if (!secret) return null;
+  return decryptSessionPayload(raw, secret);
 }
 
 export function readOAuthStateCookie(request: Request): string | null {

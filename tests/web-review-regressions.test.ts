@@ -36,7 +36,10 @@ import { undoTaskToolResultDetailed } from "../components/tasks/ChatTaskCard";
 import { Chat } from "../components/Chat";
 import { Shell } from "../components/Shell";
 import { GithubSettingsTab } from "../components/settings/GithubSettingsTab";
-import { shouldRetryMediaImage } from "../components/shell/WebAppHost";
+import {
+  resolveMediaAuthRecoveryAction,
+  shouldRetryMediaImage,
+} from "../components/shell/WebAppHost";
 import { analyzeAssistantMessage, formatConfirmCard } from "../lib/ai/chat-activity";
 import { computeRevertPlan } from "../lib/ai/chatRevert/planner";
 import {
@@ -511,6 +514,95 @@ describe("Review Critical #4 & Important #5/#6/#7/#8: auth, media retries, YAML,
     // Epoch 1 (after tab resume/online recovery): allowed to retry again
     expect(shouldRetryMediaImage(map, fakeImg, 1)).toBe(true);
     expect(shouldRetryMediaImage(map, fakeImg, 1)).toBe(false);
+  });
+
+  it("BL-39: gates media <img> auth recovery on expiry or confirmed 401 TOKEN_EXPIRED and reloads without refresh on 200 OK", async () => {
+    const now = 1_700_000_000_000;
+    const mediaSrc = "/api/media/htthong/mize-notes/main/pages/p1/assets/pic.png";
+
+    // 1. Offline -> ignore immediately (0 fetch calls)
+    const offlineFetch = vi.fn();
+    expect(
+      await resolveMediaAuthRecoveryAction(mediaSrc, {
+        fetchImpl: offlineFetch as unknown as typeof fetch,
+        isOnline: () => false,
+        now: () => now,
+      })
+    ).toBe("ignore");
+    expect(offlineFetch).not.toHaveBeenCalled();
+
+    // 2. Unauthenticated or canRefresh: false -> ignore
+    expect(
+      await resolveMediaAuthRecoveryAction(mediaSrc, {
+        probeMe: async () => ({ authenticated: false }),
+        now: () => now,
+      })
+    ).toBe("ignore");
+    expect(
+      await resolveMediaAuthRecoveryAction(mediaSrc, {
+        probeMe: async () => ({ authenticated: true, canRefresh: false, expiresAt: now - 10_000 }),
+        now: () => now,
+      })
+    ).toBe("ignore");
+
+    // 3. canRefresh: true & within 5m / past expiresAt -> refresh_and_reload without probing media URL
+    const mediaNotCalledFetch = vi.fn();
+    expect(
+      await resolveMediaAuthRecoveryAction(mediaSrc, {
+        fetchImpl: mediaNotCalledFetch as unknown as typeof fetch,
+        probeMe: async () => ({ authenticated: true, canRefresh: true, expiresAt: now + 2 * 60_000 }),
+        now: () => now,
+      })
+    ).toBe("refresh_and_reload");
+    expect(mediaNotCalledFetch).not.toHaveBeenCalled();
+
+    // 4. Token still valid + media 404 / 502 / 401 SESSION_MISSING -> ignore (never trigger refresh)
+    const validMe = async () => ({
+      authenticated: true,
+      canRefresh: true,
+      expiresAt: now + 3_600_000,
+    });
+    for (const resp of [
+      new Response(JSON.stringify({ error: "Media not found" }), { status: 404 }),
+      new Response(JSON.stringify({ error: "Bad gateway" }), { status: 502 }),
+      new Response(JSON.stringify({ code: "SESSION_MISSING" }), { status: 401 }),
+    ]) {
+      expect(
+        await resolveMediaAuthRecoveryAction(mediaSrc, {
+          probeMe: validMe,
+          fetchImpl: (async () => resp) as unknown as typeof fetch,
+          now: () => now,
+        })
+      ).toBe("ignore");
+    }
+
+    // 5. Token still looks valid + media probe confirms 401 TOKEN_EXPIRED (early revocation) -> refresh_and_reload
+    expect(
+      await resolveMediaAuthRecoveryAction(mediaSrc, {
+        probeMe: validMe,
+        fetchImpl: (async () =>
+          new Response(JSON.stringify({ code: "TOKEN_EXPIRED", canRefresh: true }), {
+            status: 401,
+          })) as unknown as typeof fetch,
+        now: () => now,
+      })
+    ).toBe("refresh_and_reload");
+
+    // 6. Token already refreshed concurrently + media probe returns 200 OK -> reload_only & cancels body stream
+    const cancelSpy = vi.fn(async () => undefined);
+    const fake200 = {
+      ok: true,
+      status: 200,
+      body: { cancel: cancelSpy },
+    } as unknown as Response;
+    expect(
+      await resolveMediaAuthRecoveryAction(mediaSrc, {
+        probeMe: validMe,
+        fetchImpl: (async () => fake200) as unknown as typeof fetch,
+        now: () => now,
+      })
+    ).toBe("reload_only");
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
   });
 
   it("quotes YAML titles starting with '-' or '---' and parses multi-line scalars", () => {

@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 
-use chrono::{Local, SecondsFormat, Utc};
+use chrono::{DateTime, Local, SecondsFormat, Utc};
 use serde::Serialize;
 
+use mize_domain::tasks::resolve_effective_task_reminder_utc;
 use mize_domain::{
-    canonicalize_utc_iso, AppEvent, CreateTaskInput, DomainError, IndexCache, ReminderTargetKind,
-    TaskFilter, TaskItem, TaskStatus, UpdateTaskInput, UpsertReminderInput,
+    AppEvent, CreateTaskInput, DomainError, IndexCache, ReminderTargetKind, TaskFilter, TaskItem,
+    TaskStatus, UpdateTaskInput, UpsertReminderInput,
 };
 use mize_storage::atomic_write_bytes;
 
@@ -82,31 +83,39 @@ pub(crate) async fn resolve_task_reminder_body(
     }
 }
 
-/// Syncs one task's reminder in SQLite (`rt.reminders`), preserving snooze state and avoiding no-op writes.
+/// Syncs one task's reminder in SQLite (`rt.reminders`), rolling over past-day/dismissed
+/// recurring reminders without mutating disk files while preserving snooze state and avoiding no-op writes.
 pub(crate) async fn sync_task_reminder_in_runtime(
     rt: &WorkspaceRuntime,
     task: &TaskItem,
+) -> Result<bool, DomainError> {
+    let local_offset_minutes = Local::now().offset().local_minus_utc() / 60;
+    sync_task_reminder_in_runtime_at(rt, task, Utc::now(), local_offset_minutes).await
+}
+
+pub(crate) async fn sync_task_reminder_in_runtime_at(
+    rt: &WorkspaceRuntime,
+    task: &TaskItem,
+    now_utc: DateTime<Utc>,
+    utc_offset_minutes: i32,
 ) -> Result<bool, DomainError> {
     let key = task_reminder_source_key(&task.id);
     if task.status == TaskStatus::Done {
         return rt.reminders.delete_by_source_key(&key).await;
     }
-    let Some(raw_fire_at) = task.reminder_at.as_deref() else {
+    if task.reminder_at.is_none() {
+        return rt.reminders.delete_by_source_key(&key).await;
+    }
+
+    let existing = rt.reminders.find_by_source_key(&key).await?;
+    let Some(effective_fire_at) =
+        resolve_effective_task_reminder_utc(task, existing.as_ref(), now_utc, utc_offset_minutes)?
+    else {
         return rt.reminders.delete_by_source_key(&key).await;
     };
 
-    let fire_at = canonicalize_utc_iso(raw_fire_at)?;
-    let existing = rt.reminders.find_by_source_key(&key).await?;
     let desired_title = task.title.trim();
     let desired_body = resolve_task_reminder_body(rt, task).await?;
-
-    let effective_fire_at = match existing.as_ref() {
-        // Preserve snoozed fire_at/state when task.reminder_at still matches original snoozed_from.
-        Some(prev) if prev.snoozed_from.as_deref() == Some(fire_at.as_str()) => {
-            prev.fire_at.clone()
-        }
-        _ => fire_at,
-    };
 
     if let Some(ref prev) = existing {
         if prev.title == desired_title
@@ -137,12 +146,21 @@ pub(crate) async fn sync_task_reminder_in_runtime(
 pub(crate) async fn reconcile_task_reminders_runtime(
     rt: &WorkspaceRuntime,
 ) -> Result<bool, DomainError> {
+    let local_offset_minutes = Local::now().offset().local_minus_utc() / 60;
+    reconcile_task_reminders_runtime_at(rt, Utc::now(), local_offset_minutes).await
+}
+
+pub(crate) async fn reconcile_task_reminders_runtime_at(
+    rt: &WorkspaceRuntime,
+    now_utc: DateTime<Utc>,
+    utc_offset_minutes: i32,
+) -> Result<bool, DomainError> {
     let tasks = rt.tasks.list_tasks(TaskFilter::default()).await?;
     let mut active_keys = HashSet::with_capacity(tasks.len());
     let mut any_changed = false;
 
     for task in &tasks {
-        match sync_task_reminder_in_runtime(rt, task).await {
+        match sync_task_reminder_in_runtime_at(rt, task, now_utc, utc_offset_minutes).await {
             Ok(changed) => {
                 if task.status == TaskStatus::Todo && task.reminder_at.is_some() {
                     active_keys.insert(task_reminder_source_key(&task.id));
@@ -375,14 +393,43 @@ impl MizeApp {
         Ok((item, spawned))
     }
 
+    pub async fn reconcile_task_reminders(&self) -> Result<bool, DomainError> {
+        let local_offset_minutes = Local::now().offset().local_minus_utc() / 60;
+        self.reconcile_task_reminders_at(Utc::now(), local_offset_minutes)
+            .await
+    }
+
+    pub async fn reconcile_task_reminders_at(
+        &self,
+        now_utc: DateTime<Utc>,
+        utc_offset_minutes: i32,
+    ) -> Result<bool, DomainError> {
+        let changed = {
+            let _guard = self.write_lock.lock().await;
+            let rt = self.runtime.read().await;
+            reconcile_task_reminders_runtime_at(&rt, now_utc, utc_offset_minutes).await?
+        };
+        let _ = self.refresh_widget_today_snapshot().await;
+        if changed {
+            self.reminder_notify.notify_one();
+            self.sync_scheduled_notifications().await;
+            self.event_sink.emit(AppEvent::NotificationsChanged);
+        }
+        Ok(changed)
+    }
+
     pub async fn reschedule_overdue_tasks(
         &self,
         today_ymd: &str,
     ) -> Result<Vec<TaskItem>, DomainError> {
+        let local_offset_minutes = Local::now().offset().local_minus_utc() / 60;
         let (updated, reminders_changed, cleared_ids) = {
             let _guard = self.write_lock.lock().await;
             let rt = self.runtime.read().await;
-            let updated = rt.tasks.reschedule_overdue(today_ymd).await?;
+            let updated = rt
+                .tasks
+                .reschedule_overdue_at(today_ymd, Some(local_offset_minutes))
+                .await?;
             let mut reminders_changed = false;
             let mut cleared_ids = Vec::new();
             for task in &updated {

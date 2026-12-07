@@ -14,7 +14,10 @@ import {
   RotateCcw,
   X,
 } from "lucide-react";
-import { formatReminderLocalTime } from "@/lib/notifications/format";
+import {
+  formatReminderLocalDateTime,
+  formatReminderLocalTooltip,
+} from "@/lib/notifications/format";
 import type { PageMeta } from "@/lib/pages/types";
 import {
   formatShortDateLabel,
@@ -683,7 +686,12 @@ export function TaskPlanProposalCard({
             ? formatScheduleLabel(item.prevTask.dueDate, item.prevTask.dueTime, today)
             : "";
           const nextSchedule = formatScheduleLabel(item.dueDate, item.dueTime, today);
-          const reminderText = item.reminderAt ? formatReminderLocalTime(item.reminderAt) : "";
+          const reminderText = item.reminderAt
+            ? formatReminderLocalDateTime(item.reminderAt)
+            : "";
+          const reminderTooltip = item.reminderAt
+            ? formatReminderLocalTooltip(item.reminderAt)
+            : "";
           const repeatLabel = formatTaskRepeatLabel(item.repeat);
           const pageTitle =
             (item.pageTitle && item.pageTitle.trim()) ||
@@ -747,9 +755,12 @@ export function TaskPlanProposalCard({
                         </span>
                       )}
                       {reminderText && (
-                        <span className="inline-flex items-center gap-1 text-zinc-600 dark:text-zinc-300">
+                        <span
+                          title={reminderTooltip ? `Nhắc hẹn: ${reminderTooltip}` : undefined}
+                          className="inline-flex items-center gap-1 text-zinc-600 dark:text-zinc-300"
+                        >
                           <Bell className="h-3 w-3 shrink-0" strokeWidth={1.75} />
-                          Nhắc {reminderText}
+                          <span className="tabular-nums">Nhắc {reminderText}</span>
                         </span>
                       )}
                       {repeatLabel && (

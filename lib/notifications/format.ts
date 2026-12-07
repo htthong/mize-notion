@@ -1,4 +1,9 @@
 import type { PageMeta } from "@/lib/pages/types";
+import {
+  formatReminderDateTimeLabel,
+  formatReminderTooltipLabel,
+  todayYmd,
+} from "@/lib/tasks/selectors";
 import type { ReminderItem, TaskItem } from "@/src/client/MizeClient";
 
 export function formatUnreadBadgeCount(count: number): string | null {
@@ -14,6 +19,21 @@ export function formatReminderLocalTime(fireAtIso: string): string {
     minute: "2-digit",
     hour12: false,
   });
+}
+
+export function formatReminderLocalDateTime(
+  fireAtIso: string,
+  now: Date = new Date(),
+  opts?: { alwaysShowDate?: boolean }
+): string {
+  return formatReminderDateTimeLabel(fireAtIso, {
+    todayYmd: todayYmd(now),
+    alwaysShowDate: opts?.alwaysShowDate ?? true,
+  });
+}
+
+export function formatReminderLocalTooltip(fireAtIso: string): string {
+  return formatReminderTooltipLabel(fireAtIso);
 }
 
 export function resolveReminderTargetLabel(

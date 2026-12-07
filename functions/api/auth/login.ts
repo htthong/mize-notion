@@ -3,19 +3,36 @@ import { randomBase64Url, signOAuthState } from "../_lib/crypto";
 import {
   buildOAuthStateSetCookie,
   isHttpsRequest,
-  jsonResponse,
+  listMissingAuthEnvKeys,
+  readTrimmedAuthEnv,
 } from "../_lib/session";
 
 export const onRequestGet: PagesHandler = async ({ request, env }) => {
-  if (!env.GITHUB_APP_CLIENT_ID || !env.SESSION_SECRET) {
-    return jsonResponse({ error: "Server OAuth configuration is incomplete" }, 500);
-  }
   const url = new URL(request.url);
+  const authEnv = readTrimmedAuthEnv(env);
+  const missingEnv = listMissingAuthEnvKeys(authEnv, [
+    "clientId",
+    "clientSecret",
+    "allowedUser",
+    "sessionSecret",
+  ]);
+  if (missingEnv.length > 0) {
+    console.warn(`[auth/login] server_misconfigured missing=${missingEnv.join(",")}`);
+    // Redirect to the app auth gate instead of returning raw JSON so PWA standalone users are not trapped.
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: `${url.origin}/?auth_error=server_misconfigured`,
+        "Cache-Control": "no-store",
+      },
+    });
+  }
+
   const redirectUri = `${url.origin}/api/auth/callback`;
-  const state = await signOAuthState(randomBase64Url(16), Date.now(), env.SESSION_SECRET);
+  const state = await signOAuthState(randomBase64Url(16), Date.now(), authEnv.sessionSecret);
 
   const authUrl = new URL("https://github.com/login/oauth/authorize");
-  authUrl.searchParams.set("client_id", env.GITHUB_APP_CLIENT_ID);
+  authUrl.searchParams.set("client_id", authEnv.clientId);
   authUrl.searchParams.set("redirect_uri", redirectUri);
   authUrl.searchParams.set("state", state);
 

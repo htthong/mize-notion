@@ -14,7 +14,7 @@ fn page_tool_schemas() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "getPage",
-                "description": "Đọc một trang: trả về {meta, body} (body là nội dung main.md). Dùng trước khi sửa trang.",
+                "description": "Đọc đầy đủ một trang: trả về {meta, body} (toàn văn main.md). BẮT BUỘC gọi trước khi updateContent khi sửa trang khác hoặc khi nội dung trang hiện tại trong ngữ cảnh bị cắt ở 8.000 ký tự.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -42,7 +42,7 @@ fn page_tool_schemas() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "searchContent",
-                "description": "Tìm kiếm toàn văn trên cả tiêu đề và nội dung các trang (không phân biệt dấu), trả về đoạn trích snippet.",
+                "description": "Tìm kiếm toàn văn trên cả tiêu đề và nội dung các trang (không phân biệt dấu), trả về đoạn trích snippet. Chủ động dùng để tra cứu và tổng hợp thông tin xuyên nhiều trang.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -56,14 +56,15 @@ fn page_tool_schemas() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "updateContent",
-                "description": "Ghi toàn bộ nội dung mới cho trang. BẮT BUỘC giữ nguyên mọi dòng [[page:id|...]] đang có, trừ khi user yêu cầu gỡ rõ ràng (khi đó thêm allowDropCards:true). baseUpdated = EXACTLY giá trị updated trong ngữ cảnh; nếu lỗi stale, rebase lên currentBody rồi gọi lại.",
+                "description": "Ghi toàn bộ nội dung mới (main.md) cho trang. Nếu nội dung trang trong ngữ cảnh bị cắt ở 8.000 ký tự, BẮT BUỘC gọi getPage(id) đọc đủ toàn văn trước để không làm mất phần cuối. BẮT BUỘC giữ nguyên mọi dòng [[page:id|...]] và ảnh nhúng ./assets/... đang có, trừ khi user yêu cầu gỡ/xóa rõ ràng (allowDropCards:true / allowDropAssets:true). Không lặp tiêu đề bằng # ở đầu body và không chèn lời mở đầu/kết luận hội thoại. baseUpdated = EXACTLY giá trị updated mới nhất; nếu lỗi stale, rebase lên currentBody rồi gọi lại.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "pageId": { "type": "string" },
-                        "newBody": { "type": "string", "description": "Toàn bộ body mới (giữ nguyên các dòng [[page:]] trừ khi được phép gỡ)" },
-                        "baseUpdated": { "type": "string", "description": "Giá trị updated của trang lúc đọc ngữ cảnh" },
-                        "allowDropCards": { "type": "boolean", "description": "Chỉ true khi user yêu cầu gỡ thẻ rõ ràng hoặc sau unlink/xóa cùng lượt" }
+                        "newBody": { "type": "string", "description": "Toàn bộ body mới (giữ nguyên các dòng [[page:]] và ảnh ./assets/... trừ khi được phép gỡ)" },
+                        "baseUpdated": { "type": "string", "description": "Giá trị updated mới nhất của trang lúc đọc ngữ cảnh hoặc từ getPage" },
+                        "allowDropCards": { "type": "boolean", "description": "Chỉ true khi user yêu cầu gỡ thẻ trang con rõ ràng hoặc sau unlink/xóa cùng lượt" },
+                        "allowDropAssets": { "type": "boolean", "description": "Chỉ true khi user yêu cầu xóa/gỡ ảnh ./assets/... đang nhúng rõ ràng" }
                     },
                     "required": ["pageId", "newBody", "baseUpdated"]
                 }

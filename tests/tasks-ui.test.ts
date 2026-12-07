@@ -42,6 +42,7 @@ import {
 } from "../components/Shell";
 import { openSecretWarningPage } from "../components/SyncSecretWarningModal";
 import { Tree } from "../components/Tree";
+import { CalendarDayAgenda } from "../components/tasks/CalendarDayAgenda";
 import {
   CalendarView,
   buildCalendarReschedulePatch,
@@ -49,9 +50,12 @@ import {
   computeCalendarPickerPosition,
 } from "../components/tasks/CalendarView";
 import { PageTasksSection } from "../components/tasks/PageTasksSection";
+import { ReminderDateTimeFields } from "../components/tasks/ReminderDateTimeFields";
 import {
   TaskDetailStrip,
   buildTaskDetailSavePatch,
+  draftFromTask,
+  resolveReminderUtcIso,
 } from "../components/tasks/TaskDetailStrip";
 import { TaskRow } from "../components/tasks/TaskRow";
 import { TodayView } from "../components/tasks/TodayView";
@@ -263,6 +267,7 @@ describe("TaskDetailStrip component", () => {
       dueDate: "",
       dueTime: "",
       reminderEnabled: false,
+      reminderDate: "",
       reminderTime: "09:00",
       pageId: "",
       notes: "ghi chú",
@@ -282,6 +287,7 @@ describe("TaskDetailStrip component", () => {
       dueDate: "",
       dueTime: "15:00",
       reminderEnabled: true,
+      reminderDate: "",
       reminderTime: "14:45",
       pageId: "pg1",
       notes: "",
@@ -300,6 +306,7 @@ describe("TaskDetailStrip component", () => {
       dueDate: today,
       dueTime: "09:00",
       reminderEnabled: false,
+      reminderDate: today,
       reminderTime: "09:00",
       repeat: "weekly",
       pageId: "",
@@ -312,6 +319,7 @@ describe("TaskDetailStrip component", () => {
       dueDate: today,
       dueTime: "",
       reminderEnabled: false,
+      reminderDate: today,
       reminderTime: "09:00",
       repeat: "",
       pageId: "",
@@ -326,6 +334,7 @@ describe("TaskDetailStrip component", () => {
         dueDate: "",
         dueTime: "",
         reminderEnabled: true,
+        reminderDate: "",
         reminderTime: "10:15",
         pageId: "",
         notes: "",
@@ -361,7 +370,7 @@ describe("TodayView component", () => {
     const html = renderToStaticMarkup(createElement(TodayView));
     expect(html).toContain("Lịch &amp; Việc ›");
     expect(html).toContain('placeholder="+ Thêm việc mới…"');
-    expect(html).toContain("Nhắc giờ");
+    expect(html).toContain("Nhắc hẹn");
     expect(html).toContain("Quá hạn (1)");
     expect(html).toContain("Dời hết sang hôm nay");
     expect(html).toContain("Việc trễ hạn");
@@ -427,7 +436,7 @@ describe("CalendarView component", () => {
     expect(monthHtml).toContain("Tuần");
     expect(monthHtml).toContain("Hôm nay");
     expect(monthHtml).toContain('aria-label="Chọn tháng và năm"');
-    expect(monthHtml).toContain("Nhắc giờ");
+    expect(monthHtml).toContain("Nhắc hẹn");
     expect(monthHtml).toContain("Họp đầu ngày");
     expect(monthHtml).toContain('aria-label="Có việc đã lên lịch"');
     expect(monthHtml).toContain('aria-label="Có việc quá hạn"');
@@ -921,5 +930,410 @@ describe("Review regression guards: capture lock, dangling pageId, error banners
     useWorkspaceView.setState({ view: "page" });
     const pageChatHtml = renderToStaticMarkup(createElement(Chat));
     expect(pageChatHtml).not.toContain("Lên lịch hôm nay");
+  });
+});
+
+describe("BL-41 reminder date+time UI, save regressions & reschedule leadDays", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("preserves cross-day reminderDate in TaskDetailStrip draft/save and renders full date+time fields", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 7, 10, 0, 0, 0));
+
+    const remDec16 = localDateTimeToUtcIso("2026-12-16", "09:00")!;
+    const task = makeTask("bl41_save", {
+      title: "Nộp báo cáo",
+      dueDate: "2026-12-17",
+      dueTime: "18:15",
+      reminderAt: remDec16,
+      notes: "Bản nháp cũ",
+    });
+
+    // Save regression: opening task and editing only notes must preserve 2026-12-16 (not overwrite to 2026-12-17)
+    const draft = draftFromTask(task, "2026-12-07");
+    expect(draft.reminderEnabled).toBe(true);
+    expect(draft.reminderDate).toBe("2026-12-16");
+    expect(draft.reminderTime).toBe("09:00");
+
+    const savedPatch = buildTaskDetailSavePatch(
+      { ...draft, notes: "Đã bổ sung số liệu" },
+      "2026-12-07"
+    );
+    expect(savedPatch.dueDate).toBe("2026-12-17");
+    expect(savedPatch.reminderAt).toBe(remDec16);
+
+    // Changing reminderDate explicitly saves exact new UTC ISO
+    const customPatch = buildTaskDetailSavePatch(
+      { ...draft, reminderDate: "2026-12-14", reminderTime: "08:30" },
+      "2026-12-07"
+    );
+    expect(customPatch.reminderAt).toBe(localDateTimeToUtcIso("2026-12-14", "08:30"));
+
+    // Undated task with explicit reminderDate saves exact UTC ISO
+    const undatedPatch = buildTaskDetailSavePatch(
+      {
+        title: "Nhắc không hạn",
+        dueDate: "",
+        dueTime: "",
+        reminderEnabled: true,
+        reminderDate: "2026-12-20",
+        reminderTime: "11:00",
+        pageId: "",
+        notes: "",
+      },
+      "2026-12-07"
+    );
+    expect(undatedPatch.dueDate).toBeNull();
+    expect(undatedPatch.reminderAt).toBe(localDateTimeToUtcIso("2026-12-20", "11:00"));
+
+    // resolveReminderUtcIso priority: reminderDate > dueDate > fallback
+    expect(resolveReminderUtcIso("2026-12-16", "2026-12-17", true, "09:00", "2026-12-07")).toBe(
+      remDec16
+    );
+    expect(resolveReminderUtcIso("", "2026-12-17", true, "09:00", "2026-12-07")).toBe(
+      localDateTimeToUtcIso("2026-12-17", "09:00")
+    );
+    expect(resolveReminderUtcIso("", "", true, "09:00", "2026-12-07")).toBe(
+      localDateTimeToUtcIso("2026-12-07", "09:00")
+    );
+    expect(resolveReminderUtcIso("2026-12-16", "2026-12-17", false, "09:00")).toBeUndefined();
+
+    // SSR rendering of TaskDetailStrip with future reminder
+    const htmlFuture = renderToStaticMarkup(
+      createElement(TaskDetailStrip, { task, onClose: () => {} })
+    );
+    expect(htmlFuture).toContain('aria-label="Ngày nhắc hẹn"');
+    expect(htmlFuture).toContain('value="2026-12-16"');
+    expect(htmlFuture).toContain('aria-label="Giờ nhắc hẹn"');
+    expect(htmlFuture).toContain('value="09:00"');
+    expect(htmlFuture).toContain("Cùng ngày");
+    expect(htmlFuture).toContain("Trước 1 ngày");
+    expect(htmlFuture).not.toContain("Mốc nhắc đã qua");
+
+    // Past reminder shows non-blocking warning for todo task, but NOT for done task
+    const pastIso = localDateTimeToUtcIso("2026-12-06", "09:00")!;
+    const pastTodoHtml = renderToStaticMarkup(
+      createElement(TaskDetailStrip, {
+        task: makeTask("bl41_past_todo", {
+          dueDate: "2026-12-07",
+          reminderAt: pastIso,
+          status: "todo",
+        }),
+        onClose: () => {},
+      })
+    );
+    expect(pastTodoHtml).toContain("Mốc nhắc đã qua");
+
+    const pastDoneHtml = renderToStaticMarkup(
+      createElement(TaskDetailStrip, {
+        task: makeTask("bl41_past_done", {
+          dueDate: "2026-12-07",
+          reminderAt: pastIso,
+          status: "done",
+        }),
+        onClose: () => {},
+      })
+    );
+    expect(pastDoneHtml).not.toContain("Mốc nhắc đã qua");
+  });
+
+  it("guards 'Trước 1 ngày' preset in ReminderDateTimeFields when dueDate is today", () => {
+    const refNow = new Date(2026, 11, 7, 10, 0, 0, 0);
+
+    // dueDate === today & reminderDate === today -> hide 'Trước 1 ngày' (avoid yesterday past trap)
+    const todayHtml = renderToStaticMarkup(
+      createElement(ReminderDateTimeFields, {
+        enabled: true,
+        reminderDate: "2026-12-07",
+        reminderTime: "15:00",
+        dueDate: "2026-12-07",
+        today: "2026-12-07",
+        now: refNow,
+        onToggle: () => {},
+        onChangeDate: () => {},
+        onChangeTime: () => {},
+      })
+    );
+    expect(todayHtml).toContain("Cùng ngày");
+    expect(todayHtml).not.toContain("Trước 1 ngày");
+
+    // dueDate > today -> show 'Trước 1 ngày'
+    const tomorrowHtml = renderToStaticMarkup(
+      createElement(ReminderDateTimeFields, {
+        enabled: true,
+        reminderDate: "2026-12-08",
+        reminderTime: "09:00",
+        dueDate: "2026-12-08",
+        today: "2026-12-07",
+        now: refNow,
+        onToggle: () => {},
+        onChangeDate: () => {},
+        onChangeTime: () => {},
+      })
+    );
+    expect(tomorrowHtml).toContain("Cùng ngày");
+    expect(tomorrowHtml).toContain("Trước 1 ngày");
+
+    // Existing past reminderDate === prevDay still shows active 'Trước 1 ngày'
+    const existingPastHtml = renderToStaticMarkup(
+      createElement(ReminderDateTimeFields, {
+        enabled: true,
+        reminderDate: "2026-12-06",
+        reminderTime: "09:00",
+        dueDate: "2026-12-07",
+        today: "2026-12-07",
+        now: refNow,
+        onToggle: () => {},
+        onChangeDate: () => {},
+        onChangeTime: () => {},
+      })
+    );
+    expect(existingPastHtml).toContain("Trước 1 ngày");
+    expect(existingPastHtml).toContain("Mốc nhắc đã qua");
+  });
+
+  it("renders both dueTime and full date+time reminder badge on TaskRow without hiding dueTime", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 7, 10, 0, 0, 0));
+
+    const remDec16 = localDateTimeToUtcIso("2026-12-16", "09:00")!;
+    const bothHtml = renderToStaticMarkup(
+      createElement(TaskRow, {
+        task: makeTask("tr_both", {
+          title: "Nộp báo cáo cuối kỳ",
+          dueDate: "2026-12-17",
+          dueTime: "18:15",
+          reminderAt: remDec16,
+        }),
+        showDate: true,
+        onToggle: () => {},
+        onSelect: () => {},
+      })
+    );
+    expect(bothHtml).toContain("17/12");
+    expect(bothHtml).toContain("18:15");
+    expect(bothHtml).toContain("16/12 · 09:00");
+    expect(bothHtml).toContain('title="Nhắc hẹn: T4, 16/12/2026 · 09:00"');
+    expect(bothHtml).toContain("items-start");
+
+    // Same-day reminder shows "Hôm nay · HH:MM"
+    const sameDayHtml = renderToStaticMarkup(
+      createElement(TaskRow, {
+        task: makeTask("tr_today", {
+          title: "Gọi điện",
+          dueDate: "2026-12-07",
+          reminderAt: localDateTimeToUtcIso("2026-12-07", "14:30")!,
+        }),
+        onToggle: () => {},
+        onSelect: () => {},
+      })
+    );
+    expect(sameDayHtml).toContain("Hôm nay · 14:30");
+
+    // Undated task with reminder still shows full date+time
+    const undatedHtml = renderToStaticMarkup(
+      createElement(TaskRow, {
+        task: makeTask("tr_undated", {
+          title: "Nhắc không hạn",
+          reminderAt: remDec16,
+        }),
+        onToggle: () => {},
+        onSelect: () => {},
+      })
+    );
+    expect(undatedHtml).toContain("16/12 · 09:00");
+
+    // Title-only task keeps single-line centered alignment with no empty metadata bar
+    const plainHtml = renderToStaticMarkup(
+      createElement(TaskRow, {
+        task: makeTask("tr_plain", { title: "Mua cà phê" }),
+        onToggle: () => {},
+        onSelect: () => {},
+      })
+    );
+    expect(plainHtml).toContain("items-center");
+    expect(plainHtml).not.toContain("mt-1 flex flex-wrap");
+  });
+
+  it("renders both reminder date and time inputs when enabled in quick-create forms", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 7, 10, 0, 0, 0));
+
+    const agendaHtml = renderToStaticMarkup(
+      createElement(CalendarDayAgenda, {
+        calendarDate: "2026-12-17",
+        newTitle: "",
+        reminderEnabled: true,
+        reminderDate: "2026-12-16",
+        reminderTime: "09:00",
+        submitting: false,
+        dayTasks: [],
+        selectedTaskId: null,
+        pages: {},
+        onChangeTitle: () => {},
+        onToggleReminder: () => {},
+        onChangeReminderDate: () => {},
+        onChangeReminderTime: () => {},
+        onQuickAdd: () => {},
+        onToggleTask: () => {},
+        onSelectTask: () => {},
+        onOpenPage: () => {},
+        onRescheduleTask: () => {},
+      })
+    );
+    expect(agendaHtml).toContain('aria-label="Ngày nhắc hẹn"');
+    expect(agendaHtml).toContain('value="2026-12-16"');
+    expect(agendaHtml).toContain('aria-label="Giờ nhắc hẹn"');
+    expect(agendaHtml).toContain("Trước 1 ngày");
+
+    const todayHtml = renderToStaticMarkup(
+      createElement(TodayView, { initialReminderEnabled: true })
+    );
+    expect(todayHtml).toContain('aria-label="Ngày nhắc hẹn"');
+    expect(todayHtml).toContain('aria-label="Giờ nhắc hẹn"');
+    expect(todayHtml).toContain("w-full basis-full");
+    expect(todayHtml.indexOf('aria-label="Gắn với trang"')).toBeLessThan(
+      todayHtml.indexOf('aria-label="Ngày nhắc hẹn"')
+    );
+
+    const pageHtml = renderToStaticMarkup(
+      createElement(PageTasksSection, {
+        pageId: "p1",
+        initialAddOpen: true,
+        initialReminderEnabled: true,
+      })
+    );
+    expect(pageHtml).toContain('aria-label="Ngày nhắc hẹn"');
+    expect(pageHtml).toContain('aria-label="Giờ nhắc hẹn"');
+  });
+
+  it("preserves leadDays offset in buildCalendarReschedulePatch across drag/reschedule", () => {
+    // 1-day-early reminder: 17/12 (rem 16/12 09:00) -> 20/12 => rem 19/12 09:00
+    const earlyTask = makeTask("res_1", {
+      dueDate: "2026-12-17",
+      reminderAt: localDateTimeToUtcIso("2026-12-16", "09:00")!,
+    });
+    expect(buildCalendarReschedulePatch(earlyTask, "2026-12-20")).toEqual({
+      dueDate: "2026-12-20",
+      reminderAt: localDateTimeToUtcIso("2026-12-19", "09:00"),
+    });
+
+    // 3-day-early reminder across year boundary: 2027-01-02 -> 2026-12-30
+    const crossYearTask = makeTask("res_yr", {
+      dueDate: "2026-12-17",
+      reminderAt: localDateTimeToUtcIso("2026-12-14", "08:30")!,
+    });
+    expect(buildCalendarReschedulePatch(crossYearTask, "2027-01-02")).toEqual({
+      dueDate: "2027-01-02",
+      reminderAt: localDateTimeToUtcIso("2026-12-30", "08:30"),
+    });
+
+    // Post-due reminder (negative leadDays = -1): 17/12 (rem 18/12 10:00) -> 20/12 => 21/12 10:00
+    const postDueTask = makeTask("res_post", {
+      dueDate: "2026-12-17",
+      reminderAt: localDateTimeToUtcIso("2026-12-18", "10:00")!,
+    });
+    expect(buildCalendarReschedulePatch(postDueTask, "2026-12-20")).toEqual({
+      dueDate: "2026-12-20",
+      reminderAt: localDateTimeToUtcIso("2026-12-21", "10:00"),
+    });
+
+    // Undated task rescheduled to a specific day moves reminder to targetYmd keeping local HH:MM
+    const undatedTask = makeTask("res_undated", {
+      reminderAt: localDateTimeToUtcIso("2026-12-16", "14:00")!,
+    });
+    expect(buildCalendarReschedulePatch(undatedTask, "2026-12-22")).toEqual({
+      dueDate: "2026-12-22",
+      reminderAt: localDateTimeToUtcIso("2026-12-22", "14:00"),
+    });
+  });
+});
+
+describe("BL-40 virtual recurring occurrences UI in CalendarView, CalendarDayAgenda, TaskRow & TaskDetailStrip", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("renders dashed non-draggable virtual pills on Month/Week views while keeping amber overdue dot real-only", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 7, 10, 0, 0, 0)); // Mon 2026-12-07
+
+    const recurring = makeTask("rec_daily", {
+      title: "Đọc paper tối",
+      dueDate: "2026-12-06", // Overdue yesterday
+      dueTime: "20:00",
+      repeat: "daily",
+    });
+
+    useWorkspaceView.setState({
+      view: "calendar",
+      calendarDate: "2026-12-09",
+    });
+    useTasks.setState({ tasks: [recurring] });
+
+    const monthHtml = renderToStaticMarkup(createElement(CalendarView));
+    // Real overdue cell (Dec 6) gets amber dot; future virtual days get soft virtual dot (NOT amber)
+    expect((monthHtml.match(/aria-label="Có việc quá hạn"/g) ?? []).length).toBe(1);
+    expect(monthHtml).toContain('aria-label="Có kỳ lặp dự kiến"');
+    expect(monthHtml).toContain('data-virtual-occurrence="true"');
+    expect(monthHtml).toContain('draggable="false"');
+    expect(monthHtml).toContain('title="Kỳ lặp dự kiến — bấm để xem việc gốc"');
+    expect(monthHtml).toContain("border-dashed");
+    expect(monthHtml).not.toContain("indigo-");
+    expect(monthHtml).not.toContain("shadow-soft");
+    expect(monthHtml).not.toContain("backdrop-blur");
+
+    // Selected future day (2026-12-09) in Agenda renders virtual row WITHOUT completion checkbox
+    expect(monthHtml).toContain("Lặp dự kiến");
+    expect(monthHtml).toContain("Kỳ gốc: 06/12");
+    expect(monthHtml).not.toContain('role="checkbox"');
+
+    // Week view also projects virtual pills
+    const weekHtml = renderToStaticMarkup(
+      createElement(CalendarView, { initialMode: "week" })
+    );
+    expect(weekHtml).toContain('data-virtual-occurrence="true"');
+    expect(weekHtml).toContain('draggable="false"');
+    expect(weekHtml).toContain("border-dashed");
+
+    // Selecting the virtual occurrence opens source TaskDetailStrip with responsive notice + jump button
+    const selectedHtml = renderToStaticMarkup(
+      createElement(CalendarView, { initialSelectedTaskId: "rec_daily" })
+    );
+    expect(selectedHtml).toContain(
+      "Kỳ lặp dự kiến — chỉnh sửa sẽ áp dụng cho chuỗi lặp gốc."
+    );
+    expect(selectedHtml).toContain("Về kỳ hiện tại (06/12)");
+    expect(selectedHtml).toContain("flex-col gap-1.5");
+  });
+
+  it("renders virtual TaskRow cleanly with optional onToggle and hides quick reschedule button", () => {
+    const recurring = makeTask("vr_1", {
+      title: "Chạy bộ sáng",
+      dueDate: "2026-12-07",
+      dueTime: "06:30",
+      reminderAt: localDateTimeToUtcIso("2026-12-07", "06:15")!,
+      repeat: "daily",
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(TaskRow, {
+        task: recurring,
+        isVirtual: true,
+        onSelect: () => {},
+        onReschedule: () => {},
+      })
+    );
+
+    expect(html).toContain('data-virtual-occurrence="true"');
+    expect(html).toContain("Lặp dự kiến");
+    expect(html).toContain("Kỳ gốc: 07/12");
+    expect(html).toContain("06:30");
+    expect(html).toContain("Hằng ngày");
+    expect(html).not.toContain('role="checkbox"');
+    expect(html).not.toContain("Dời lịch Chạy bộ sáng");
+    expect(html).not.toContain("06:15"); // Stale source-date reminder hidden on virtual row
   });
 });

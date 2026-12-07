@@ -15,6 +15,7 @@ import {
   type TaskPlanProposalItem,
 } from "../components/tasks/TaskPlanProposalCard";
 import type { PageMeta } from "../lib/pages/types";
+import { localDateTimeToUtcIso } from "../lib/tasks/selectors";
 import { resetMizeClient, setMizeClient, tauriClient } from "../src/client";
 import type { ChatToolInvocation, TaskItem } from "../src/client/MizeClient";
 import { useChatRuntime } from "../store/useChatRuntime";
@@ -619,5 +620,89 @@ describe("TaskPlanProposalCard & batch apply/undo helpers", () => {
     expect(planRecords[0]?.spawnedTaskId).toBe("plan_rec_spawned");
     expect(await undoAppliedTaskPlan(planRecords, batchApi)).toBe(true);
     expect(deleteTask).toHaveBeenCalledWith("plan_rec_spawned");
+  });
+});
+
+describe("ChatTaskCard & TaskPlanProposalCard reminder date+time rendering (BL-41)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("renders full date+time and tooltip on reminder chips when reminder date differs from dueDate", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 7, 10, 0, 0, 0));
+
+    const remIso = localDateTimeToUtcIso("2026-12-16", "09:00")!;
+    const pages = { p1: makePage("p1", "Báo cáo cuối năm") };
+
+    const taskCardInv: ChatToolInvocation = {
+      state: "result",
+      step: 0,
+      toolCallId: "bl41_card",
+      toolName: "createTask",
+      args: {},
+      result: {
+        action: "create",
+        task: makeTask("t_bl41", {
+          title: "Nộp báo cáo",
+          dueDate: "2026-12-17",
+          dueTime: "18:15",
+          reminderAt: remIso,
+          pageId: "p1",
+        }),
+      },
+    };
+    const cardHtml = renderToStaticMarkup(
+      createElement(ChatTaskCard, {
+        invocation: taskCardInv,
+        pages,
+        undone: false,
+        busy: false,
+        onOpenTask: () => {},
+        onOpenPage: () => {},
+        onUndo: () => {},
+      })
+    );
+    expect(cardHtml).toContain("17/12 · 18:15");
+    expect(cardHtml).toContain("Nhắc 16/12 · 09:00");
+    expect(cardHtml).toContain('title="Nhắc hẹn: T4, 16/12/2026 · 09:00"');
+
+    const proposalInv: ChatToolInvocation = {
+      state: "result",
+      step: 0,
+      toolCallId: "bl41_plan",
+      toolName: "proposeTaskPlan",
+      args: {},
+      result: {
+        proposal: true,
+        kind: "taskPlan",
+        summary: "Lên lịch nhắc trước hạn",
+        items: [
+          {
+            itemId: "p_0",
+            op: "create",
+            title: "Chuẩn bị slide",
+            dueDate: "2026-12-17",
+            dueTime: "18:15",
+            reminderAt: remIso,
+          },
+        ],
+      },
+    };
+    const planHtml = renderToStaticMarkup(
+      createElement(TaskPlanProposalCard, {
+        invocation: proposalInv,
+        pages,
+        busy: false,
+        onAccept: () => {},
+        onReject: () => {},
+        onUndo: () => {},
+        onOpenTask: () => {},
+        onOpenPage: () => {},
+      })
+    );
+    expect(planHtml).toContain("17/12 · 18:15");
+    expect(planHtml).toContain("Nhắc 16/12 · 09:00");
+    expect(planHtml).toContain('title="Nhắc hẹn: T4, 16/12/2026 · 09:00"');
   });
 });

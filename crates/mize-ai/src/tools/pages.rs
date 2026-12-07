@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{json, Value};
 
 use mize_domain::templates::find_builtin_template;
-use mize_domain::text::{extract_links, fold_vi, page_folder};
+use mize_domain::text::{extract_image_refs, extract_links, fold_vi, page_folder};
 use mize_domain::{AiWorkspacePort, CreateFromTemplateInput, PageMeta, TemplateSourceKind};
 
 use crate::prompt::ResolvedTimeContext;
@@ -112,6 +112,10 @@ pub(super) async fn exec_update_content(
         .get("allowDropCards")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let allow_drop_assets = args
+        .get("allowDropAssets")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     let detail = match app.get_page(page_id).await {
         Ok(Some(d)) => d,
@@ -143,6 +147,28 @@ pub(super) async fn exec_update_content(
         });
     }
 
+    // BL-38: never silently drop embedded ./assets/... image references.
+    let next_assets: HashSet<String> = extract_image_refs(new_body)
+        .into_iter()
+        .map(|img| img.file_name)
+        .collect();
+    let mut dropped_assets_seen = HashSet::new();
+    let mut dropped_assets = Vec::new();
+    for img in extract_image_refs(&detail.body) {
+        if !next_assets.contains(&img.file_name)
+            && dropped_assets_seen.insert(img.file_name.clone())
+        {
+            dropped_assets.push(img.rel_path);
+        }
+    }
+    if !dropped_assets.is_empty() && !allow_drop_assets {
+        return json!({
+            "error": "would drop page assets",
+            "droppedAssets": dropped_assets,
+            "hint": "Giữ nguyên các ảnh ./assets/... đang nhúng, hoặc truyền allowDropAssets:true nếu user yêu cầu gỡ/xóa ảnh.",
+        });
+    }
+
     if review_edits_before_apply {
         return json!({
             "proposal": true,
@@ -153,6 +179,7 @@ pub(super) async fn exec_update_content(
             "prevBody": detail.body,
             "newBody": new_body,
             "allowDropCards": allow_drop_cards,
+            "allowDropAssets": allow_drop_assets,
         });
     }
 
