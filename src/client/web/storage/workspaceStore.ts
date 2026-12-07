@@ -24,7 +24,7 @@ import {
   type MainFrontmatter,
   type TaskFrontmatter,
 } from "../domain/frontmatter";
-import { gitBlobSha1, isSyncedRelPath } from "../domain/gitSha";
+import { gitBlobSha1, isMediaAssetRelPath, isSyncedRelPath } from "../domain/gitSha";
 import { searchWorkspaceContent, type SearchablePageDoc } from "../domain/search";
 import {
   BUILTIN_TEMPLATES,
@@ -259,23 +259,39 @@ export function createWorkspaceStore(kv: WebKVStore, initialRepoKey: string): Wo
     };
   }
 
-  async function moveFolderFiles(oldPrefix: string, newPrefix: string): Promise<void> {
+  async function moveFolderFiles(
+    oldPrefix: string,
+    newPrefix: string,
+    opts?: { migrateLazyMediaBaselines?: boolean }
+  ): Promise<void> {
     const files = await listSyncedFiles();
+    const movedLocalPaths = new Set<string>();
     for (const f of files) {
       if (f.relPath.startsWith(oldPrefix)) {
+        movedLocalPaths.add(f.relPath);
         const suffix = f.relPath.slice(oldPrefix.length);
         await putFile(`${newPrefix}${suffix}`, f.bytes, f.sha1);
         await deleteFile(f.relPath);
       }
     }
-    const baselines = await kv.listByPrefix<SyncBaselineRecord>("baselines", prefix());
-    for (const row of baselines) {
-      const b = row.value;
-      if (b.relPath.startsWith(oldPrefix)) {
-        const suffix = b.relPath.slice(oldPrefix.length);
-        const nextRelPath = `${newPrefix}${suffix}`;
-        await kv.put("baselines", fileKey(nextRelPath), { ...b, relPath: nextRelPath });
-        await kv.delete("baselines", fileKey(b.relPath));
+    // Never mutate baselines for main.md or locally stored files: baselines represent the
+    // last-synced GitHub state so 3-way reconciliation pushes DELETE oldPrefix + UPSERT newPrefix.
+    // On folder rename, migrate only un-downloaded lazy remote media baselines so listPageAssets
+    // retains visibility of remote-only assets.
+    if (opts?.migrateLazyMediaBaselines) {
+      const baselines = await kv.listByPrefix<SyncBaselineRecord>("baselines", prefix());
+      for (const row of baselines) {
+        const b = row.value;
+        if (
+          b.relPath.startsWith(oldPrefix) &&
+          isMediaAssetRelPath(b.relPath) &&
+          !movedLocalPaths.has(b.relPath)
+        ) {
+          const suffix = b.relPath.slice(oldPrefix.length);
+          const nextRelPath = `${newPrefix}${suffix}`;
+          await kv.put("baselines", fileKey(nextRelPath), { ...b, relPath: nextRelPath });
+          await kv.delete("baselines", fileKey(b.relPath));
+        }
       }
     }
   }
@@ -433,7 +449,9 @@ export function createWorkspaceStore(kv: WebKVStore, initialRepoKey: string): Wo
     if (patch.renameFolder) {
       const candidate = pageFolder(nextTitle, id);
       if (candidate !== targetFolder) {
-        await moveFolderFiles(`pages/${targetFolder}/`, `pages/${candidate}/`);
+        await moveFolderFiles(`pages/${targetFolder}/`, `pages/${candidate}/`, {
+          migrateLazyMediaBaselines: true,
+        });
         targetFolder = candidate;
       }
     }

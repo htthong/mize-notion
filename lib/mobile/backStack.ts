@@ -148,32 +148,47 @@ export interface BackDispatchOptions {
   dismissKeyboard?: boolean;
 }
 
+export function hasActiveBackOverlay(): boolean {
+  return entries.some((entry) => entry.priority > BACK_PRIORITY.NAVIGATION);
+}
+
 /**
- * Runs registered back handlers from highest priority (and newest within equal priority) downward.
- * Returns `true` when Mize consumed the Back press, or `false` when the OS should exit/minimize.
+ * Runs registered back handlers from highest priority (and newest within equal priority) downward
+ * without invoking root double-back exit handling.
+ * Returns `true` when any overlay, focused keyboard, or navigation layer consumed Back.
  */
-export function dispatchAndroidBack(options: BackDispatchOptions = {}): boolean {
-  const ordered = [...entries].sort((a, b) =>
-    b.priority !== a.priority ? b.priority - a.priority : b.id - a.id
-  );
+export function dispatchBackLayer(
+  options: Pick<BackDispatchOptions, "dismissKeyboard"> = {}
+): boolean {
+  const ordered = orderedEntries(entries);
 
   for (const entry of ordered) {
     if (entry.priority > BACK_PRIORITY.KEYBOARD && entry.handler()) {
-      lastRootBackMs = 0;
       return true;
     }
   }
 
   if (options.dismissKeyboard !== false && dismissFocusedKeyboard()) {
-    lastRootBackMs = 0;
     return true;
   }
 
   for (const entry of ordered) {
     if (entry.priority <= BACK_PRIORITY.KEYBOARD && entry.handler()) {
-      lastRootBackMs = 0;
       return true;
     }
+  }
+
+  return false;
+}
+
+/**
+ * Runs registered back handlers from highest priority (and newest within equal priority) downward.
+ * Returns `true` when Mize consumed the Back press, or `false` when the OS should exit/minimize.
+ */
+export function dispatchAndroidBack(options: BackDispatchOptions = {}): boolean {
+  if (dispatchBackLayer({ dismissKeyboard: options.dismissKeyboard })) {
+    lastRootBackMs = 0;
+    return true;
   }
 
   const now = options.nowMs ?? Date.now();

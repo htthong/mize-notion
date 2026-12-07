@@ -72,6 +72,7 @@ export function ShellOverlays({
   const { pref: themePref, effective: effectiveTheme, setPref: setThemePref } = useTheme();
   const historyPageId = useSync((s) => s.historyPageId);
   const closePageHistory = useSync((s) => s.closePageHistory);
+  const currentPageId = usePages((s) => s.currentId);
   const historyPageTitle = usePages((s) =>
     historyPageId ? s.pages[historyPageId]?.title : undefined
   );
@@ -124,6 +125,17 @@ export function ShellOverlays({
                       "region",
                       rightOpen || (viewport === "mobile" && mobileTab === "ai")
                     );
+                }
+              : undefined
+          }
+          onDeleteCurrentPage={
+            workspaceView === "page" && hasCurrentPage && currentPageId
+              ? () => {
+                  window.dispatchEvent(
+                    new CustomEvent("mize:request-delete-page", {
+                      detail: { pageId: currentPageId },
+                    })
+                  );
                 }
               : undefined
           }

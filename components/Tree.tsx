@@ -223,9 +223,13 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
     setSoftDeleteTarget(null);
     setOpError(null);
     try {
+      window.dispatchEvent(new CustomEvent("mize:page-deleting", { detail: { pageId: page.id } }));
       await getMizeClient().deletePage(page.id);
-      if (currentId === page.id) select(null);
+      usePages.getState().removeFromHistory(page.id);
+      if (currentId === page.id) select(null, { recordHistory: false });
       await refresh(debouncedQ);
+      void useSync.getState().refresh();
+      setNotice(`Đã chuyển “${page.title}” vào Thùng rác`);
     } catch (e) {
       setOpError((e as Error).message);
     }
@@ -323,12 +327,15 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
   const confirmEmpty = async () => {
     if (!emptyTarget || !understood) return;
     const id = emptyTarget.id;
+    const title = emptyTarget.title || id;
     setEmptyTarget(null);
     setUnderstood(false);
     setOpError(null);
     try {
       await getMizeClient().deletePage(id, true);
       await refresh(debouncedQ);
+      void useSync.getState().refresh();
+      setNotice(`Đã xóa vĩnh viễn “${title}”`);
     } catch (e) {
       setOpError((e as Error).message);
     }

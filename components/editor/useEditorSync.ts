@@ -327,10 +327,30 @@ export function useEditorSync({
   const saveRef = useRef(saveNow);
   saveRef.current = saveNow;
 
+  const cancelPendingSave = useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    dirtyRef.current = false;
+    savePendingRef.current = false;
+    suppressSaveForApplyRef.current = true;
+  }, []);
+
+  const resumeSave = useCallback(() => {
+    suppressSaveForApplyRef.current = false;
+  }, []);
+
   useEffect(() => {
     const onSaveNow = () => {
       if (suppressSaveForApplyRef.current) return;
       void triggerSaveAndSync(() => saveRef.current());
+    };
+    const onPageDeleting = (e: Event) => {
+      const targetId = (e as CustomEvent<{ pageId?: string }>).detail?.pageId;
+      if (targetId && targetId === pageIdRef.current) {
+        cancelPendingSave();
+      }
     };
     const onUnloadFlush = () => {
       if (dirtyRef.current && pageIdRef.current && !suppressSaveForApplyRef.current) {
@@ -338,14 +358,16 @@ export function useEditorSync({
       }
     };
     window.addEventListener("mize:save-now", onSaveNow);
+    window.addEventListener("mize:page-deleting", onPageDeleting);
     window.addEventListener("pagehide", onUnloadFlush);
     window.addEventListener("beforeunload", onUnloadFlush);
     return () => {
       window.removeEventListener("mize:save-now", onSaveNow);
+      window.removeEventListener("mize:page-deleting", onPageDeleting);
       window.removeEventListener("pagehide", onUnloadFlush);
       window.removeEventListener("beforeunload", onUnloadFlush);
     };
-  }, []);
+  }, [cancelPendingSave]);
 
   const scheduleSave = useCallback(() => {
     dirtyRef.current = true;
@@ -804,6 +826,8 @@ export function useEditorSync({
     applyingTemplate,
     serializeDoc,
     saveNow,
+    cancelPendingSave,
+    resumeSave,
     scheduleSave,
     reloadFromDisk,
     applyPendingAi,

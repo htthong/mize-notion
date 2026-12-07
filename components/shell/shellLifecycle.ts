@@ -3,12 +3,23 @@
 import {
   BACK_PRIORITY,
   ESCAPE_PRIORITY,
+  dispatchBackLayer,
+  hasActiveBackOverlay,
   highestEscapePriority,
   installAndroidBackBridge,
   registerBackHandler,
   registerEscapeHandler,
 } from "@/lib/mobile/backStack";
-export { ESCAPE_PRIORITY, highestEscapePriority, registerEscapeHandler };
+import {
+  installWebHistoryBackBridge,
+  type WebBackBridgeHandle,
+} from "@/lib/mobile/webBackNavigation";
+export {
+  ESCAPE_PRIORITY,
+  hasActiveBackOverlay,
+  highestEscapePriority,
+  registerEscapeHandler,
+};
 import {
   getMizeClient,
   getPlatformCapabilities,
@@ -369,27 +380,63 @@ export function subscribeShellRuntimeEvents(
   };
 }
 
+let activeWebBackBridge: WebBackBridgeHandle | null = null;
+
+export function triggerInAppBack(): boolean {
+  if (activeWebBackBridge) {
+    return activeWebBackBridge.triggerInAppBack();
+  }
+  return dispatchBackLayer({ dismissKeyboard: true });
+}
+
 export function bindShellBackNavigation(opts: {
   closeModalsIfOpen: () => boolean;
   navigateBackToTree: () => boolean;
 }): () => void {
   let hintTimer: ReturnType<typeof setTimeout> | null = null;
+  const showExitHint = () => {
+    useMobileIntent.getState().setBackExitHintVisible(true);
+    if (hintTimer) clearTimeout(hintTimer);
+    hintTimer = setTimeout(() => {
+      hintTimer = null;
+      useMobileIntent.getState().setBackExitHintVisible(false);
+    }, 2000);
+  };
+  const clearExitHint = () => {
+    if (hintTimer) {
+      clearTimeout(hintTimer);
+      hintTimer = null;
+    }
+    useMobileIntent.getState().setBackExitHintVisible(false);
+  };
+
   const unregModal = registerBackHandler(BACK_PRIORITY.MODAL, opts.closeModalsIfOpen);
   const unregNav = registerBackHandler(BACK_PRIORITY.NAVIGATION, opts.navigateBackToTree);
   const unregBridge = installAndroidBackBridge({
-    onExitHint: () => {
-      useMobileIntent.getState().setBackExitHintVisible(true);
-      if (hintTimer) clearTimeout(hintTimer);
-      hintTimer = setTimeout(() => {
-        useMobileIntent.getState().setBackExitHintVisible(false);
-      }, 2000);
-    },
+    onExitHint: showExitHint,
   });
+
+  let webBridge: WebBackBridgeHandle | null = null;
+  if (getPlatformCapabilities().isWeb) {
+    webBridge = installWebHistoryBackBridge({
+      dispatchLayer: () => dispatchBackLayer({ dismissKeyboard: true }),
+      onExitHint: showExitHint,
+      onClearExitHint: clearExitHint,
+    });
+    activeWebBackBridge = webBridge;
+  }
+
   return () => {
     unregModal();
     unregNav();
     unregBridge();
-    if (hintTimer) clearTimeout(hintTimer);
+    if (webBridge) {
+      webBridge.dispose();
+      if (activeWebBackBridge === webBridge) {
+        activeWebBackBridge = null;
+      }
+    }
+    clearExitHint();
   };
 }
 

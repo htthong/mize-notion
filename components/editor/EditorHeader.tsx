@@ -13,6 +13,7 @@ import {
   MoreHorizontal,
   MoveHorizontal,
   PanelLeft,
+  Trash2,
 } from "lucide-react";
 import {
   BACK_PRIORITY,
@@ -55,6 +56,7 @@ export function EditorHeader({
   onSetTocOpen,
   onCreateSubpage,
   onOpenTemplatePicker,
+  onDeletePage,
 }: {
   leftCollapsed: boolean;
   onOpenLeft?: () => void;
@@ -74,10 +76,12 @@ export function EditorHeader({
   onSetTocOpen: (updater: boolean | ((cur: boolean) => boolean)) => void;
   onCreateSubpage?: () => void;
   onOpenTemplatePicker?: () => void;
+  onDeletePage?: () => void;
 }) {
   const caps = getPlatformCapabilities();
   const dragAttr = !caps.isMobile ? { "data-tauri-drag-region": true as const } : {};
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [desktopMenuOpen, setDesktopMenuOpen] = useState(false);
   const [viewport, setViewport] = useState<ViewportKind>("desktop");
 
   useEffect(() => {
@@ -140,7 +144,21 @@ export function EditorHeader({
           },
         ]
       : []),
+    ...(onDeletePage
+      ? [
+          {
+            id: "delete-page",
+            label: "Xóa trang",
+            description: "Chuyển trang này vào Thùng rác",
+            danger: true,
+            icon: <Trash2 className="h-4 w-4" strokeWidth={1.75} />,
+            onSelect: onDeletePage,
+          },
+        ]
+      : []),
   ];
+
+  const hasDesktopMenu = Boolean(onCreateSubpage || onOpenTemplatePicker || onDeletePage);
 
   const statusText =
     saveStatus === "loading"
@@ -154,6 +172,30 @@ export function EditorHeader({
             : "Đã lưu";
 
   const tocRef = useRef<HTMLDivElement | null>(null);
+  const desktopMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!desktopMenuOpen) return;
+    const unregEsc = registerEscapeHandler(ESCAPE_PRIORITY.POPOVER, () => {
+      setDesktopMenuOpen(false);
+      return true;
+    });
+    const unregBack = registerBackHandler(BACK_PRIORITY.PALETTE, () => {
+      setDesktopMenuOpen(false);
+      return true;
+    });
+    const onMouseDown = (e: MouseEvent) => {
+      if (desktopMenuRef.current && !desktopMenuRef.current.contains(e.target as Node)) {
+        setDesktopMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    return () => {
+      unregEsc();
+      unregBack();
+      document.removeEventListener("mousedown", onMouseDown);
+    };
+  }, [desktopMenuOpen]);
 
   useEffect(() => {
     if (!tocOpen) return;
@@ -186,8 +228,8 @@ export function EditorHeader({
     >
       <button
         type="button"
-        onClick={() => window.dispatchEvent(new Event("mize:open-tree"))}
-        aria-label="Mở cây trang"
+        onClick={() => window.dispatchEvent(new Event("mize:navigate-back"))}
+        aria-label="Quay lại"
         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.06] md:hidden"
       >
         <ArrowLeft className="h-4 w-4" strokeWidth={1.85} />
@@ -368,6 +410,77 @@ export function EditorHeader({
                 ))}
               </div>
             </>
+          )}
+        </div>
+      )}
+      {hasDesktopMenu && (
+        <div ref={desktopMenuRef} className="relative hidden shrink-0 md:block">
+          <button
+            type="button"
+            data-testid="editor-desktop-menu-btn"
+            onClick={() => setDesktopMenuOpen((v) => !v)}
+            aria-haspopup="menu"
+            aria-expanded={desktopMenuOpen}
+            aria-label="Tùy chọn trang"
+            title="Tùy chọn trang"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-zinc-200/80 bg-white text-zinc-600 transition hover:bg-zinc-50 hover:text-zinc-900 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
+          >
+            <MoreHorizontal className="h-3.5 w-3.5" strokeWidth={1.85} />
+          </button>
+          {desktopMenuOpen && (
+            <div
+              role="menu"
+              aria-label="Tùy chọn trang"
+              className="absolute right-0 top-8 z-20 w-52 animate-pop-in overflow-hidden rounded-xl border border-zinc-200/90 bg-white p-1 shadow-popover dark:border-white/[0.1] dark:bg-[#1b1b1f]"
+            >
+              {onCreateSubpage && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setDesktopMenuOpen(false);
+                    onCreateSubpage();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+                >
+                  <FilePlus2 className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+                  <span>Tạo trang con</span>
+                </button>
+              )}
+              {onOpenTemplatePicker && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setDesktopMenuOpen(false);
+                    onOpenTemplatePicker();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+                >
+                  <LayoutTemplate className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+                  <span>Áp mẫu trang</span>
+                </button>
+              )}
+              {onDeletePage && (
+                <>
+                  {(onCreateSubpage || onOpenTemplatePicker) && (
+                    <div className="my-1 border-t border-zinc-100 dark:border-white/[0.06]" />
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setDesktopMenuOpen(false);
+                      onDeletePage();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-red-600 transition-colors hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    <span>Xóa trang</span>
+                  </button>
+                </>
+              )}
+            </div>
           )}
         </div>
       )}

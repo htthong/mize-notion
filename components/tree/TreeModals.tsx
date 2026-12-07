@@ -9,6 +9,7 @@ import {
   registerEscapeHandler,
 } from "@/lib/mobile/backStack";
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
+import { getPlatformCapabilities } from "@/src/client";
 import { PageIcon } from "../PageIcon";
 
 // Number of live pages transitively parented under a trashed id (they stay
@@ -190,6 +191,8 @@ export function EmptyConfirm({
   onConfirm: () => void;
 }) {
   useTreeModalDismiss(onCancel);
+  const isWeb = getPlatformCapabilities().isWeb;
+  const confirmLabel = isWeb ? "Tôi hiểu, xóa vĩnh viễn" : "Tôi hiểu, xóa hẳn khỏi đĩa";
 
   return (
     <div
@@ -208,7 +211,9 @@ export function EmptyConfirm({
           Xóa hẳn “{entry.title || entry.id}”?
         </p>
         <p id="empty-trash-desc" className="mt-1.5 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-          Trang này sẽ bị xóa khỏi đĩa, không thể khôi phục.{" "}
+          {isWeb
+            ? "Trang này sẽ bị xóa vĩnh viễn, không thể khôi phục."
+            : "Trang này sẽ bị xóa khỏi đĩa, không thể khôi phục."}{" "}
           {affected > 0
             ? `${affected} trang con/cháu đang mồ côi dưới nó sẽ ở lại gốc.`
             : "Không có trang con/cháu nào bị ảnh hưởng."}
@@ -218,9 +223,9 @@ export function EmptyConfirm({
             type="checkbox"
             checked={understood}
             onChange={(e) => onToggleUnderstood(e.target.checked)}
-            aria-label="Tôi hiểu, xóa hẳn khỏi đĩa"
+            aria-label={confirmLabel}
           />
-          Tôi hiểu, xóa hẳn khỏi đĩa
+          {confirmLabel}
         </label>
         <div className="mt-4 flex justify-end gap-2">
           <button

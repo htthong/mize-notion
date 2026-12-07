@@ -16,6 +16,7 @@ import { searchPages } from "@/lib/pages/selectors";
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
 import { todayYmd } from "@/lib/tasks/selectors";
 import { getMizeClient } from "@/src/client";
+import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
 import { useTasks } from "@/store/useTasks";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
@@ -65,6 +66,37 @@ export async function uploadEditorMediaFile(
   }
 }
 
+export async function executeSoftDeleteCurrentPage(opts: {
+  pageId: string;
+  cancelPendingSave: () => void;
+  restoreSaveOnError?: () => void;
+  deletePage: (id: string) => Promise<unknown>;
+  refreshPages: () => Promise<void>;
+  refreshSync: () => void;
+  onOpenTree: () => void;
+  onError: (message: string) => void;
+}): Promise<boolean> {
+  opts.cancelPendingSave();
+  try {
+    await opts.deletePage(opts.pageId);
+    const pagesStore = usePages.getState();
+    pagesStore.removeFromHistory(opts.pageId);
+    const prevId = pagesStore.goBack();
+    if (!prevId) {
+      pagesStore.select(null, { recordHistory: false });
+      opts.onOpenTree();
+    }
+    await opts.refreshPages();
+    opts.refreshSync();
+    return true;
+  } catch (err) {
+    opts.restoreSaveOnError?.();
+    const msg = err instanceof Error ? err.message : "Không thể xóa trang.";
+    opts.onError(msg);
+    return false;
+  }
+}
+
 export function useEditorActions({
   editor,
   pages,
@@ -83,6 +115,8 @@ export function useEditorActions({
   showInfo,
   serializeDoc,
   scheduleSave,
+  cancelPendingSave,
+  resumeSave,
 }: {
   editor: EditorInstance;
   pages: Record<string, PageMeta>;
@@ -106,6 +140,8 @@ export function useEditorActions({
   showInfo: (message: string) => void;
   serializeDoc: (ed: EditorInstance) => { body: string; cardIds: string[] };
   scheduleSave: () => void;
+  cancelPendingSave: () => void;
+  resumeSave: () => void;
 }) {
   const [cardDeleteTarget, setCardDeleteTarget] = useState<{
     blockId: string;
@@ -442,6 +478,30 @@ export function useEditorActions({
     }
   }, [pageIdRef, pages, refresh, showInfo, togglingNoSync]);
 
+  const deleteCurrentPage = useCallback(async () => {
+    const id = pageIdRef.current;
+    if (!id) return false;
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("mize:page-deleting", { detail: { pageId: id } }));
+    }
+    return executeSoftDeleteCurrentPage({
+      pageId: id,
+      cancelPendingSave,
+      restoreSaveOnError: resumeSave,
+      deletePage: (targetId) => getMizeClient().deletePage(targetId, false),
+      refreshPages: () => refresh(),
+      refreshSync: () => {
+        void useSync.getState().refresh();
+      },
+      onOpenTree: () => {
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new Event("mize:open-tree"));
+        }
+      },
+      onError: showInfo,
+    });
+  }, [cancelPendingSave, pageIdRef, refresh, resumeSave, showInfo]);
+
   return {
     cardDeleteTarget,
     setCardDeleteTarget,
@@ -458,5 +518,6 @@ export function useEditorActions({
     applyIcon,
     reparentTo,
     toggleNoSync,
+    deleteCurrentPage,
   };
 }

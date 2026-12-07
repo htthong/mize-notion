@@ -6,7 +6,7 @@ import { LEFT_DEFAULT, clampLeftWidth } from "@/lib/layout";
 import { readUiStorage, writeUiStorage } from "@/lib/ui-storage";
 import { getMizeClient, getPlatformCapabilities } from "@/src/client";
 import { useAiCapture } from "@/store/useAiCapture";
-import { usePages } from "@/store/usePages";
+import { hasValidBackHistory, usePages } from "@/store/usePages";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
 import type { SettingsTab } from "./SettingsDialog";
 import type { TemplatePickerRequest } from "./TemplatePickerModal";
@@ -22,6 +22,7 @@ import {
   buildShellEventHandlers,
   closeAiNotificationThreadDirect,
   detectViewport,
+  hasActiveBackOverlay,
   highestEscapePriority,
   initShellNotifications,
   initShellTasks,
@@ -31,6 +32,7 @@ import {
   shouldHideChatForCapture,
   subscribeShellRuntimeEvents,
   syncAiNotificationThreadOnOpen,
+  triggerInAppBack,
   useShellAiStatus,
   type MobileTab,
   type ViewportMode,
@@ -159,6 +161,12 @@ export function Shell({
         setDrawerOpen(true);
       }
     };
+    const onNavigateBack = () => {
+      if (useWorkspaceView.getState().view === "page" && usePages.getState().goBack()) {
+        return;
+      }
+      onOpenTree();
+    };
     const onOpenAiNotifications = () => {
       openAiNotificationThreadDirect();
       if (viewportRef.current === "mobile") {
@@ -172,6 +180,7 @@ export function Shell({
     window.addEventListener("mize:open-ai", onOpenAi);
     window.addEventListener("mize:open-main-view", onOpenMainView);
     window.addEventListener("mize:open-tree", onOpenTree);
+    window.addEventListener("mize:navigate-back", onNavigateBack);
     const unsubscribe = subscribeShellRuntimeEvents(
       getMizeClient(),
       onOpenAiNotifications,
@@ -224,11 +233,23 @@ export function Shell({
           setDrawerOpen(false);
           return true;
         }
-        if (viewportRef.current === "mobile" && mobileTabRef.current !== "tree") {
-          if (mobileTabRef.current === "ai") {
-            resetAiNotificationThreadOnClose();
+        const activeView = useWorkspaceView.getState().view;
+        if (viewportRef.current === "mobile") {
+          if (mobileTabRef.current === "page" && activeView === "page") {
+            if (usePages.getState().goBack()) {
+              return true;
+            }
           }
-          setMobileTab("tree");
+          if (mobileTabRef.current !== "tree") {
+            if (mobileTabRef.current === "ai") {
+              resetAiNotificationThreadOnClose();
+            }
+            setMobileTab("tree");
+            return true;
+          }
+          return false;
+        }
+        if (activeView === "page" && usePages.getState().goBack()) {
           return true;
         }
         return false;
@@ -239,6 +260,7 @@ export function Shell({
       window.removeEventListener("mize:open-ai", onOpenAi);
       window.removeEventListener("mize:open-main-view", onOpenMainView);
       window.removeEventListener("mize:open-tree", onOpenTree);
+      window.removeEventListener("mize:navigate-back", onNavigateBack);
       unsubscribe?.();
       unbindBack();
     };
@@ -567,6 +589,14 @@ export function Shell({
           edgeSwipeStartX.current = null;
           edgeSwipeStartY.current = null;
           if (dx >= 56 && dy < 48) {
+            const pageState = usePages.getState();
+            const canPopBack =
+              hasActiveBackOverlay() ||
+              (useWorkspaceView.getState().view === "page" &&
+                hasValidBackHistory(pageState.pages, pageState.currentId, pageState.history));
+            if (canPopBack && triggerInAppBack()) {
+              return;
+            }
             setDrawerOpen(true);
           }
         }}

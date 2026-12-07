@@ -14,7 +14,7 @@ import { isMediaAssetRelPath, isSyncedRelPath } from "../domain/gitSha";
 import { scanBytesForSecrets } from "../domain/secretScan";
 import { newShortId, pageFolder, taskFileName } from "../domain/text";
 import type { WebSettingsStore } from "../storage/settingsStore";
-import type { WorkspaceStore } from "../storage/workspaceStore";
+import type { StoredFileRecord, WorkspaceStore } from "../storage/workspaceStore";
 import type { GithubProxyApi, TreeUpdateSpec } from "./githubProxyApi";
 
 const MAX_BLOB_CONCURRENCY = 6;
@@ -75,9 +75,35 @@ export function createWebSyncEngine(deps: {
     return { repo: cfg.repo.trim(), branch: cfg.branch.trim() || "main", enabled: cfg.enabled };
   }
 
-  async function collectNoSyncPrefixes(): Promise<string[]> {
-    const index = await deps.store.listPages();
-    return index.pages.filter((p) => p.noSync).map((p) => `pages/${p.folder}/`);
+  function owningMainRelPath(relPath: string): string | null {
+    const segs = relPath.replace(/\\/g, "/").split("/");
+    if (segs.length >= 3 && (segs[0] === "pages" || segs[0] === ".trash") && segs[1]) {
+      return `${segs[0]}/${segs[1]}/main.md`;
+    }
+    return null;
+  }
+
+  async function collectNoSyncPrefixes(localFiles?: StoredFileRecord[]): Promise<string[]> {
+    const files = localFiles ?? (await deps.store.listSyncedFiles());
+    const prefixes: string[] = [];
+    for (const f of files) {
+      const segs = f.relPath.split("/");
+      if (
+        segs.length === 3 &&
+        (segs[0] === "pages" || segs[0] === ".trash") &&
+        segs[2] === "main.md"
+      ) {
+        try {
+          const parsed = parseMain(dec.decode(f.bytes));
+          if (parsed.meta.noSync) {
+            prefixes.push(`${segs[0]}/${segs[1]}/`);
+          }
+        } catch {
+          // Skip malformed markdown while collecting noSync folder prefixes.
+        }
+      }
+    }
+    return prefixes;
   }
 
   function isExcludedByNoSync(relPath: string, prefixes: string[]): boolean {
@@ -85,8 +111,8 @@ export function createWebSyncEngine(deps: {
   }
 
   async function computeDirtyPaths(): Promise<string[]> {
-    const noSyncPrefixes = await collectNoSyncPrefixes();
     const localFiles = await deps.store.listSyncedFiles();
+    const noSyncPrefixes = await collectNoSyncPrefixes(localFiles);
     const baselines = await deps.store.getBaselines();
     const localMap = new Map(localFiles.map((f) => [f.relPath, f]));
     const dirty: string[] = [];
@@ -99,8 +125,11 @@ export function createWebSyncEngine(deps: {
     baselines.forEach((base, relPath) => {
       if (isExcludedByNoSync(relPath, noSyncPrefixes)) return;
       if (isMediaAssetRelPath(relPath) && !localMap.has(relPath)) {
-        // Lazy un-downloaded remote media is not a local deletion.
-        return;
+        const ownerMain = owningMainRelPath(relPath);
+        if (ownerMain && localMap.has(ownerMain)) {
+          // Lazy un-downloaded remote media of an existing local folder is not a local deletion.
+          return;
+        }
       }
       if (!localMap.has(relPath) && base.baseSha) {
         dirty.push(relPath);
@@ -169,8 +198,8 @@ export function createWebSyncEngine(deps: {
           }
         }
 
-        const noSyncPrefixes = await collectNoSyncPrefixes();
         const localFiles = await deps.store.listSyncedFiles();
+        const noSyncPrefixes = await collectNoSyncPrefixes(localFiles);
         const localMap = new Map(localFiles.map((f) => [f.relPath, f]));
         const baselines = await deps.store.getBaselines();
         const allPaths = new Set<string>([
@@ -194,10 +223,15 @@ export function createWebSyncEngine(deps: {
           const remoteSha = remoteBlobs.get(relPath);
           const isMedia = isMediaAssetRelPath(relPath);
 
-          // Lazy media: remote asset exists but was never downloaded locally -> keep baseline only.
+          // Lazy media: remote asset exists but was never downloaded locally.
+          // Preserve baseline while the owning folder's main.md still exists locally (or on first discovery);
+          // if the owning folder was deleted/moved locally, fall through so 3-way reconciliation pushes deletion.
           if (isMedia && !local && remoteSha) {
-            await deps.store.putBaseline({ relPath, baseSha: remoteSha, remoteSha });
-            continue;
+            const ownerMain = owningMainRelPath(relPath);
+            if (!base || (ownerMain && localMap.has(ownerMain))) {
+              await deps.store.putBaseline({ relPath, baseSha: remoteSha, remoteSha });
+              continue;
+            }
           }
 
           const localSha = local?.sha1;
