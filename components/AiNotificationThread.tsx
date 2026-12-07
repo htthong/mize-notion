@@ -23,7 +23,8 @@ import {
 import { analyzeAssistantMessage, formatConfirmCard } from "@/lib/ai/chat-activity";
 import { loadSessionMessages } from "@/lib/ai/chat-history";
 import {
-  formatReminderLocalTime,
+  formatReminderLocalDateTime,
+  formatReminderLocalTooltip,
   resolveReminderTargetLabel,
 } from "@/lib/notifications/format";
 import { computeSnoozeIso, formatReminderRelative } from "@/lib/notifications/sound";
@@ -396,15 +397,19 @@ export function AiNotificationThread({
                 </p>
                 <div className="space-y-1 pt-1">
                   {scheduled.slice(0, 3).map((item) => {
-                    const localTime = formatReminderLocalTime(item.fireAt);
+                    const localDateTime = formatReminderLocalDateTime(item.fireAt);
+                    const tooltip = formatReminderLocalTooltip(item.fireAt);
                     const targetLabel = resolveReminderTargetLabel(item, pages, tasks);
                     return (
                       <div
                         key={item.id}
                         className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/70 bg-white px-2.5 py-1.5 text-[11.5px] dark:border-white/[0.07] dark:bg-white/[0.04]"
                       >
-                        <span className="min-w-0 truncate font-medium text-zinc-700 dark:text-zinc-200">
-                          {localTime ? `${localTime} · ` : ""}
+                        <span
+                          title={tooltip || undefined}
+                          className="min-w-0 truncate font-medium tabular-nums text-zinc-700 dark:text-zinc-200"
+                        >
+                          {localDateTime ? `${localDateTime} · ` : ""}
                           {item.title}
                         </span>
                         {targetLabel && (
@@ -426,7 +431,10 @@ export function AiNotificationThread({
         ) : (
           <div className="space-y-2.5" aria-label="Danh sách nhắc hẹn chưa đọc">
             {unread.map((rem) => {
-              const localTime = formatReminderLocalTime(rem.fireAt);
+              const localLabel = formatReminderLocalDateTime(rem.fireAt, undefined, {
+                alwaysShowDate: false,
+              });
+              const tooltip = formatReminderLocalTooltip(rem.fireAt);
               const relative = formatReminderRelative(rem.fireAt);
               const targetLabel = resolveReminderTargetLabel(rem, pages, tasks);
               const itemBusy = busyReminderId === rem.id || busyAll;
@@ -439,10 +447,13 @@ export function AiNotificationThread({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px]">
-                      {localTime && (
-                        <span className="inline-flex items-center gap-1 font-mono font-medium text-zinc-700 dark:text-zinc-200">
+                      {localLabel && (
+                        <span
+                          title={tooltip || undefined}
+                          className="inline-flex items-center gap-1 font-medium tabular-nums text-zinc-700 dark:text-zinc-200"
+                        >
                           <Clock className="h-3 w-3 text-red-500" strokeWidth={2} />
-                          {localTime}
+                          {localLabel}
                         </span>
                       )}
                       {relative && (
@@ -567,7 +578,8 @@ export function AiNotificationThread({
             {showHistory && (
               <div className="space-y-1.5">
                 {visibleHistory.map((rem) => {
-                  const localTime = formatReminderLocalTime(rem.fireAt);
+                  const localDateTime = formatReminderLocalDateTime(rem.fireAt);
+                  const tooltip = formatReminderLocalTooltip(rem.fireAt);
                   const relative = formatReminderRelative(rem.fireAt);
                   const targetLabel = resolveReminderTargetLabel(rem, pages, tasks);
                   const itemBusy = busyReminderId === rem.id || busyAll;
@@ -588,8 +600,13 @@ export function AiNotificationThread({
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[10.5px] text-zinc-500 dark:text-zinc-400">
                           <Check className="h-3 w-3 shrink-0 text-emerald-500" strokeWidth={2.2} />
-                          {localTime && (
-                            <span className="font-mono font-medium">{localTime}</span>
+                          {localDateTime && (
+                            <span
+                              title={tooltip || undefined}
+                              className="font-medium tabular-nums"
+                            >
+                              {localDateTime}
+                            </span>
                           )}
                           {relative && <span>· {relative}</span>}
                         </div>

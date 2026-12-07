@@ -5,10 +5,11 @@ import { Bell, CalendarDays, Check, Clock, FileText, Repeat } from "lucide-react
 import type { PageMeta } from "@/lib/pages/types";
 import {
   addDaysYmd,
+  formatReminderDateTimeLabel,
+  formatReminderTooltipLabel,
   formatShortDateLabel,
   formatTaskRepeatLabel,
   todayYmd,
-  utcIsoToLocalDateAndTime,
 } from "@/lib/tasks/selectors";
 import type { TaskItem } from "@/src/client/MizeClient";
 import { MobileActionSheet } from "../ui/MobileActionSheet";
@@ -51,14 +52,27 @@ export function TaskRow({
   const today = todayYmd();
   const tomorrow = addDaysYmd(today, 1);
   const nextWeek = addDaysYmd(today, 7);
-  const reminderLocal = task.reminderAt
-    ? utcIsoToLocalDateAndTime(task.reminderAt)
+  const reminderLabel = task.reminderAt
+    ? formatReminderDateTimeLabel(task.reminderAt, {
+        todayYmd: today,
+        alwaysShowDate: true,
+      }) || null
     : null;
-  const timeLabel = reminderLocal?.timeHm ?? task.dueTime ?? null;
+  const reminderTooltip = task.reminderAt
+    ? formatReminderTooltipLabel(task.reminderAt)
+    : "";
+  const dueTimeLabel = task.dueTime?.trim() || null;
   const isOverdue = !done && Boolean(task.dueDate && task.dueDate < today);
   const dateLabel =
     showDate && task.dueDate ? formatShortDateLabel(task.dueDate, today) : null;
   const repeatLabel = formatTaskRepeatLabel(task.repeat);
+  const hasMeta = Boolean(
+    dateLabel ||
+      dueTimeLabel ||
+      reminderLabel ||
+      repeatLabel ||
+      (pageMeta && task.pageId)
+  );
 
   return (
     <div
@@ -73,7 +87,9 @@ export function TaskRow({
           onSelect();
         }
       }}
-      className={`group flex min-h-[44px] w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left transition outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/20 dark:focus-visible:ring-white/25 sm:min-h-0 sm:gap-2.5 ${
+      className={`group flex min-h-[44px] w-full cursor-pointer ${
+        hasMeta ? "items-start" : "items-center"
+      } gap-2 rounded-lg px-2.5 py-2 text-left transition outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/20 dark:focus-visible:ring-white/25 sm:min-h-0 sm:gap-2.5 ${
         selected
           ? "bg-zinc-100/90 ring-1 ring-zinc-300/90 dark:bg-white/[0.08] dark:ring-white/[0.16]"
           : "hover:bg-zinc-50 dark:hover:bg-white/[0.04]"
@@ -88,7 +104,9 @@ export function TaskRow({
           e.stopPropagation();
           onToggle(!done);
         }}
-        className="-m-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-md sm:m-0 sm:h-4 sm:w-4"
+        className={`-m-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-md sm:m-0 sm:h-4 sm:w-4 ${
+          hasMeta ? "sm:mt-0.5" : ""
+        }`}
       >
         <span
           className={`flex h-4 w-4 items-center justify-center rounded border transition ${
@@ -101,88 +119,100 @@ export function TaskRow({
         </span>
       </button>
 
-      <span
-        title={task.title}
-        className={`min-w-0 flex-1 truncate text-[13.5px] ${
-          done
-            ? "line-through text-zinc-400 dark:text-zinc-500"
-            : "text-zinc-800 dark:text-zinc-100"
-        }`}
-      >
-        {task.title}
-      </span>
+      <div className="min-w-0 flex-1">
+        <span
+          title={task.title}
+          className={`block truncate text-[13.5px] leading-snug ${
+            done
+              ? "line-through text-zinc-400 dark:text-zinc-500"
+              : "text-zinc-800 dark:text-zinc-100"
+          }`}
+        >
+          {task.title}
+        </span>
 
-      <div className="flex shrink-0 items-center gap-1.5">
-        {pageMeta && task.pageId && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenPage?.(task.pageId!);
-            }}
-            title={`Mở trang ${pageMeta.title}`}
-            className="inline-flex max-w-[140px] items-center gap-1 rounded-md border border-zinc-200/80 bg-zinc-50 px-1.5 py-0.5 text-[11px] font-medium text-zinc-600 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:border-white/[0.18] dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
-          >
-            <FileText className="h-3 w-3 shrink-0 text-zinc-400" strokeWidth={1.75} />
-            <span className="truncate">{pageMeta.title}</span>
-          </button>
-        )}
-
-        {repeatLabel && (
-          <span
-            title={`Lặp lại: ${repeatLabel}`}
-            className="inline-flex items-center gap-0.5 rounded bg-zinc-100 px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-700 dark:bg-white/[0.08] dark:text-zinc-300"
-          >
-            <Repeat className="h-2.5 w-2.5 shrink-0" strokeWidth={1.9} />
-            <span>{repeatLabel}</span>
-          </span>
-        )}
-
-        {timeLabel && (
-          <span
-            title={task.reminderAt ? `Nhắc lúc ${timeLabel}` : `Giờ: ${timeLabel}`}
-            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${
-              task.reminderAt
-                ? "bg-amber-500/10 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
-                : "text-zinc-500 dark:text-zinc-400"
-            }`}
-          >
-            {task.reminderAt ? (
-              <Bell className="h-3 w-3 shrink-0" strokeWidth={1.75} />
-            ) : (
-              <Clock className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+        {hasMeta && (
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            {dateLabel && (
+              <span
+                className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                  isOverdue
+                    ? "bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300"
+                    : "text-zinc-500 dark:text-zinc-400"
+                }`}
+              >
+                {dateLabel}
+              </span>
             )}
-            <span>{timeLabel}</span>
-          </span>
-        )}
 
-        {dateLabel && (
-          <span
-            className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
-              isOverdue
-                ? "bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300"
-                : "text-zinc-500 dark:text-zinc-400"
-            }`}
-          >
-            {dateLabel}
-          </span>
-        )}
+            {dueTimeLabel && (
+              <span
+                title={`Giờ hạn: ${dueTimeLabel}`}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+              >
+                <Clock className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+                <span className="tabular-nums">{dueTimeLabel}</span>
+              </span>
+            )}
 
-        {onReschedule && !done && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setRescheduleOpen(true);
-            }}
-            aria-label={`Dời lịch ${task.title}`}
-            title="Dời lịch nhanh"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200 sm:hidden"
-          >
-            <CalendarDays className="h-3.5 w-3.5" strokeWidth={1.75} />
-          </button>
+            {reminderLabel && (
+              <span
+                title={
+                  reminderTooltip
+                    ? `Nhắc hẹn: ${reminderTooltip}`
+                    : `Nhắc hẹn: ${reminderLabel}`
+                }
+                className="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
+              >
+                <Bell className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+                <span className="tabular-nums">{reminderLabel}</span>
+              </span>
+            )}
+
+            {repeatLabel && (
+              <span
+                title={`Lặp lại: ${repeatLabel}`}
+                className="inline-flex items-center gap-0.5 rounded bg-zinc-100 px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-700 dark:bg-white/[0.08] dark:text-zinc-300"
+              >
+                <Repeat className="h-2.5 w-2.5 shrink-0" strokeWidth={1.9} />
+                <span>{repeatLabel}</span>
+              </span>
+            )}
+
+            {pageMeta && task.pageId && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenPage?.(task.pageId!);
+                }}
+                title={`Mở trang ${pageMeta.title}`}
+                className="inline-flex max-w-[140px] items-center gap-1 rounded-md border border-zinc-200/80 bg-zinc-50 px-1.5 py-0.5 text-[11px] font-medium text-zinc-600 transition hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:border-white/[0.18] dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+              >
+                <FileText className="h-3 w-3 shrink-0 text-zinc-400" strokeWidth={1.75} />
+                <span className="truncate">{pageMeta.title}</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
+
+      {onReschedule && !done && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setRescheduleOpen(true);
+          }}
+          aria-label={`Dời lịch ${task.title}`}
+          title="Dời lịch nhanh"
+          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200 sm:hidden ${
+            hasMeta ? "self-start" : ""
+          }`}
+        >
+          <CalendarDays className="h-3.5 w-3.5" strokeWidth={1.75} />
+        </button>
+      )}
 
       {onReschedule && rescheduleOpen && (
         <div onClick={(e) => e.stopPropagation()}>

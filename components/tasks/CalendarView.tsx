@@ -24,14 +24,18 @@ import {
   buildMonthGrid,
   buildWeekDates,
   defaultReminderTimeForDate,
+  diffDaysYmd,
   formatMonthHeading,
   formatVietnameseDateHeading,
   localDateTimeToUtcIso,
   parseYmd,
   setYearMonthYmd,
+  syncReminderOnDueDateChange,
   tasksForDate,
   todayYmd,
+  toggleReminderFieldState,
   utcIsoToLocalDateAndTime,
+  type QuickReminderState,
 } from "@/lib/tasks/selectors";
 import {
   BACK_PRIORITY,
@@ -77,7 +81,14 @@ export function buildCalendarReschedulePatch(
   if (task.reminderAt) {
     const local = utcIsoToLocalDateAndTime(task.reminderAt);
     if (local) {
-      const nextIso = localDateTimeToUtcIso(targetYmd, local.timeHm);
+      const leadDays = task.dueDate
+        ? diffDaysYmd(local.ymd, task.dueDate)
+        : null;
+      const nextReminderYmd =
+        leadDays !== null
+          ? addDaysYmd(targetYmd, -leadDays) || targetYmd
+          : targetYmd;
+      const nextIso = localDateTimeToUtcIso(nextReminderYmd, local.timeHm);
       if (nextIso) {
         patch.reminderAt = nextIso;
       }
@@ -113,11 +124,43 @@ export function CalendarView({
   const [mode, setMode] = useState<"month" | "week">(initialMode);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState("");
-  const [reminderEnabled, setReminderEnabled] = useState(false);
-  const [reminderTime, setReminderTime] = useState(() =>
-    defaultReminderTimeForDate(calendarDate)
-  );
+  const [quickReminder, setQuickReminder] = useState<QuickReminderState>(() => ({
+    enabled: false,
+    reminderDate: calendarDate,
+    reminderTime: defaultReminderTimeForDate(calendarDate),
+    customized: false,
+  }));
+  const prevCalendarDateRef = useRef(calendarDate);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    const prev = prevCalendarDateRef.current;
+    if (prev === calendarDate) return;
+    prevCalendarDateRef.current = calendarDate;
+    const currentToday = todayYmd();
+    setQuickReminder((cur) => {
+      const synced = syncReminderOnDueDateChange(
+        {
+          enabled: cur.enabled,
+          reminderDate: cur.reminderDate,
+          reminderTime: cur.reminderTime,
+          dueDate: prev,
+        },
+        calendarDate,
+        {
+          today: currentToday,
+          reminderDateManuallyEdited: cur.customized,
+          preserveWhenUndated: false,
+        }
+      );
+      return {
+        ...cur,
+        reminderDate: synced.reminderDate,
+        reminderTime: synced.reminderTime,
+        customized: cur.enabled ? cur.customized : false,
+      };
+    });
+  }, [calendarDate]);
 
   const today = todayYmd();
   const parsed = parseYmd(calendarDate) ?? parseYmd(today) ?? new Date();
@@ -225,9 +268,6 @@ export function CalendarView({
   const selectDay = (ymd: string) => {
     setCalendarDate(ymd);
     setSelectedTaskId(null);
-    if (!reminderEnabled) {
-      setReminderTime(defaultReminderTimeForDate(ymd));
-    }
   };
 
   const togglePicker = () => {
@@ -262,9 +302,10 @@ export function CalendarView({
     setSubmitting(true);
     try {
       const reminderAt = resolveReminderUtcIso(
+        quickReminder.reminderDate || undefined,
         calendarDate,
-        reminderEnabled,
-        reminderTime,
+        quickReminder.enabled,
+        quickReminder.reminderTime,
         today
       );
       const created = await createTask({
@@ -283,9 +324,6 @@ export function CalendarView({
   const openTaskOnCalendar = (ymd: string, taskId: string) => {
     setCalendarDate(ymd);
     setSelectedTaskId(taskId);
-    if (!reminderEnabled) {
-      setReminderTime(defaultReminderTimeForDate(ymd));
-    }
   };
 
   const handlePillDragStart = (e: DragEvent<HTMLButtonElement>, task: TaskItem) => {
@@ -707,15 +745,36 @@ export function CalendarView({
         <CalendarDayAgenda
           calendarDate={calendarDate}
           newTitle={newTitle}
-          reminderEnabled={reminderEnabled}
-          reminderTime={reminderTime}
+          reminderEnabled={quickReminder.enabled}
+          reminderDate={quickReminder.reminderDate}
+          reminderTime={quickReminder.reminderTime}
           submitting={submitting}
           dayTasks={dayTasks}
           selectedTaskId={selectedTask?.id ?? null}
           pages={pages}
           onChangeTitle={setNewTitle}
-          onToggleReminder={() => setReminderEnabled((v) => !v)}
-          onChangeReminderTime={setReminderTime}
+          onToggleReminder={() =>
+            setQuickReminder((cur) =>
+              toggleReminderFieldState(cur, calendarDate, todayYmd())
+            )
+          }
+          onChangeReminderDate={(value) =>
+            setQuickReminder((cur) => ({
+              ...cur,
+              reminderDate: value,
+              customized: true,
+            }))
+          }
+          onSelectReminderPreset={(value) =>
+            setQuickReminder((cur) => ({
+              ...cur,
+              reminderDate: value,
+              customized: false,
+            }))
+          }
+          onChangeReminderTime={(value) =>
+            setQuickReminder((cur) => ({ ...cur, reminderTime: value }))
+          }
           onQuickAdd={(e) => void handleQuickAdd(e)}
           onToggleTask={(taskId, nextDone) => void toggleTask(taskId, nextDone)}
           onSelectTask={setSelectedTaskId}

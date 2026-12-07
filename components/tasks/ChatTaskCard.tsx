@@ -1,7 +1,10 @@
 "use client";
 
 import { ArrowUpRight, Bell, Calendar, FileText, Repeat, RotateCcw } from "lucide-react";
-import { formatReminderLocalTime } from "@/lib/notifications/format";
+import {
+  formatReminderLocalDateTime,
+  formatReminderLocalTooltip,
+} from "@/lib/notifications/format";
 import type { PageMeta } from "@/lib/pages/types";
 import {
   formatShortDateLabel,
@@ -297,7 +300,12 @@ export function ChatTaskCard({
 
   const dateText = task.dueDate ? formatShortDateLabel(task.dueDate, today) : "";
   const dateTimeText = [dateText, task.dueTime].filter(Boolean).join(" · ");
-  const reminderText = task.reminderAt ? formatReminderLocalTime(task.reminderAt) : "";
+  const reminderText = task.reminderAt
+    ? formatReminderLocalDateTime(task.reminderAt)
+    : "";
+  const reminderTooltip = task.reminderAt
+    ? formatReminderLocalTooltip(task.reminderAt)
+    : "";
   const repeatLabel = formatTaskRepeatLabel(task.repeat);
   const pageTitle =
     (typeof r.pageTitle === "string" && r.pageTitle.trim()) ||
@@ -365,9 +373,12 @@ export function ChatTaskCard({
             </span>
           )}
           {reminderText && (
-            <span className="inline-flex items-center gap-1 rounded border border-zinc-200/80 bg-white px-1.5 py-0.5 dark:border-white/[0.08] dark:bg-white/[0.04]">
+            <span
+              title={reminderTooltip ? `Nhắc hẹn: ${reminderTooltip}` : undefined}
+              className="inline-flex items-center gap-1 rounded border border-zinc-200/80 bg-white px-1.5 py-0.5 dark:border-white/[0.08] dark:bg-white/[0.04]"
+            >
               <Bell className="h-3 w-3 shrink-0" strokeWidth={1.75} />
-              <span>Nhắc {reminderText}</span>
+              <span className="tabular-nums">Nhắc {reminderText}</span>
             </span>
           )}
           {repeatLabel && (

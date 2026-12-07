@@ -8,17 +8,24 @@ import {
   buildWeekDates,
   countTodayBadge,
   defaultReminderTimeForDate,
+  diffDaysYmd,
   formatMonthHeading,
+  formatReminderDateTimeLabel,
+  formatReminderLeadOffsetLabel,
+  formatReminderTooltipLabel,
   formatShortDateLabel,
   formatVietnameseDateHeading,
   formatYmd,
+  isLocalDateTimeInPast,
   localDateTimeToUtcIso,
   parseYmd,
   partitionTodayTasks,
   setYearMonthYmd,
+  syncReminderOnDueDateChange,
   tasksForDate,
   tasksForPage,
   todayYmd,
+  toggleReminderFieldState,
   utcIsoToLocalDateAndTime,
 } from "../lib/tasks/selectors";
 import { resetMizeClient, setMizeClient, tauriClient } from "../src/client";
@@ -204,6 +211,206 @@ describe("tasks date & formatting selectors", () => {
 
     expect(formatMonthHeading("2026-11-30")).toBe("Tháng 11 / 2026");
     expect(formatMonthHeading("2026-01-05")).toBe("Tháng 1 / 2026");
+  });
+
+  it("computes DST-safe calendar day diffs via diffDaysYmd", () => {
+    expect(diffDaysYmd("2026-12-16", "2026-12-17")).toBe(1);
+    expect(diffDaysYmd("2026-12-18", "2026-12-17")).toBe(-1);
+    expect(Object.is(diffDaysYmd("2026-12-17", "2026-12-17"), 0)).toBe(true);
+    expect(diffDaysYmd("2024-02-28", "2024-03-01")).toBe(2);
+    expect(diffDaysYmd("2026-02-28", "2026-03-01")).toBe(1);
+    expect(diffDaysYmd("2026-12-31", "2027-01-02")).toBe(2);
+    // Spring-forward / fall-back DST transition windows in US/EU zones
+    expect(diffDaysYmd("2026-03-07", "2026-03-09")).toBe(2);
+    expect(diffDaysYmd("2026-10-31", "2026-11-02")).toBe(2);
+    expect(diffDaysYmd("2026-02-29", "2026-03-01")).toBeNull();
+    expect(diffDaysYmd("invalid", "2026-12-17")).toBeNull();
+    expect(diffDaysYmd("2026-12-16", "")).toBeNull();
+  });
+
+  it("formats reminder date+time labels, tooltips, lead offsets, and past checks", () => {
+    const today = "2026-12-07";
+    const todayIso = localDateTimeToUtcIso("2026-12-07", "09:00")!;
+    const yesterdayIso = localDateTimeToUtcIso("2026-12-06", "09:00")!;
+    const tomorrowIso = localDateTimeToUtcIso("2026-12-08", "09:00")!;
+    const sameYearIso = localDateTimeToUtcIso("2026-12-16", "09:00")!;
+    const nextYearIso = localDateTimeToUtcIso("2027-01-15", "08:30")!;
+    const newYearDayIso = localDateTimeToUtcIso("2027-01-01", "09:00")!;
+    const newYearEveIso = localDateTimeToUtcIso("2026-12-31", "23:30")!;
+
+    expect(formatReminderDateTimeLabel(todayIso, { todayYmd: today })).toBe("Hôm nay · 09:00");
+    expect(
+      formatReminderDateTimeLabel(todayIso, { todayYmd: today, alwaysShowDate: false })
+    ).toBe("09:00");
+    expect(formatReminderDateTimeLabel(yesterdayIso, { todayYmd: today })).toBe(
+      "Hôm qua · 09:00"
+    );
+    expect(
+      formatReminderDateTimeLabel(yesterdayIso, { todayYmd: today, alwaysShowDate: false })
+    ).toBe("Hôm qua · 09:00");
+    expect(formatReminderDateTimeLabel(tomorrowIso, { todayYmd: today })).toBe(
+      "Ngày mai · 09:00"
+    );
+    expect(formatReminderDateTimeLabel(sameYearIso, { todayYmd: today })).toBe(
+      "16/12 · 09:00"
+    );
+    expect(formatReminderDateTimeLabel(nextYearIso, { todayYmd: today })).toBe(
+      "15/01/2027 · 08:30"
+    );
+    expect(formatReminderDateTimeLabel(newYearDayIso, { todayYmd: "2026-12-31" })).toBe(
+      "Ngày mai · 09:00"
+    );
+    expect(formatReminderDateTimeLabel(newYearEveIso, { todayYmd: "2027-01-01" })).toBe(
+      "Hôm qua · 23:30"
+    );
+    expect(formatReminderDateTimeLabel("", { todayYmd: today })).toBe("");
+    expect(formatReminderDateTimeLabel("bad-iso", { todayYmd: today })).toBe("");
+
+    expect(formatReminderTooltipLabel(sameYearIso)).toBe("T4, 16/12/2026 · 09:00");
+    expect(formatReminderTooltipLabel("")).toBe("");
+    expect(formatReminderTooltipLabel("bad-iso")).toBe("");
+
+    expect(formatReminderLeadOffsetLabel("2026-12-16", "2026-12-17")).toBe("Trước 1 ngày");
+    expect(formatReminderLeadOffsetLabel("2026-12-14", "2026-12-17")).toBe("Trước 3 ngày");
+    expect(formatReminderLeadOffsetLabel("2026-12-19", "2026-12-17")).toBe("Sau 2 ngày");
+    expect(formatReminderLeadOffsetLabel("2026-12-17", "2026-12-17")).toBeNull();
+    expect(formatReminderLeadOffsetLabel("2026-12-16", "")).toBeNull();
+    expect(formatReminderLeadOffsetLabel("2026-12-16", undefined)).toBeNull();
+
+    const refNow = new Date(2026, 11, 7, 10, 0, 0, 0);
+    expect(isLocalDateTimeInPast("2026-12-07", "09:59", refNow)).toBe(true);
+    expect(isLocalDateTimeInPast("2026-12-06", "23:59", refNow)).toBe(true);
+    expect(isLocalDateTimeInPast("2026-12-07", "10:01", refNow)).toBe(false);
+    expect(isLocalDateTimeInPast("2026-12-16", "09:00", refNow)).toBe(false);
+    expect(isLocalDateTimeInPast("invalid", "09:00", refNow)).toBe(false);
+  });
+
+  it("syncs reminder fields on dueDate change and handles safe toggle state transitions", () => {
+    const refNow = new Date(2026, 11, 7, 10, 0, 0, 0);
+    const today = "2026-12-07";
+
+    // Disabled reminder silently follows next dueDate + default time
+    expect(
+      syncReminderOnDueDateChange(
+        { enabled: false, reminderDate: today, reminderTime: "10:30", dueDate: today },
+        "2026-12-20",
+        { today, reminderDateManuallyEdited: false, now: refNow }
+      )
+    ).toEqual({ reminderDate: "2026-12-20", reminderTime: "09:00" });
+
+    // Enabled + not manually edited preserves leadDays (+1, 0, -1)
+    expect(
+      syncReminderOnDueDateChange(
+        {
+          enabled: true,
+          reminderDate: "2026-12-16",
+          reminderTime: "09:00",
+          dueDate: "2026-12-17",
+        },
+        "2026-12-20",
+        { today, reminderDateManuallyEdited: false }
+      )
+    ).toEqual({ reminderDate: "2026-12-19", reminderTime: "09:00" });
+
+    expect(
+      syncReminderOnDueDateChange(
+        {
+          enabled: true,
+          reminderDate: "2026-12-17",
+          reminderTime: "08:00",
+          dueDate: "2026-12-17",
+        },
+        "2026-12-20",
+        { today, reminderDateManuallyEdited: false }
+      )
+    ).toEqual({ reminderDate: "2026-12-20", reminderTime: "08:00" });
+
+    expect(
+      syncReminderOnDueDateChange(
+        {
+          enabled: true,
+          reminderDate: "2026-12-18",
+          reminderTime: "10:00",
+          dueDate: "2026-12-17",
+        },
+        "2026-12-20",
+        { today, reminderDateManuallyEdited: false }
+      )
+    ).toEqual({ reminderDate: "2026-12-21", reminderTime: "10:00" });
+
+    // Enabled + manually edited keeps user's manual reminderDate intact
+    expect(
+      syncReminderOnDueDateChange(
+        {
+          enabled: true,
+          reminderDate: "2026-12-15",
+          reminderTime: "09:00",
+          dueDate: "2026-12-17",
+        },
+        "2026-12-20",
+        { today, reminderDateManuallyEdited: true }
+      )
+    ).toEqual({ reminderDate: "2026-12-15", reminderTime: "09:00" });
+
+    // Clearing dueDate preserves active reminderDate
+    expect(
+      syncReminderOnDueDateChange(
+        {
+          enabled: true,
+          reminderDate: "2026-12-16",
+          reminderTime: "09:00",
+          dueDate: "2026-12-17",
+        },
+        "",
+        { today, reminderDateManuallyEdited: false }
+      )
+    ).toEqual({ reminderDate: "2026-12-16", reminderTime: "09:00" });
+
+    // Undated -> dated respects preserveWhenUndated (TaskDetailStrip vs quick-create)
+    expect(
+      syncReminderOnDueDateChange(
+        { enabled: true, reminderDate: "2026-12-16", reminderTime: "09:00", dueDate: "" },
+        "2026-12-20",
+        { today, reminderDateManuallyEdited: false, preserveWhenUndated: true }
+      )
+    ).toEqual({ reminderDate: "2026-12-16", reminderTime: "09:00" });
+
+    expect(
+      syncReminderOnDueDateChange(
+        { enabled: true, reminderDate: "2026-12-07", reminderTime: "10:30", dueDate: "" },
+        "2026-12-20",
+        { today, reminderDateManuallyEdited: false, preserveWhenUndated: false }
+      )
+    ).toEqual({ reminderDate: "2026-12-20", reminderTime: "10:30" });
+
+    // toggleReminderFieldState fills empty fields on enable and unlocks customized on disable
+    expect(
+      toggleReminderFieldState(
+        { enabled: false, reminderDate: "", reminderTime: "", customized: false },
+        "2026-12-17",
+        today,
+        refNow
+      )
+    ).toEqual({
+      enabled: true,
+      reminderDate: "2026-12-17",
+      reminderTime: "09:00",
+      customized: false,
+    });
+
+    expect(
+      toggleReminderFieldState(
+        { enabled: true, reminderDate: "2026-12-16", reminderTime: "09:00", customized: true },
+        "2026-12-17",
+        today,
+        refNow
+      )
+    ).toEqual({
+      enabled: false,
+      reminderDate: "2026-12-16",
+      reminderTime: "09:00",
+      customized: false,
+    });
   });
 });
 
