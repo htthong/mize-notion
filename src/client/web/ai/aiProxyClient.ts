@@ -1,4 +1,13 @@
 import type { AuthFetchFn } from "../sync/githubProxyApi";
+import {
+  detectOpencodeProviderBucket,
+  getDefaultOpenCodeReasoningRuntime,
+  isOpencodeBaseUrl,
+  isReasoningEffort400Error,
+  type OpenCodeReasoningRuntime,
+  type ReasoningEffort,
+  type ResolvedReasoningPlan,
+} from "./opencodeReasoning";
 
 const DEFAULT_OPENAI_BASE = "https://api.openai.com/v1";
 
@@ -10,8 +19,10 @@ export interface StreamToolCallAccum {
 
 export interface StreamCompletionResult {
   text: string;
+  reasoningContent: string;
   toolCalls: StreamToolCallAccum[];
   finishReason: string | null;
+  requiresReasoningReplay?: boolean;
 }
 
 export function resolveProviderBaseUrl(raw?: string): string {
@@ -27,15 +38,42 @@ function buildExtraHeaders(baseUrl: string, sessionId?: string): Record<string, 
       headers["HTTP-Referer"] = window.location.origin;
     }
   }
-  if (baseUrl.includes("opencode.ai") && sessionId) {
+  if (isOpencodeBaseUrl(baseUrl) && sessionId) {
     headers["x-opencode-session"] = sessionId;
   }
   return headers;
 }
 
+function formatProxyErrorMessage(status: number, rawText: string): string {
+  let msg = `AI provider lỗi (HTTP ${status})`;
+  if (!rawText.trim()) return msg;
+  try {
+    const errJson = JSON.parse(rawText) as { error?: string | { message?: string } };
+    if (typeof errJson.error === "string" && errJson.error.trim()) {
+      msg = errJson.error;
+    } else if (errJson.error && typeof errJson.error === "object" && errJson.error.message) {
+      msg = errJson.error.message;
+    }
+  } catch {
+    // Non-JSON upstream error response — surface a trimmed plain-text snippet.
+    msg = rawText.trim().slice(0, 240);
+  }
+  return msg;
+}
+
+function pickReasoningPiece(primary: unknown, alias: unknown): string {
+  if (typeof primary === "string" && primary.length > 0) return primary;
+  if (typeof alias === "string" && alias.length > 0) return alias;
+  return "";
+}
+
 export async function listWebAiModels(
   fetchAuth: AuthFetchFn,
-  input: { baseUrl?: string; apiKey?: string }
+  input: {
+    baseUrl?: string;
+    apiKey?: string;
+    reasoningRuntime?: OpenCodeReasoningRuntime;
+  }
 ): Promise<string[]> {
   const baseUrl = resolveProviderBaseUrl(input.baseUrl);
   const res = await fetchAuth("/api/ai/proxy", {
@@ -53,6 +91,14 @@ export async function listWebAiModels(
     throw new Error(errText || `Không tải được danh sách model (HTTP ${res.status})`);
   }
   const json = (await res.json()) as { data?: Array<{ id?: string }> };
+  if (detectOpencodeProviderBucket(baseUrl) !== null) {
+    try {
+      const runtime = input.reasoningRuntime ?? getDefaultOpenCodeReasoningRuntime();
+      runtime.ingestModelsEndpointResponse(baseUrl, json);
+    } catch {
+      // Ignore unexpected /models capability shapes so model listing never fails.
+    }
+  }
   return (json.data ?? [])
     .map((m) => m.id?.trim() ?? "")
     .filter(Boolean)
@@ -68,40 +114,88 @@ export async function streamWebChatCompletion(deps: {
   messages: unknown[];
   tools: unknown[];
   signal?: AbortSignal;
+  reasoningRuntime?: OpenCodeReasoningRuntime;
   onTextDelta: (delta: string) => void;
   onToolCallProgress?: (id: string, name: string, argBytes: number) => void;
 }): Promise<StreamCompletionResult> {
   const baseUrl = resolveProviderBaseUrl(deps.baseUrl);
-  const res = await deps.fetchAuth("/api/ai/proxy", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    signal: deps.signal,
-    body: JSON.stringify({
-      targetUrl: `${baseUrl}/chat/completions`,
-      method: "POST",
-      apiKey: deps.apiKey,
-      extraHeaders: buildExtraHeaders(baseUrl, deps.sessionId),
-      body: {
-        model: deps.model,
-        stream: true,
-        messages: deps.messages,
-        tools: deps.tools,
-        tool_choice: "auto",
-      },
-    }),
-  });
+  const bucket = detectOpencodeProviderBucket(baseUrl);
+  const runtime = deps.reasoningRuntime ?? getDefaultOpenCodeReasoningRuntime();
 
-  if (!res.ok) {
-    let msg = `AI provider lỗi (HTTP ${res.status})`;
-    try {
-      const errJson = (await res.json()) as { error?: string | { message?: string } };
-      if (typeof errJson.error === "string") msg = errJson.error;
-      else if (errJson.error?.message) msg = errJson.error.message;
-    } catch {
-      const txt = await res.text().catch(() => "");
-      if (txt.trim()) msg = txt.trim().slice(0, 240);
+  let reasoningPlan: ResolvedReasoningPlan | null = null;
+  if (bucket) {
+    reasoningPlan = await runtime.resolvePlan({
+      bucket,
+      baseUrl,
+      apiKey: deps.apiKey,
+      model: deps.model,
+      fetchAuth: deps.fetchAuth,
+      signal: deps.signal,
+    });
+  }
+
+  const requiresReasoningReplay = Boolean(reasoningPlan?.requiresReasoningContent);
+  const maxAttempts = reasoningPlan ? reasoningPlan.candidates.length + 1 : 1;
+  let res: Response | null = null;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const activeEffort: ReasoningEffort | null =
+      bucket && reasoningPlan
+        ? runtime.activeEffort(bucket, deps.model, reasoningPlan.candidates)
+        : null;
+
+    const requestBody: Record<string, unknown> = {
+      model: deps.model,
+      stream: true,
+      messages: deps.messages,
+      tools: deps.tools,
+      tool_choice: "auto",
+    };
+    if (activeEffort) {
+      requestBody.reasoning_effort = activeEffort;
     }
-    throw new Error(msg);
+
+    const attemptRes = await deps.fetchAuth("/api/ai/proxy", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: deps.signal,
+      body: JSON.stringify({
+        targetUrl: `${baseUrl}/chat/completions`,
+        method: "POST",
+        apiKey: deps.apiKey,
+        extraHeaders: buildExtraHeaders(baseUrl, deps.sessionId),
+        body: requestBody,
+      }),
+    });
+
+    if (attemptRes.ok) {
+      res = attemptRes;
+      break;
+    }
+
+    const rawErrText = await attemptRes.text().catch(() => "");
+    if (
+      bucket &&
+      reasoningPlan &&
+      activeEffort &&
+      attempt + 1 < maxAttempts &&
+      isReasoningEffort400Error(attemptRes.status, rawErrText)
+    ) {
+      runtime.recordEffortRejection(
+        bucket,
+        deps.model,
+        reasoningPlan.candidates,
+        activeEffort,
+        rawErrText
+      );
+      continue;
+    }
+
+    throw new Error(formatProxyErrorMessage(attemptRes.status, rawErrText));
+  }
+
+  if (!res) {
+    throw new Error("AI provider lỗi (HTTP 400)");
   }
 
   const contentType = res.headers.get("Content-Type") ?? "";
@@ -111,29 +205,48 @@ export async function streamWebChatCompletion(deps: {
         finish_reason?: string;
         message?: {
           content?: string;
+          reasoning_content?: string | null;
+          reasoning?: string | null;
           tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
         };
       }>;
     };
     const choice = json.choices?.[0];
     const text = choice?.message?.content ?? "";
+    const reasoningContent = pickReasoningPiece(
+      choice?.message?.reasoning_content,
+      choice?.message?.reasoning
+    );
     if (text) deps.onTextDelta(text);
     const toolCalls: StreamToolCallAccum[] = (choice?.message?.tool_calls ?? []).map((tc, i) => ({
       id: tc.id || `tc_${i}`,
       name: tc.function?.name || "",
       arguments: tc.function?.arguments || "{}",
     }));
-    return { text, toolCalls, finishReason: choice?.finish_reason ?? "stop" };
+    return {
+      text,
+      reasoningContent,
+      toolCalls,
+      finishReason: choice?.finish_reason ?? "stop",
+      requiresReasoningReplay,
+    };
   }
 
   const reader = res.body?.getReader();
   if (!reader) {
-    return { text: "", toolCalls: [], finishReason: "stop" };
+    return {
+      text: "",
+      reasoningContent: "",
+      toolCalls: [],
+      finishReason: "stop",
+      requiresReasoningReplay,
+    };
   }
 
   const decoder = new TextDecoder();
   let buffer = "";
   let fullText = "";
+  let fullReasoning = "";
   let finishReason: string | null = null;
   const toolByIndex = new Map<number, StreamToolCallAccum>();
 
@@ -143,10 +256,13 @@ export async function streamWebChatCompletion(deps: {
     const payload = line.slice(5).trim();
     if (!payload || payload === "[DONE]") return;
     let chunk: {
+      error?: { message?: string } | string;
       choices?: Array<{
         finish_reason?: string | null;
         delta?: {
           content?: string | null;
+          reasoning_content?: string | null;
+          reasoning?: string | null;
           tool_calls?: Array<{
             index?: number;
             id?: string;
@@ -158,7 +274,15 @@ export async function streamWebChatCompletion(deps: {
     try {
       chunk = JSON.parse(payload);
     } catch {
+      // Ignore malformed/non-JSON SSE keepalive fragments cleanly.
       return;
+    }
+    if (chunk.error) {
+      const errMsg =
+        typeof chunk.error === "string"
+          ? chunk.error
+          : chunk.error.message || "LLM provider returned an error";
+      throw new Error(errMsg);
     }
     const choice = chunk.choices?.[0];
     if (!choice) return;
@@ -166,6 +290,10 @@ export async function streamWebChatCompletion(deps: {
     const delta = choice.delta;
     if (!delta) return;
 
+    const reasoningPiece = pickReasoningPiece(delta.reasoning_content, delta.reasoning);
+    if (reasoningPiece.length > 0) {
+      fullReasoning += reasoningPiece;
+    }
     if (typeof delta.content === "string" && delta.content.length > 0) {
       fullText += delta.content;
       deps.onTextDelta(delta.content);
@@ -207,5 +335,11 @@ export async function streamWebChatCompletion(deps: {
     .map(([, v]) => v)
     .filter((v) => Boolean(v.name));
 
-  return { text: fullText, toolCalls: orderedTools, finishReason };
+  return {
+    text: fullText,
+    reasoningContent: fullReasoning,
+    toolCalls: orderedTools,
+    finishReason,
+    requiresReasoningReplay,
+  };
 }
