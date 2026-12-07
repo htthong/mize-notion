@@ -29,32 +29,63 @@ function fn(
 
 export const WEB_AI_TOOL_DEFINITIONS: OpenAiToolSchema[] = [
   // Pages (9)
-  fn("getPage", "Đọc một trang trả về {meta, body}. Dùng trước khi sửa.", { id: { type: "string" } }, ["id"]),
-  fn("searchPages", "Tìm trang theo tiêu đề (bỏ dấu tiếng Việt).", { q: { type: "string" } }, ["q"]),
-  fn("searchContent", "Tìm kiếm toàn văn trên tiêu đề và nội dung các trang.", { q: { type: "string" } }, ["q"]),
+  fn(
+    "getPage",
+    "Đọc đầy đủ một trang: trả về {meta, body} (toàn văn main.md). BẮT BUỘC gọi trước khi updateContent khi sửa trang khác hoặc khi nội dung trang hiện tại trong ngữ cảnh bị cắt ở 8.000 ký tự.",
+    { id: { type: "string", description: "ID trang cần đọc" } },
+    ["id"]
+  ),
+  fn(
+    "searchPages",
+    "Tìm trang theo tiêu đề (không phân biệt dấu/hoa-thường). Dùng thay vì đoán id.",
+    { q: { type: "string", description: "Từ khóa tìm kiếm" } },
+    ["q"]
+  ),
+  fn(
+    "searchContent",
+    "Tìm kiếm toàn văn trên cả tiêu đề và nội dung các trang (không phân biệt dấu), trả về đoạn trích snippet. Chủ động dùng để tra cứu và tổng hợp thông tin xuyên nhiều trang.",
+    { q: { type: "string", description: "Từ khóa cần tìm trong nội dung" } },
+    ["q"]
+  ),
   fn(
     "updateContent",
-    "Ghi nội dung mới cho trang. Giữ nguyên mọi dòng [[page:id|...]] đang có trừ khi allowDropCards=true.",
+    "Ghi toàn bộ nội dung mới (main.md) cho trang. Nếu nội dung trang trong ngữ cảnh bị cắt ở 8.000 ký tự, BẮT BUỘC gọi getPage(id) đọc đủ toàn văn trước để không làm mất phần cuối. BẮT BUỘC giữ nguyên mọi dòng [[page:id|...]] và ảnh nhúng ./assets/... đang có, trừ khi user yêu cầu gỡ/xóa rõ ràng (allowDropCards:true / allowDropAssets:true). Không lặp tiêu đề bằng # ở đầu body và không chèn lời mở đầu/kết luận hội thoại. baseUpdated = EXACTLY giá trị updated mới nhất; nếu lỗi stale, rebase lên currentBody rồi gọi lại.",
     {
       pageId: { type: "string" },
-      newBody: { type: "string" },
-      baseUpdated: { type: "string" },
-      allowDropCards: { type: "boolean" },
+      newBody: {
+        type: "string",
+        description: "Toàn bộ body mới (giữ nguyên các dòng [[page:]] và ảnh ./assets/... trừ khi được phép gỡ)",
+      },
+      baseUpdated: {
+        type: "string",
+        description: "Giá trị updated mới nhất của trang lúc đọc ngữ cảnh hoặc từ getPage",
+      },
+      allowDropCards: {
+        type: "boolean",
+        description: "Chỉ true khi user yêu cầu gỡ thẻ trang con rõ ràng hoặc sau unlink/xóa cùng lượt",
+      },
+      allowDropAssets: {
+        type: "boolean",
+        description: "Chỉ true khi user yêu cầu xóa/gỡ ảnh ./assets/... đang nhúng rõ ràng",
+      },
     },
-    ["pageId", "newBody"]
+    ["pageId", "newBody", "baseUpdated"]
   ),
   fn(
     "createSubPage",
-    "Tạo trang mới (hoặc trang con dưới parentId).",
-    { title: { type: "string" }, parentId: { type: "string" }, body: { type: "string" } },
-    ["title"]
+    "Tạo trang con (folder + index). KHÔNG tự chèn dòng [[page:]] vào trang cha — client tự chèn sau khi tool 200.",
+    {
+      parentId: { type: "string", description: 'ID trang cha ("root" nếu tạo ở gốc)' },
+      title: { type: "string", description: "Tiêu đề trang con" },
+    },
+    ["parentId", "title"]
   ),
   fn(
     "renamePage",
-    "Đổi tiêu đề trang (hỏi xác nhận trước nếu renameFolder=true).",
+    "Đổi tiêu đề trang (giữ folder). renameFolder=true đổi cả folder — destructive, lần đầu gọi KHÔNG kèm confirm để lấy preview, chờ user xác nhận rồi gọi lại với confirm:true.",
     {
       id: { type: "string" },
-      title: { type: "string" },
+      title: { type: "string", description: "Tiêu đề mới" },
       renameFolder: { type: "boolean" },
       confirm: { type: "boolean" },
     },
@@ -62,31 +93,68 @@ export const WEB_AI_TOOL_DEFINITIONS: OpenAiToolSchema[] = [
   ),
   fn(
     "movePage",
-    "Di chuyển trang sang newParentId mới (hỏi xác nhận trước).",
-    { id: { type: "string" }, newParentId: { type: "string" }, confirm: { type: "boolean" } },
+    'Di chuyển trang sang trang cha mới (hoặc "root"). Thay đổi cấu trúc — lần đầu gọi KHÔNG kèm confirm để lấy preview {needsConfirm:true}; chờ user xác nhận rồi gọi lại với confirm:true.',
+    {
+      id: { type: "string", description: "ID trang cần di chuyển" },
+      newParentId: { type: "string", description: 'ID trang cha mới hoặc "root"' },
+      confirm: { type: "boolean" },
+    },
     ["id", "newParentId"]
   ),
   fn(
     "moveToTrash",
-    "Chuyển trang vào thùng rác (hỏi xác nhận trước).",
+    "Xóa trang vào thùng rác — destructive. Lần đầu gọi KHÔNG kèm confirm để lấy preview {needsConfirm:true}; trình bày cho user và CHỜ xác nhận; khi user xác nhận, gọi lại với confirm:true.",
     { id: { type: "string" }, confirm: { type: "boolean" } },
     ["id"]
   ),
-  fn("restorePage", "Khôi phục trang từ thùng rác.", { id: { type: "string" } }, ["id"]),
+  fn(
+    "restorePage",
+    "Khôi phục trang từ thùng rác (undo an toàn, không cần confirm).",
+    { id: { type: "string" } },
+    ["id"]
+  ),
   // Templates (3)
-  fn("listTemplates", "Liệt kê mẫu trang dựng sẵn và mẫu tùy chỉnh.", {}),
+  fn(
+    "listTemplates",
+    "Liệt kê toàn bộ mẫu trang hiện có: gồm 6 mẫu dựng sẵn của Mize và các mẫu tự tạo (Mẫu của tôi). Dùng khi user hỏi về mẫu trang hoặc trước khi gọi createPageFromTemplate.",
+    {
+      includeBody: {
+        type: "boolean",
+        description: "Mặc định false; đặt true khi cần đọc chi tiết nội dung/cấu trúc của từng mẫu.",
+      },
+    }
+  ),
   fn(
     "createPageFromTemplate",
-    "Tạo trang mới từ mẫu.",
+    "Tạo trang ghi chú mới từ mẫu dựng sẵn (kind='builtin') hoặc mẫu tự tạo (kind='custom'). Tự động điền {{date}}, {{week}}, {{title}} và sao chép ảnh ./assets/ của mẫu. Nếu parentId khác 'root', client tự chèn thẻ [[page:]] vào trang cha.",
     {
-      kind: { type: "string", enum: ["builtin", "custom"] },
-      templateId: { type: "string" },
-      parentId: { type: "string" },
-      title: { type: "string" },
+      templateId: {
+        type: "string",
+        description:
+          "ID mẫu dựng sẵn (paper-reading, experiment-log, meeting-notes, weekly-plan, tech-spec, project-hub) hoặc ID trang mẫu tự tạo.",
+      },
+      kind: {
+        type: "string",
+        enum: ["builtin", "custom"],
+        description: "Loại mẫu; có thể bỏ trống để tự suy luận theo templateId.",
+      },
+      parentId: {
+        type: "string",
+        description: 'ID trang cha (mặc định "root"; không được là trang mẫu).',
+      },
+      title: {
+        type: "string",
+        description: "Tiêu đề tùy chọn; bỏ trống để tự sinh theo tiêu đề mặc định của mẫu.",
+      },
     },
-    ["kind", "templateId"]
+    ["templateId"]
   ),
-  fn("savePageAsTemplate", "Lưu một trang thành mẫu dùng lại.", { pageId: { type: "string" } }, ["pageId"]),
+  fn(
+    "savePageAsTemplate",
+    "Lưu một bản sao của trang thành mẫu mới trong Mẫu của tôi (isTemplate: true, sao chép ảnh ./assets/), giữ nguyên trang gốc và toàn bộ trang con.",
+    { pageId: { type: "string", description: "ID trang nguồn muốn lưu thành mẫu." } },
+    ["pageId"]
+  ),
   // Media & Docs (6)
   fn("listPageImages", "Liệt kê ảnh trong thư mục assets của trang.", { pageId: { type: "string" } }, ["pageId"]),
   fn(

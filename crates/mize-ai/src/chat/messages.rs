@@ -364,16 +364,44 @@ pub fn build_compacted_continuation(
         .mutations
         .iter()
         .any(|m| m.starts_with("propose(contentDiff):"));
-    let follow_up_action = if has_content_diff_proposal {
-        "đã có đề xuất contentDiff chờ người dùng duyệt — KHÔNG gọi lại updateContent trừ khi còn thiếu nội dung/ảnh khác."
+    let has_task_plan_proposal = ledger
+        .mutations
+        .iter()
+        .any(|m| m.starts_with("proposeTaskPlan"));
+    let has_saved_images = !ledger.saved_images.is_empty();
+    let has_rendered_pages = !ledger.rendered_pages.is_empty();
+    let context_has_unref_assets = fresh_context_block.contains("CHƯA chèn vào main.md");
+    let has_uninserted_in_ledger = ledger
+        .saved_images
+        .iter()
+        .any(|s| s.contains("chưa chèn vào main.md"));
+    let has_update_content = ledger
+        .mutations
+        .iter()
+        .any(|m| m.starts_with("updateContent:"));
+    let has_pending_uninserted_images =
+        context_has_unref_assets || (has_uninserted_in_ledger && !has_update_content);
+
+    let skip_repeat_clause = if has_rendered_pages || has_saved_images {
+        "KHÔNG lặp lại các thao tác đã hoàn tất, trang tài liệu đã xem hoặc cắt trùng ảnh đã lưu ở trên"
     } else {
-        "nếu đã đủ ảnh thì gọi updateContent ngay với baseUpdated mới nhất rồi báo kết quả ngắn gọn, đúng trọng tâm."
+        "KHÔNG lặp lại các bước tra cứu hoặc thay đổi đã hoàn tất ở trên"
+    };
+
+    let follow_up_action = if has_content_diff_proposal {
+        "đã có đề xuất contentDiff chờ người dùng duyệt — KHÔNG gọi lại updateContent trừ khi còn thiếu nội dung hoặc trang khác cần cập nhật."
+    } else if has_task_plan_proposal {
+        "đã có đề xuất proposeTaskPlan chờ người dùng duyệt — KHÔNG tạo/sửa trùng các việc đó, chỉ hoàn tất phần còn thiếu (nếu có) rồi báo ngắn gọn."
+    } else if has_pending_uninserted_images {
+        "nếu ngữ cảnh trang mới nhất vẫn còn ảnh trong assets/ chưa chèn vào main.md thì gọi updateContent với baseUpdated mới nhất (gọi getPage trước nếu nội dung bị cắt) để chèn đúng vị trí rồi báo kết quả ngắn gọn."
+    } else {
+        "nếu yêu cầu còn phần cần ghi/cập nhật trang hoặc công việc thì thực hiện nốt với baseUpdated mới nhất (gọi getPage trước nếu nội dung trang bị cắt), ngược lại tổng hợp kết quả ngắn gọn, đúng trọng tâm."
     };
 
     conv.push(json!({
         "role": "user",
         "content": format!(
-            "[Hệ thống — Tự động nén ngữ cảnh & tiếp tục ({attempt}/{max_attempts})]: Ngữ cảnh các bước trước đã được rút gọn và trạng thái trang hiện tại đã được làm mới. Hãy tiếp tục hoàn tất phần còn lại của yêu cầu ban đầu; KHÔNG lặp lại các trang đã xem hoặc cắt trùng các ảnh đã lưu ở trên; {follow_up_action}"
+            "[Hệ thống — Tự động nén ngữ cảnh & tiếp tục ({attempt}/{max_attempts})]: Ngữ cảnh các bước trước đã được rút gọn và trạng thái trang hiện tại đã được làm mới. Hãy tiếp tục hoàn tất phần còn lại của yêu cầu ban đầu; {skip_repeat_clause}; {follow_up_action}"
         ),
     }));
 
