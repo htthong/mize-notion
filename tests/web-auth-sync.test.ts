@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import { createWebAuthCoordinator } from "../src/client/web/auth";
+import {
+  AUTH_SYNC_STORAGE_KEY,
+  createWebAuthCoordinator,
+  type WebAuthBroadcastChannelLike,
+  type WebAuthDocumentLike,
+  type WebAuthEventTargetLike,
+  type WebAuthStorageLike,
+  type WebLocksLike,
+} from "../src/client/web/auth";
 import { gitBlobSha1 } from "../src/client/web/domain/gitSha";
 import { stringifyMain } from "../src/client/web/domain/frontmatter";
 import { createMemoryKVStore } from "../src/client/web/storage/idb";
@@ -112,6 +120,777 @@ describe("WebAuthCoordinator concurrency & logout safety", () => {
     });
     expect((await store.listPages()).pages).toHaveLength(0);
     expect(settings.getAiConfig().apiKey).toBe("");
+  });
+});
+
+function createMockSharedLock(): WebLocksLike {
+  let chain = Promise.resolve();
+  return {
+    request<T>(_name: string, cb: () => Promise<T>): Promise<T> {
+      const next = chain.then(cb, cb);
+      chain = next.then(
+        () => undefined,
+        () => undefined
+      );
+      return next;
+    },
+  };
+}
+
+function createMockStorage(): WebAuthStorageLike & { map: Map<string, string> } {
+  const map = new Map<string, string>();
+  return {
+    map,
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => {
+      map.set(k, v);
+    },
+    removeItem: (k) => {
+      map.delete(k);
+    },
+  };
+}
+
+function createMockBroadcastHub() {
+  const peers = new Set<{
+    listeners: Set<(ev: { data: unknown }) => void>;
+    closed: boolean;
+  }>();
+  return {
+    peers,
+    factory: (): WebAuthBroadcastChannelLike => {
+      const entry = {
+        listeners: new Set<(ev: { data: unknown }) => void>(),
+        closed: false,
+      };
+      peers.add(entry);
+      return {
+        postMessage(message: unknown) {
+          for (const peer of Array.from(peers)) {
+            if (peer === entry || peer.closed) continue;
+            for (const cb of Array.from(peer.listeners)) {
+              cb({ data: message });
+            }
+          }
+        },
+        addEventListener(_type, listener) {
+          entry.listeners.add(listener);
+        },
+        removeEventListener(_type, listener) {
+          entry.listeners.delete(listener);
+        },
+        close() {
+          entry.closed = true;
+          peers.delete(entry);
+        },
+      };
+    },
+  };
+}
+
+function createMockEventTarget(): WebAuthEventTargetLike & {
+  emit: (type: string, ev?: unknown) => void;
+  listenerCount: (type: string) => number;
+} {
+  const listeners = new Map<string, Set<(ev: unknown) => void>>();
+  return {
+    addEventListener(type, listener) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(listener);
+    },
+    removeEventListener(type, listener) {
+      listeners.get(type)?.delete(listener);
+    },
+    emit(type, ev = {}) {
+      for (const cb of Array.from(listeners.get(type) ?? [])) {
+        cb(ev);
+      }
+    },
+    listenerCount(type) {
+      return listeners.get(type)?.size ?? 0;
+    },
+  };
+}
+
+function createMockDocument(initialState = "visible"): WebAuthDocumentLike & {
+  setVisibility: (state: string) => void;
+  listenerCount: () => number;
+} {
+  const target = createMockEventTarget();
+  const doc = {
+    visibilityState: initialState,
+    addEventListener: target.addEventListener,
+    removeEventListener: target.removeEventListener,
+    setVisibility(state: string) {
+      doc.visibilityState = state;
+      target.emit("visibilitychange");
+    },
+    listenerCount: () => target.listenerCount("visibilitychange"),
+  };
+  return doc;
+}
+
+describe("BL-39: WebAuthCoordinator multi-tab coordination, wake/online recovery & backoff", () => {
+  it("coordinates 2 concurrent tabs via Web Lock + localStorage + BroadcastChannel into 1 refresh", async () => {
+    let clock = 1_700_000_000_000;
+    let serverIssuedAt = clock - 9 * 3_600_000;
+    let serverExpiresAt = clock - 60_000;
+    let refreshCalls = 0;
+
+    const locks = createMockSharedLock();
+    const storage = createMockStorage();
+    const hub = createMockBroadcastHub();
+
+    const makeFetch = () =>
+      vi.fn(async (input: string | URL | Request) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url === "/api/auth/me") {
+          return new Response(
+            JSON.stringify({
+              authenticated: true,
+              user: { login: "htthong" },
+              issuedAt: serverIssuedAt,
+              expiresAt: serverExpiresAt,
+              canRefresh: true,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url === "/api/auth/refresh") {
+          refreshCalls += 1;
+          await new Promise((r) => setTimeout(r, 15));
+          clock += 15;
+          serverIssuedAt = clock;
+          serverExpiresAt = clock + 8 * 3_600_000;
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              issuedAt: serverIssuedAt,
+              expiresAt: serverExpiresAt,
+              canRefresh: true,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response("not found", { status: 404 });
+      }) as unknown as typeof fetch;
+
+    const refreshedB = vi.fn();
+    const tabA = createWebAuthCoordinator({
+      fetchImpl: makeFetch(),
+      locks,
+      storage,
+      broadcastChannelFactory: hub.factory,
+      now: () => clock,
+      eventTarget: null,
+      documentTarget: null,
+    });
+    const tabB = createWebAuthCoordinator({
+      fetchImpl: makeFetch(),
+      locks,
+      storage,
+      broadcastChannelFactory: hub.factory,
+      now: () => clock,
+      onTokenRefreshed: refreshedB,
+      eventTarget: null,
+      documentTarget: null,
+    });
+
+    const [outA, outB] = await Promise.all([tabA.refreshSerialized(), tabB.refreshSerialized()]);
+    expect(outA).toBe("ok");
+    expect(outB).toBe("ok");
+    expect(refreshCalls).toBe(1);
+    expect(refreshedB).toHaveBeenCalledTimes(1);
+    expect(tabB.getAuthMeta()?.issuedAt).toBe(serverIssuedAt);
+    expect(tabB.getAuthMeta()?.expiresAt).toBe(serverExpiresAt);
+
+    tabA.dispose();
+    tabB.dispose();
+  });
+
+  it("falls back to GET /api/auth/me issuedAt check inside lock when localStorage throws SecurityError", async () => {
+    let clock = 1_700_000_000_000;
+    let serverIssuedAt = clock - 9 * 3_600_000;
+    let serverExpiresAt = clock - 60_000;
+    let refreshCalls = 0;
+
+    const locks = createMockSharedLock();
+    const brokenStorage: WebAuthStorageLike = {
+      getItem: () => {
+        throw new Error("SecurityError");
+      },
+      setItem: () => {
+        throw new Error("SecurityError");
+      },
+      removeItem: () => {
+        throw new Error("SecurityError");
+      },
+    };
+
+    const fakeFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/auth/me") {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            user: { login: "htthong" },
+            issuedAt: serverIssuedAt,
+            expiresAt: serverExpiresAt,
+            canRefresh: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url === "/api/auth/refresh") {
+        refreshCalls += 1;
+        await new Promise((r) => setTimeout(r, 15));
+        clock += 50;
+        serverIssuedAt = clock;
+        serverExpiresAt = clock + 8 * 3_600_000;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            issuedAt: serverIssuedAt,
+            expiresAt: serverExpiresAt,
+            canRefresh: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const refreshedB = vi.fn();
+    const tabA = createWebAuthCoordinator({
+      fetchImpl: fakeFetch,
+      locks,
+      storage: brokenStorage,
+      broadcastChannelFactory: () => null,
+      now: () => clock,
+      eventTarget: null,
+      documentTarget: null,
+    });
+    const tabB = createWebAuthCoordinator({
+      fetchImpl: fakeFetch,
+      locks,
+      storage: brokenStorage,
+      broadcastChannelFactory: () => null,
+      now: () => clock,
+      onTokenRefreshed: refreshedB,
+      eventTarget: null,
+      documentTarget: null,
+    });
+
+    const [outA, outB] = await Promise.all([tabA.refreshSerialized(), tabB.refreshSerialized()]);
+    expect(outA).toBe("ok");
+    expect(outB).toBe("ok");
+    expect(refreshCalls).toBe(1);
+    expect(tabB.getAuthMeta()?.issuedAt).toBe(serverIssuedAt);
+    expect(tabB.getAuthMeta()?.expiresAt).toBe(serverExpiresAt);
+
+    tabA.dispose();
+    tabB.dispose();
+  });
+
+  it("clears stale expired expiresAt when refresh returns expiresAt: null and does not skip early-revoked 401 after peer rotation", async () => {
+    let clock = 1_700_000_000_000;
+    const storage = createMockStorage();
+    const doc = createMockDocument("hidden");
+    const win = createMockEventTarget();
+    let refreshCalls = 0;
+
+    // 1. Refresh returning expiresAt: null must clear stale expired expiresAt so visibilitychange does not loop
+    const nonExpiringFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/auth/me") {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            user: { login: "htthong" },
+            issuedAt: clock - 9 * 3_600_000,
+            expiresAt: clock - 10_000,
+            canRefresh: true,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === "/api/auth/refresh") {
+        refreshCalls += 1;
+        return new Response(
+          JSON.stringify({ ok: true, expiresAt: null, issuedAt: clock, canRefresh: false }),
+          { status: 200 }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const auth1 = createWebAuthCoordinator({
+      fetchImpl: nonExpiringFetch,
+      storage: null,
+      broadcastChannelFactory: () => null,
+      locks: null,
+      now: () => clock,
+      eventTarget: win,
+      documentTarget: doc,
+    });
+    await auth1.checkAuth();
+    expect(refreshCalls).toBe(1);
+    expect(auth1.getAuthMeta()?.expiresAt).toBeNull();
+
+    clock += 10_000;
+    doc.setVisibility("visible");
+    win.emit("online");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(refreshCalls).toBe(1);
+    auth1.dispose();
+
+    // 2. Peer tab rotated cookie to issuedAt=2000 in storage; Tab B sends request before broadcast,
+    // gets 401 TOKEN_EXPIRED (early revocation / 10-token limit), and MUST still refresh!
+    clock = 1_700_000_050_000;
+    const peerIssuedAt = 2000;
+    const peerExpiresAt = clock + 7 * 3_600_000;
+    storage.setItem(
+      AUTH_SYNC_STORAGE_KEY,
+      JSON.stringify({
+        refreshedAt: clock - 1_000,
+        issuedAt: peerIssuedAt,
+        expiresAt: peerExpiresAt,
+        canRefresh: true,
+        expiredAt: null,
+        senderId: "peer-tab-a",
+      })
+    );
+
+    let revokedRefreshes = 0;
+    let currentIssued = peerIssuedAt;
+    const revokedFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/auth/me") {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            issuedAt: currentIssued,
+            expiresAt: peerExpiresAt,
+            canRefresh: true,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === "/api/auth/refresh") {
+        revokedRefreshes += 1;
+        currentIssued = 3000;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            issuedAt: currentIssued,
+            expiresAt: clock + 8 * 3_600_000,
+            canRefresh: true,
+          }),
+          { status: 200 }
+        );
+      }
+      if (currentIssued === peerIssuedAt) {
+        return new Response(JSON.stringify({ code: "TOKEN_EXPIRED", canRefresh: true }), {
+          status: 401,
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const tabB = createWebAuthCoordinator({
+      fetchImpl: revokedFetch,
+      storage,
+      broadcastChannelFactory: () => null,
+      locks: null,
+      now: () => clock,
+      eventTarget: null,
+      documentTarget: null,
+    });
+    const res = await tabB.fetchAuthenticated("/api/github/repos/htthong/mize-notes");
+    expect(res.status).toBe(200);
+    expect(revokedRefreshes).toBe(1);
+    expect(tabB.getAuthMeta()?.issuedAt).toBe(3000);
+    tabB.dispose();
+  });
+
+  it("recovers after offline PWA boot on online event, wakes on visibilitychange, and cleans up on dispose()", async () => {
+    let clock = 1_700_000_000_000;
+    let online = false;
+    let meCalls = 0;
+    let refreshCalls = 0;
+    const win = createMockEventTarget();
+    const doc = createMockDocument("hidden");
+    const hub = createMockBroadcastHub();
+
+    const fakeFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (!online) throw new Error("offline");
+      if (url === "/api/auth/me") {
+        meCalls += 1;
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            user: { login: "htthong" },
+            issuedAt: clock - 9 * 3_600_000,
+            expiresAt: clock - 30_000,
+            canRefresh: true,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === "/api/auth/refresh") {
+        refreshCalls += 1;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            issuedAt: clock,
+            expiresAt: clock + 8 * 3_600_000,
+            canRefresh: true,
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const auth = createWebAuthCoordinator({
+      fetchImpl: fakeFetch,
+      storage: null,
+      broadcastChannelFactory: hub.factory,
+      locks: null,
+      now: () => clock,
+      isOnline: () => online,
+      eventTarget: win,
+      documentTarget: doc,
+    });
+
+    // Boot offline: checkAuth fails network and sets initialCheckPendingOnline
+    const offlineCheck = await auth.checkAuth();
+    expect(offlineCheck.authenticated).toBe(false);
+    expect(offlineCheck.networkError).toBe(true);
+    expect(auth.getAuthMeta()).toBeNull();
+
+    // Regain connectivity -> online event triggers checkAuth() + proactive refresh
+    online = true;
+    win.emit("online");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(meCalls).toBe(1);
+    expect(refreshCalls).toBe(1);
+    expect(auth.getAuthMeta()?.authenticated).toBe(true);
+
+    // Simulate overnight sleep (>8h) -> visibilitychange triggers proactive refresh
+    clock += 8 * 3_600_000 + 60_000;
+    doc.setVisibility("visible");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(refreshCalls).toBe(2);
+
+    // Dispose removes all listeners and closes BroadcastChannel
+    expect(win.listenerCount("online")).toBe(1);
+    expect(win.listenerCount("storage")).toBe(1);
+    expect(doc.listenerCount()).toBe(1);
+    expect(hub.peers.size).toBe(1);
+
+    auth.dispose();
+    expect(win.listenerCount("online")).toBe(0);
+    expect(win.listenerCount("storage")).toBe(0);
+    expect(doc.listenerCount()).toBe(0);
+    expect(hub.peers.size).toBe(0);
+  });
+
+  it("retries preemptive network errors with 30s -> 60s -> 120s backoff, pauses offline, and resumes immediately on online", async () => {
+    vi.useFakeTimers();
+    try {
+      let online = true;
+      let shouldSucceed = false;
+      let refreshCalls = 0;
+      const win = createMockEventTarget();
+      const doc = createMockDocument("visible");
+
+      const baseNow = 1_700_000_000_000;
+      vi.setSystemTime(baseNow);
+
+      const fakeFetch = vi.fn(async (input: string | URL | Request) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url === "/api/auth/me") {
+          return new Response(
+            JSON.stringify({
+              authenticated: true,
+              user: { login: "htthong" },
+              issuedAt: baseNow - 7 * 3_600_000,
+              // 6 minutes remaining -> preemptive timer fires in 60s (5m margin)
+              expiresAt: baseNow + 6 * 60_000,
+              canRefresh: true,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url === "/api/auth/refresh") {
+          refreshCalls += 1;
+          if (!shouldSucceed) {
+            return new Response(JSON.stringify({ code: "REFRESH_NETWORK_ERROR" }), { status: 502 });
+          }
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              issuedAt: Date.now(),
+              expiresAt: Date.now() + 8 * 3_600_000,
+              canRefresh: true,
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response("not found", { status: 404 });
+      }) as unknown as typeof fetch;
+
+      const auth = createWebAuthCoordinator({
+        fetchImpl: fakeFetch,
+        storage: null,
+        broadcastChannelFactory: () => null,
+        locks: null,
+        isOnline: () => online,
+        eventTarget: win,
+        documentTarget: doc,
+      });
+
+      await auth.checkAuth();
+      expect(refreshCalls).toBe(0);
+
+      // +60s -> preemptive refresh fires (#1) and fails 502 -> schedules 30s retry
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(refreshCalls).toBe(1);
+
+      // +29s -> not yet
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(refreshCalls).toBe(1);
+
+      // +1s (30s total) -> retry #2 fails -> schedules 60s retry
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(refreshCalls).toBe(2);
+
+      // +60s -> retry #3 fails -> schedules 120s retry
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(refreshCalls).toBe(3);
+
+      // Go offline before 120s timer -> timer pauses without calling fetch
+      online = false;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(refreshCalls).toBe(3);
+
+      // Even after another 5 minutes offline, stays paused
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(refreshCalls).toBe(3);
+
+      // Back online -> refreshes immediately and succeeds!
+      online = true;
+      shouldSucceed = true;
+      win.emit("online");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(refreshCalls).toBe(4);
+
+      auth.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("syncs logout/expiration to peer tabs via storage-only fallback without flipping unauthenticated peers", async () => {
+    const clock = 1_700_000_000_000;
+    const storage = createMockStorage();
+    const winB = createMockEventTarget();
+    const winUnauth = createMockEventTarget();
+    const expiredB = vi.fn();
+    const expiredUnauth = vi.fn();
+
+    const okMeFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/auth/logout") return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      return new Response(
+        JSON.stringify({
+          authenticated: true,
+          user: { login: "htthong" },
+          issuedAt: clock - 1000,
+          expiresAt: clock + 8 * 3_600_000,
+          canRefresh: true,
+        }),
+        { status: 200 }
+      );
+    }) as unknown as typeof fetch;
+
+    const tabA = createWebAuthCoordinator({
+      fetchImpl: okMeFetch,
+      storage,
+      broadcastChannelFactory: () => null,
+      locks: null,
+      now: () => clock,
+      eventTarget: null,
+      documentTarget: null,
+    });
+    const tabB = createWebAuthCoordinator({
+      fetchImpl: okMeFetch,
+      storage,
+      broadcastChannelFactory: () => null,
+      locks: null,
+      now: () => clock,
+      onSessionExpired: expiredB,
+      eventTarget: winB,
+      documentTarget: null,
+    });
+    const tabUnauth = createWebAuthCoordinator({
+      fetchImpl: okMeFetch,
+      storage,
+      broadcastChannelFactory: () => null,
+      locks: null,
+      now: () => clock,
+      onSessionExpired: expiredUnauth,
+      eventTarget: winUnauth,
+      documentTarget: null,
+    });
+
+    await tabA.checkAuth();
+    await tabB.checkAuth();
+
+    // Tab A logs out -> writes expiredAt to storage -> peer storage event expires Tab B only
+    await tabA.logout({ keepLocalCache: true });
+    const raw = storage.getItem(AUTH_SYNC_STORAGE_KEY);
+    expect(raw).not.toBeNull();
+    winB.emit("storage", { key: AUTH_SYNC_STORAGE_KEY, newValue: raw });
+    winUnauth.emit("storage", { key: AUTH_SYNC_STORAGE_KEY, newValue: raw });
+
+    expect(expiredB).toHaveBeenCalledTimes(1);
+    expect(expiredUnauth).not.toHaveBeenCalled();
+
+    // Also test storage clear (newValue === null) on an authenticated peer
+    const expiredC = vi.fn();
+    const winC = createMockEventTarget();
+    const tabC = createWebAuthCoordinator({
+      fetchImpl: okMeFetch,
+      storage,
+      broadcastChannelFactory: () => null,
+      locks: null,
+      now: () => clock + 5000,
+      onSessionExpired: expiredC,
+      eventTarget: winC,
+      documentTarget: null,
+    });
+    await tabC.checkAuth();
+    winC.emit("storage", { key: AUTH_SYNC_STORAGE_KEY, newValue: null });
+    expect(expiredC).toHaveBeenCalledTimes(1);
+
+    tabA.dispose();
+    tabB.dispose();
+    tabC.dispose();
+    tabUnauth.dispose();
+  });
+
+  it("handles malformed/captive-portal 200 /api/auth/me responses without false session_expired or throwing", async () => {
+    const clock = 1_700_000_000_000;
+    const onExpired = vi.fn();
+    let refreshCalls = 0;
+
+    // 1. Guard 3 inside refreshSerialized receives 200 JSON missing boolean `authenticated` -> falls through to POST /api/auth/refresh
+    const malformedProbeFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/auth/me") {
+        return new Response(JSON.stringify({ ok: true, notice: "proxy interstitial" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/auth/refresh") {
+        refreshCalls += 1;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            issuedAt: clock,
+            expiresAt: clock + 8 * 3_600_000,
+            canRefresh: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const authProbe = createWebAuthCoordinator({
+      fetchImpl: malformedProbeFetch,
+      storage: null,
+      broadcastChannelFactory: () => null,
+      locks: null,
+      now: () => clock,
+      onSessionExpired: onExpired,
+      eventTarget: null,
+      documentTarget: null,
+    });
+    expect(await authProbe.refreshSerialized()).toBe("ok");
+    expect(refreshCalls).toBe(1);
+    expect(onExpired).not.toHaveBeenCalled();
+    authProbe.dispose();
+
+    // 2. checkAuth receives captive-portal 200 HTML and non-auth 200 JSON -> returns networkError: true & recovers on online
+    let mode: "html" | "non_auth_json" | "ok" = "html";
+    let meCalls = 0;
+    const win = createMockEventTarget();
+    const captiveFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "/api/auth/me") {
+        meCalls += 1;
+        if (mode === "html") {
+          return new Response("<html><body>Captive Portal Login</body></html>", {
+            status: 200,
+            headers: { "Content-Type": "text/html" },
+          });
+        }
+        if (mode === "non_auth_json") {
+          return new Response(JSON.stringify({ status: "maintenance" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            user: { login: "htthong" },
+            issuedAt: clock,
+            expiresAt: clock + 8 * 3_600_000,
+            canRefresh: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const authCaptive = createWebAuthCoordinator({
+      fetchImpl: captiveFetch,
+      storage: null,
+      broadcastChannelFactory: () => null,
+      locks: null,
+      now: () => clock,
+      eventTarget: win,
+      documentTarget: null,
+    });
+
+    const htmlRes = await authCaptive.checkAuth();
+    expect(htmlRes).toEqual({ authenticated: false, networkError: true });
+    expect(authCaptive.getAuthMeta()).toBeNull();
+
+    mode = "non_auth_json";
+    const badJsonRes = await authCaptive.checkAuth();
+    expect(badJsonRes).toEqual({ authenticated: false, networkError: true });
+    expect(authCaptive.getAuthMeta()).toBeNull();
+
+    // Once captive portal clears and online fires, initialCheckPendingOnline recovers auth cleanly
+    mode = "ok";
+    win.emit("online");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(meCalls).toBe(3);
+    expect(authCaptive.getAuthMeta()?.authenticated).toBe(true);
+    expect(authCaptive.getLastKnownUser()?.login).toBe("htthong");
+    authCaptive.dispose();
   });
 });
 
