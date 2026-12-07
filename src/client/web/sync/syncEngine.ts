@@ -14,7 +14,7 @@ import { isMediaAssetRelPath, isSyncedRelPath } from "../domain/gitSha";
 import { scanBytesForSecrets } from "../domain/secretScan";
 import { newShortId, pageFolder, taskFileName } from "../domain/text";
 import type { WebSettingsStore } from "../storage/settingsStore";
-import type { StoredFileRecord, WorkspaceStore } from "../storage/workspaceStore";
+import type { PendingMediaMove, StoredFileRecord, WorkspaceStore } from "../storage/workspaceStore";
 import type { GithubProxyApi, TreeUpdateSpec } from "./githubProxyApi";
 
 const MAX_BLOB_CONCURRENCY = 6;
@@ -110,11 +110,32 @@ export function createWebSyncEngine(deps: {
     return prefixes.some((p) => relPath.startsWith(p));
   }
 
+  function filterActivePendingMoves(
+    rawMoves: PendingMediaMove[] | undefined,
+    localMap: Map<string, StoredFileRecord>,
+    noSyncPrefixes: string[]
+  ): PendingMediaMove[] {
+    if (!rawMoves || rawMoves.length === 0) return [];
+    const active: PendingMediaMove[] = [];
+    for (const m of rawMoves) {
+      if (m.fromRelPath === m.toRelPath) continue;
+      if (isExcludedByNoSync(m.toRelPath, noSyncPrefixes)) continue;
+      if (localMap.has(m.toRelPath)) continue;
+      const targetOwner = owningMainRelPath(m.toRelPath);
+      if (!targetOwner || !localMap.has(targetOwner)) continue;
+      active.push(m);
+    }
+    return active;
+  }
+
   async function computeDirtyPaths(): Promise<string[]> {
     const localFiles = await deps.store.listSyncedFiles();
     const noSyncPrefixes = await collectNoSyncPrefixes(localFiles);
     const baselines = await deps.store.getBaselines();
+    const meta = await deps.store.getSyncMeta();
     const localMap = new Map(localFiles.map((f) => [f.relPath, f]));
+    const activeMoves = filterActivePendingMoves(meta.pendingMediaMoves, localMap, noSyncPrefixes);
+    const pendingMoveOrigins = new Set(activeMoves.map((m) => m.fromRelPath));
     const dirty: string[] = [];
 
     localMap.forEach((file, relPath) => {
@@ -124,6 +145,7 @@ export function createWebSyncEngine(deps: {
     });
     baselines.forEach((base, relPath) => {
       if (isExcludedByNoSync(relPath, noSyncPrefixes)) return;
+      if (pendingMoveOrigins.has(relPath)) return;
       if (isMediaAssetRelPath(relPath) && !localMap.has(relPath)) {
         const ownerMain = owningMainRelPath(relPath);
         if (ownerMain && localMap.has(ownerMain)) {
@@ -135,6 +157,9 @@ export function createWebSyncEngine(deps: {
         dirty.push(relPath);
       }
     });
+    for (const move of activeMoves) {
+      dirty.push(move.toRelPath);
+    }
     return dirty;
   }
 
@@ -202,16 +227,29 @@ export function createWebSyncEngine(deps: {
         const noSyncPrefixes = await collectNoSyncPrefixes(localFiles);
         const localMap = new Map(localFiles.map((f) => [f.relPath, f]));
         const baselines = await deps.store.getBaselines();
+        const prevSyncMeta = await deps.store.getSyncMeta();
+        const activeMoves = filterActivePendingMoves(
+          prevSyncMeta.pendingMediaMoves,
+          localMap,
+          noSyncPrefixes
+        );
+        const moveByFrom = new Map(activeMoves.map((m) => [m.fromRelPath, m]));
+        const moveByTo = new Map(activeMoves.map((m) => [m.toRelPath, m]));
+
         const allPaths = new Set<string>([
           ...Array.from(remoteBlobs.keys()),
           ...Array.from(localMap.keys()),
           ...Array.from(baselines.keys()),
+          ...activeMoves.map((m) => m.fromRelPath),
+          ...activeMoves.map((m) => m.toRelPath),
         ]);
 
         const toPull: Array<{ path: string; sha: string }> = [];
         const toDeleteLocal: string[] = [];
         const toPushUpsert: Array<{ path: string; bytes: Uint8Array; sha1: string }> = [];
         const toPushDelete: string[] = [];
+        const toPushMove: Array<{ fromRelPath: string; toRelPath: string; sha: string }> = [];
+        const droppedMissingMoveOrigins = new Set<string>();
         const conflicts: SyncConflict[] = [];
 
         const pathList = Array.from(allPaths);
@@ -222,6 +260,26 @@ export function createWebSyncEngine(deps: {
           const base = baselines.get(relPath);
           const remoteSha = remoteBlobs.get(relPath);
           const isMedia = isMediaAssetRelPath(relPath);
+
+          // Pending lazy-media folder move (soft-delete, restore, or renameFolder):
+          // commit as atomic tree copy (reusing remote blob SHA) + old-path delete.
+          const pendingMove = moveByFrom.get(relPath);
+          if (pendingMove) {
+            if (remoteSha) {
+              toPushMove.push({
+                fromRelPath: relPath,
+                toRelPath: pendingMove.toRelPath,
+                sha: remoteSha,
+              });
+            } else {
+              droppedMissingMoveOrigins.add(relPath);
+              await deps.store.deleteBaseline(relPath);
+            }
+            continue;
+          }
+          if (moveByTo.has(relPath) && !local) {
+            continue;
+          }
 
           // Lazy media: remote asset exists but was never downloaded locally.
           // Preserve baseline while the owning folder's main.md still exists locally (or on first discovery);
@@ -343,17 +401,21 @@ export function createWebSyncEngine(deps: {
 
         // Push atomic commit if local changes exist
         let finalCommitSha = headSha;
-        if (toPushUpsert.length > 0 || toPushDelete.length > 0) {
+        if (toPushUpsert.length > 0 || toPushDelete.length > 0 || toPushMove.length > 0) {
           const updates: TreeUpdateSpec[] = [];
           for (const item of toPushUpsert) {
             const blobSha = await deps.api.createBlob(repo, item.bytes);
             updates.push({ path: item.path, mode: "100644", type: "blob", sha: blobSha });
           }
+          for (const move of toPushMove) {
+            updates.push({ path: move.toRelPath, mode: "100644", type: "blob", sha: move.sha });
+            updates.push({ path: move.fromRelPath, mode: "100644", type: "blob", sha: null });
+          }
           for (const delPath of toPushDelete) {
             updates.push({ path: delPath, mode: "100644", type: "blob", sha: null });
           }
           const nextTreeSha = await deps.api.createTree(repo, baseTreeSha, updates);
-          const count = toPushUpsert.length + toPushDelete.length;
+          const count = toPushUpsert.length + toPushDelete.length + toPushMove.length;
           const message = `sync(web): update ${count} file${count === 1 ? "" : "s"}`;
           const nextCommitSha = await deps.api.createCommit(repo, message, nextTreeSha, headSha);
           const refRes = await deps.api.updateRef(repo, branch, nextCommitSha);
@@ -371,15 +433,64 @@ export function createWebSyncEngine(deps: {
               remoteSha: item.sha1,
             });
           }
+          for (const move of toPushMove) {
+            await deps.store.deleteBaseline(move.fromRelPath);
+            await deps.store.putBaseline({
+              relPath: move.toRelPath,
+              baseSha: move.sha,
+              remoteSha: move.sha,
+            });
+          }
           for (const delPath of toPushDelete) {
             await deps.store.deleteBaseline(delPath);
           }
         }
 
+        const pushedByFrom = new Map(toPushMove.map((m) => [m.fromRelPath, m]));
+        const seenPushedOrigins = new Set<string>();
+        const latestMeta = await deps.store.getSyncMeta();
+        const remainingPendingMoves: PendingMediaMove[] = [];
+        for (const m of latestMeta.pendingMediaMoves ?? []) {
+          const pushed = pushedByFrom.get(m.fromRelPath);
+          if (pushed) {
+            seenPushedOrigins.add(m.fromRelPath);
+            if (pushed.toRelPath !== m.toRelPath) {
+              // Move was concurrently chained while syncNow was in flight: rebase origin onto the pushed path.
+              remainingPendingMoves.push({
+                fromRelPath: pushed.toRelPath,
+                toRelPath: m.toRelPath,
+                remoteSha: pushed.sha,
+              });
+            }
+            continue;
+          }
+          if (droppedMissingMoveOrigins.has(m.fromRelPath)) continue;
+          if (localMap.has(m.toRelPath)) continue;
+          if (!remoteBlobs.has(m.fromRelPath) && !baselines.has(m.fromRelPath)) continue;
+          remainingPendingMoves.push(m);
+        }
+        // Detect concurrent round-trip return (e.g., soft-delete -> in-flight sync -> restore, or rename A->B->A)
+        // where workspaceStore collapsed the chained move out of sync_meta before updateRef finished.
+        for (const pushed of toPushMove) {
+          if (seenPushedOrigins.has(pushed.fromRelPath)) continue;
+          const originOwner = owningMainRelPath(pushed.fromRelPath);
+          const targetOwner = owningMainRelPath(pushed.toRelPath);
+          const hasOriginOwner = originOwner ? Boolean(await deps.store.getFile(originOwner)) : false;
+          const hasTargetOwner = targetOwner ? Boolean(await deps.store.getFile(targetOwner)) : false;
+          const hasLocalOriginAsset = Boolean(await deps.store.getFile(pushed.fromRelPath));
+          if (hasOriginOwner && !hasTargetOwner && !hasLocalOriginAsset) {
+            remainingPendingMoves.push({
+              fromRelPath: pushed.toRelPath,
+              toRelPath: pushed.fromRelPath,
+              remoteSha: pushed.sha,
+            });
+          }
+        }
         await deps.store.putSyncMeta({
           lastCommitSha: finalCommitSha,
           lastSyncAt: new Date().toISOString(),
           conflicts: [],
+          ...(remainingPendingMoves.length > 0 ? { pendingMediaMoves: remainingPendingMoves } : {}),
         });
         syncing = false;
         const doneState = await buildState("idle");

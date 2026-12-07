@@ -57,10 +57,17 @@ export interface SyncBaselineRecord {
   remoteSha: string;
 }
 
+export interface PendingMediaMove {
+  fromRelPath: string;
+  toRelPath: string;
+  remoteSha: string;
+}
+
 export interface SyncMetaRecord {
   lastCommitSha?: string;
   lastSyncAt?: string;
   conflicts: SyncConflict[];
+  pendingMediaMoves?: PendingMediaMove[];
 }
 
 const enc = new TextEncoder();
@@ -95,6 +102,9 @@ export interface WorkspaceStore extends WebChatStore {
   deleteBaseline(relPath: string): Promise<void>;
   getSyncMeta(): Promise<SyncMetaRecord>;
   putSyncMeta(meta: SyncMetaRecord): Promise<void>;
+  getPendingMediaMoves(): Promise<PendingMediaMove[]>;
+  getPendingMediaMoveOriginSync(targetRelPath: string): string | undefined;
+  listPendingMediaMoveOriginPrefixesSync(targetFolder: string): string[];
   countNoSyncPages(): Promise<number>;
   getCacheStats(): Promise<{ fileCount: number; totalBytes: number }>;
   clearRepoData(): Promise<void>;
@@ -129,12 +139,41 @@ export interface WorkspaceStore extends WebChatStore {
 export function createWorkspaceStore(kv: WebKVStore, initialRepoKey: string): WorkspaceStore {
   let repoKey = initialRepoKey;
   const folderByPageId = new Map<string, string>();
+  const pendingMoveOriginByTarget = new Map<string, string>();
   const listeners = new Set<MizeEventHandlers>();
   let onLocalMutation: (() => void) | null = null;
 
   const prefix = () => `${repoKey}::`;
   const fileKey = (relPath: string) => `${prefix()}${relPath}`;
   const notifyMutation = () => onLocalMutation?.();
+
+  function syncPendingMoveCache(moves?: PendingMediaMove[]) {
+    pendingMoveOriginByTarget.clear();
+    if (!moves) return;
+    for (const m of moves) {
+      pendingMoveOriginByTarget.set(m.toRelPath, m.fromRelPath);
+    }
+  }
+
+  async function readSyncMeta(): Promise<SyncMetaRecord> {
+    const meta = (await kv.get<SyncMetaRecord>("sync_meta", repoKey)) ?? { conflicts: [] };
+    syncPendingMoveCache(meta.pendingMediaMoves);
+    return meta;
+  }
+
+  async function writeSyncMeta(meta: SyncMetaRecord): Promise<void> {
+    const normalized: SyncMetaRecord = {
+      ...meta,
+      ...(meta.pendingMediaMoves && meta.pendingMediaMoves.length > 0
+        ? { pendingMediaMoves: meta.pendingMediaMoves }
+        : { pendingMediaMoves: undefined }),
+    };
+    if (!normalized.pendingMediaMoves) {
+      delete normalized.pendingMediaMoves;
+    }
+    syncPendingMoveCache(normalized.pendingMediaMoves);
+    await kv.put("sync_meta", repoKey, normalized);
+  }
 
   function emitEvent<K extends keyof MizeEventHandlers>(
     key: K,
@@ -259,11 +298,7 @@ export function createWorkspaceStore(kv: WebKVStore, initialRepoKey: string): Wo
     };
   }
 
-  async function moveFolderFiles(
-    oldPrefix: string,
-    newPrefix: string,
-    opts?: { migrateLazyMediaBaselines?: boolean }
-  ): Promise<void> {
+  async function moveFolderFiles(oldPrefix: string, newPrefix: string): Promise<void> {
     const files = await listSyncedFiles();
     const movedLocalPaths = new Set<string>();
     for (const f of files) {
@@ -274,25 +309,55 @@ export function createWorkspaceStore(kv: WebKVStore, initialRepoKey: string): Wo
         await deleteFile(f.relPath);
       }
     }
-    // Never mutate baselines for main.md or locally stored files: baselines represent the
-    // last-synced GitHub state so 3-way reconciliation pushes DELETE oldPrefix + UPSERT newPrefix.
-    // On folder rename, migrate only un-downloaded lazy remote media baselines so listPageAssets
-    // retains visibility of remote-only assets.
-    if (opts?.migrateLazyMediaBaselines) {
-      const baselines = await kv.listByPrefix<SyncBaselineRecord>("baselines", prefix());
-      for (const row of baselines) {
-        const b = row.value;
-        if (
-          b.relPath.startsWith(oldPrefix) &&
-          isMediaAssetRelPath(b.relPath) &&
-          !movedLocalPaths.has(b.relPath)
-        ) {
-          const suffix = b.relPath.slice(oldPrefix.length);
-          const nextRelPath = `${newPrefix}${suffix}`;
-          await kv.put("baselines", fileKey(nextRelPath), { ...b, relPath: nextRelPath });
-          await kv.delete("baselines", fileKey(b.relPath));
+    // Never mutate baselines on local folder moves (soft-delete, restore, renameFolder):
+    // baselines represent the last-synced GitHub state. For un-downloaded lazy remote media,
+    // record/chain pendingMediaMoves in sync_meta so syncEngine commits an atomic tree move
+    // (sha copy + old-path delete) without data loss or re-uploading blobs.
+    const meta = await readSyncMeta();
+    const existingMoves = meta.pendingMediaMoves ?? [];
+    const nextMoves: PendingMediaMove[] = [];
+    const coveredOrigins = new Set<string>();
+
+    for (const m of existingMoves) {
+      if (m.toRelPath.startsWith(oldPrefix)) {
+        const suffix = m.toRelPath.slice(oldPrefix.length);
+        const chainedTarget = `${newPrefix}${suffix}`;
+        coveredOrigins.add(m.fromRelPath);
+        if (chainedTarget !== m.fromRelPath) {
+          nextMoves.push({
+            fromRelPath: m.fromRelPath,
+            toRelPath: chainedTarget,
+            remoteSha: m.remoteSha,
+          });
+        }
+      } else {
+        coveredOrigins.add(m.fromRelPath);
+        nextMoves.push(m);
+      }
+    }
+
+    const baselines = await kv.listByPrefix<SyncBaselineRecord>("baselines", prefix());
+    for (const row of baselines) {
+      const b = row.value;
+      if (
+        b.relPath.startsWith(oldPrefix) &&
+        isMediaAssetRelPath(b.relPath) &&
+        !movedLocalPaths.has(b.relPath) &&
+        !coveredOrigins.has(b.relPath)
+      ) {
+        const sha = b.remoteSha || b.baseSha;
+        if (!sha) continue;
+        const suffix = b.relPath.slice(oldPrefix.length);
+        const target = `${newPrefix}${suffix}`;
+        if (target !== b.relPath) {
+          nextMoves.push({ fromRelPath: b.relPath, toRelPath: target, remoteSha: sha });
+          coveredOrigins.add(b.relPath);
         }
       }
+    }
+
+    if (existingMoves.length > 0 || nextMoves.length > 0) {
+      await writeSyncMeta({ ...meta, pendingMediaMoves: nextMoves });
     }
   }
 
@@ -354,6 +419,7 @@ export function createWorkspaceStore(kv: WebKVStore, initialRepoKey: string): Wo
 
   async function listPages(q = ""): Promise<IndexView> {
     const { pages, trash } = await scanPagesAndTrash();
+    await readSyncMeta();
     const folded = foldVi(q.trim());
     const allPages = Array.from(pages.values()).map((p) => p.meta);
     const filtered = folded ? allPages.filter((p) => foldVi(p.title).includes(folded)) : allPages;
@@ -449,9 +515,7 @@ export function createWorkspaceStore(kv: WebKVStore, initialRepoKey: string): Wo
     if (patch.renameFolder) {
       const candidate = pageFolder(nextTitle, id);
       if (candidate !== targetFolder) {
-        await moveFolderFiles(`pages/${targetFolder}/`, `pages/${candidate}/`, {
-          migrateLazyMediaBaselines: true,
-        });
+        await moveFolderFiles(`pages/${targetFolder}/`, `pages/${candidate}/`);
         targetFolder = candidate;
       }
     }
@@ -471,8 +535,10 @@ export function createWorkspaceStore(kv: WebKVStore, initialRepoKey: string): Wo
 
     if (permanent) {
       const files = await listSyncedFiles();
+      const deletedPrefixes: string[] = [];
       if (existing) {
         const pref = `pages/${existing.meta.folder}/`;
+        deletedPrefixes.push(pref);
         for (const f of files) {
           if (f.relPath.startsWith(pref)) await deleteFile(f.relPath);
         }
@@ -480,8 +546,20 @@ export function createWorkspaceStore(kv: WebKVStore, initialRepoKey: string): Wo
       for (const t of trash) {
         if (t.entry.id === id) {
           const pref = `.trash/${t.folder}/`;
+          deletedPrefixes.push(pref);
           for (const f of files) {
             if (f.relPath.startsWith(pref)) await deleteFile(f.relPath);
+          }
+        }
+      }
+      if (deletedPrefixes.length > 0) {
+        const meta = await readSyncMeta();
+        if (meta.pendingMediaMoves && meta.pendingMediaMoves.length > 0) {
+          const remaining = meta.pendingMediaMoves.filter(
+            (m) => !deletedPrefixes.some((p) => m.toRelPath.startsWith(p))
+          );
+          if (remaining.length !== meta.pendingMediaMoves.length) {
+            await writeSyncMeta({ ...meta, pendingMediaMoves: remaining });
           }
         }
       }
@@ -762,6 +840,7 @@ export function createWorkspaceStore(kv: WebKVStore, initialRepoKey: string): Wo
     setRepoKey: (next) => {
       repoKey = next;
       folderByPageId.clear();
+      pendingMoveOriginByTarget.clear();
     },
     getPageFolderSync: (pageId) => folderByPageId.get(pageId),
     listSyncedFiles,
@@ -780,11 +859,24 @@ export function createWorkspaceStore(kv: WebKVStore, initialRepoKey: string): Wo
     async deleteBaseline(relPath) {
       await kv.delete("baselines", fileKey(relPath));
     },
-    async getSyncMeta() {
-      return (await kv.get<SyncMetaRecord>("sync_meta", repoKey)) ?? { conflicts: [] };
+    getSyncMeta: readSyncMeta,
+    putSyncMeta: writeSyncMeta,
+    async getPendingMediaMoves() {
+      const meta = await readSyncMeta();
+      return meta.pendingMediaMoves ?? [];
     },
-    async putSyncMeta(meta) {
-      await kv.put("sync_meta", repoKey, meta);
+    getPendingMediaMoveOriginSync: (targetRelPath) => pendingMoveOriginByTarget.get(targetRelPath),
+    listPendingMediaMoveOriginPrefixesSync: (targetFolder) => {
+      const targetPrefix = `pages/${targetFolder}/assets/`;
+      const origins = new Set<string>();
+      pendingMoveOriginByTarget.forEach((fromRelPath, toRelPath) => {
+        if (!toRelPath.startsWith(targetPrefix)) return;
+        const idx = fromRelPath.lastIndexOf("/assets/");
+        if (idx > 0) {
+          origins.add(fromRelPath.slice(0, idx + "/assets/".length));
+        }
+      });
+      return Array.from(origins);
     },
     async countNoSyncPages() {
       const { pages } = await scanPagesAndTrash();
@@ -811,6 +903,7 @@ export function createWorkspaceStore(kv: WebKVStore, initialRepoKey: string): Wo
       await kv.deleteByPrefix("chat_messages", prefix());
       await kv.deleteByPrefix("chat_doc_cache", prefix());
       folderByPageId.clear();
+      pendingMoveOriginByTarget.clear();
     },
     listPages,
     createPage,

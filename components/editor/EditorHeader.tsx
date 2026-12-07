@@ -184,16 +184,16 @@ export function EditorHeader({
       setDesktopMenuOpen(false);
       return true;
     });
-    const onMouseDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       if (desktopMenuRef.current && !desktopMenuRef.current.contains(e.target as Node)) {
         setDesktopMenuOpen(false);
       }
     };
-    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("pointerdown", onPointerDown);
     return () => {
       unregEsc();
       unregBack();
-      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("pointerdown", onPointerDown);
     };
   }, [desktopMenuOpen]);
 
@@ -207,16 +207,16 @@ export function EditorHeader({
       onSetTocOpen(false);
       return true;
     });
-    const onMouseDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       if (tocRef.current && !tocRef.current.contains(e.target as Node)) {
         onSetTocOpen(false);
       }
     };
-    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("pointerdown", onPointerDown);
     return () => {
       unregEsc();
       unregBack();
-      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("pointerdown", onPointerDown);
     };
   }, [tocOpen, onSetTocOpen]);
 

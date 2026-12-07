@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { FolderInput } from "lucide-react";
+import { editorRemote } from "@/lib/editor/editorRemote";
 import {
   BACK_PRIORITY,
   ESCAPE_PRIORITY,
@@ -11,6 +12,19 @@ import {
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
 import { getPlatformCapabilities } from "@/src/client";
 import { PageIcon } from "../PageIcon";
+
+export async function cancelEditorSaveForDelete(pageId: string): Promise<void> {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("mize:page-deleting", { detail: { pageId } }));
+  }
+  await editorRemote.cancelSaveForDelete?.(pageId);
+}
+
+export function notifyEditorDeleteFailed(pageId: string): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("mize:page-delete-failed", { detail: { pageId } }));
+  }
+}
 
 // Number of live pages transitively parented under a trashed id (they stay
 // as orphans at root when the entry is emptied).

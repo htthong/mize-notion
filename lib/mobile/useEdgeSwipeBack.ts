@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-export const EDGE_SWIPE_ZONE_PX = 40;
+export const EDGE_SWIPE_ZONE_PX = 28;
 export const EDGE_SWIPE_ACTIVATE_DX_PX = 14;
 export const EDGE_SWIPE_CANCEL_DY_PX = 14;
 export const EDGE_SWIPE_COMMIT_DX_PX = 76;
@@ -47,10 +47,26 @@ export function createInitialEdgeSwipeState(): EdgeSwipeState {
   };
 }
 
+function hasTouchActionNone(node: ScrollableElementLike): boolean {
+  const cls = node.getAttribute("class") ?? "";
+  if (/\btouch-none\b/.test(cls)) return true;
+  if (typeof window !== "undefined" && typeof window.getComputedStyle === "function" && node instanceof Element) {
+    try {
+      return window.getComputedStyle(node).touchAction === "none";
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export function isInsideHorizontalScroller(target: ScrollableElementLike | null): boolean {
   let node: ScrollableElementLike | null = target;
   while (node) {
     if (node.getAttribute("data-no-swipe-back") !== null) {
+      return true;
+    }
+    if (hasTouchActionNone(node)) {
       return true;
     }
     const tag = node.tagName.toUpperCase();
@@ -63,6 +79,31 @@ export function isInsideHorizontalScroller(target: ScrollableElementLike | null)
     node = node.parentElement;
   }
   return false;
+}
+
+function hasActiveTextSelection(): boolean {
+  if (typeof window === "undefined" || typeof window.getSelection !== "function") return false;
+  const sel = window.getSelection();
+  return Boolean(sel && !sel.isCollapsed && sel.toString().length > 0);
+}
+
+/**
+ * Normalizes EventTarget (including iOS Safari Text nodes) to the nearest Element-like node
+ * so swipe-back guards (`data-no-swipe-back`, `touch-none`, horizontal scrollers) cannot be bypassed.
+ */
+export function resolveSwipeTargetElement(target: unknown): ScrollableElementLike | null {
+  if (!target || typeof target !== "object") return null;
+  if ("tagName" in target && typeof (target as { tagName?: unknown }).tagName === "string") {
+    return target as ScrollableElementLike;
+  }
+  if ("parentElement" in target) {
+    return resolveSwipeTargetElement((target as { parentElement?: unknown }).parentElement ?? null);
+  }
+  return null;
+}
+
+export function isEdgeSwipeBlocked(target: unknown): boolean {
+  return hasActiveTextSelection() || isInsideHorizontalScroller(resolveSwipeTargetElement(target));
 }
 
 export function evaluateEdgeSwipeStart(
@@ -126,7 +167,6 @@ export function evaluateEdgeSwipeMove(
     return { ...prev, currentX: input.clientX, currentY: input.clientY };
   }
 
-  // Already active
   if (absDy > EDGE_SWIPE_MAX_DY_PX * 1.35 || dx < 0) {
     return { ...prev, phase: "cancelled", progress: 0, ready: false };
   }
@@ -177,8 +217,8 @@ const INITIAL_INDICATOR: EdgeSwipeIndicatorState = {
 };
 
 /**
- * Listens passively on `window` for left-edge right-swipes on mobile viewports so swiping back
- * works seamlessly across Editor, Tasks, AI, and portaled modals/bottom sheets (including iOS PWA).
+ * Listens passively on `window` for left-edge right-swipes on mobile Web/PWA so swiping back
+ * works cleanly across Editor, Tasks, AI, and portaled modals/bottom sheets (including iOS PWA).
  */
 export function useEdgeSwipeBack({
   enabled,
@@ -203,24 +243,37 @@ export function useEdgeSwipeBack({
       return;
     }
 
+    const clearIndicator = () => {
+      setIndicator((cur) => (cur.active ? INITIAL_INDICATOR : cur));
+    };
+
     const onTouchStart = (e: TouchEvent) => {
-      if (!canGoBackRef.current()) {
+      if (e.touches.length !== 1 || !canGoBackRef.current()) {
         stateRef.current = createInitialEdgeSwipeState();
+        clearIndicator();
         return;
       }
       const touch = e.touches[0];
       if (!touch) return;
-      const target = e.target instanceof Element ? (e.target as unknown as ScrollableElementLike) : null;
-      stateRef.current = evaluateEdgeSwipeStart(stateRef.current, {
+      const next = evaluateEdgeSwipeStart(stateRef.current, {
         clientX: touch.clientX,
         clientY: touch.clientY,
         touchCount: e.touches.length,
         timestamp: Date.now(),
-        blocked: isInsideHorizontalScroller(target),
+        blocked: isEdgeSwipeBlocked(e.target),
       });
+      stateRef.current = next;
+      if (next.phase === "idle") {
+        clearIndicator();
+      }
     };
 
     const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 1) {
+        stateRef.current = createInitialEdgeSwipeState();
+        clearIndicator();
+        return;
+      }
       if (stateRef.current.phase === "idle" || stateRef.current.phase === "cancelled") return;
       const touch = e.touches[0];
       if (!touch) return;
@@ -237,7 +290,7 @@ export function useEdgeSwipeBack({
           touchY: next.startY,
         });
       } else {
-        setIndicator((cur) => (cur.active ? INITIAL_INDICATOR : cur));
+        clearIndicator();
       }
     };
 
@@ -250,7 +303,7 @@ export function useEdgeSwipeBack({
         timestamp: Date.now(),
       });
       stateRef.current = next;
-      setIndicator(INITIAL_INDICATOR);
+      clearIndicator();
       if (shouldGoBack) {
         onSwipeBackRef.current();
       }
@@ -258,7 +311,7 @@ export function useEdgeSwipeBack({
 
     const onTouchCancel = () => {
       stateRef.current = createInitialEdgeSwipeState();
-      setIndicator(INITIAL_INDICATOR);
+      clearIndicator();
     };
 
     window.addEventListener("touchstart", onTouchStart, { passive: true });

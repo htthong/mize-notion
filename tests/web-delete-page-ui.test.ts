@@ -30,6 +30,7 @@ vi.mock("zustand", async () => {
 import { CommandPalette } from "../components/CommandPalette";
 import { EditorHeader } from "../components/editor/EditorHeader";
 import { executeSoftDeleteCurrentPage } from "../components/editor/useEditorActions";
+import { ShellDeleteAndToast } from "../components/shell/ShellDeleteAndToast";
 import { TreeTrashSection } from "../components/tree/TreeAuxSections";
 import { EmptyConfirm } from "../components/tree/TreeModals";
 import type { PageMeta } from "../lib/pages/types";
@@ -40,6 +41,7 @@ import {
   setWebRuntimeBridge,
   type WebRuntimeBridge,
 } from "../src/client";
+import { useMobileIntent } from "../store/useMobileIntent";
 import { usePages } from "../store/usePages";
 
 function makePage(id: string, title: string): PageMeta {
@@ -60,6 +62,7 @@ afterEach(() => {
   resetPlatformInfoOverride();
   setWebRuntimeBridge(null);
   usePages.setState({ pages: {}, trash: [], currentId: null, history: [], loading: false, error: null });
+  useMobileIntent.getState().setBackExitHintVisible(false);
 });
 
 describe("Delete page UI across EditorHeader, CommandPalette, TreeTrashSection, and EmptyConfirm", () => {
@@ -211,11 +214,13 @@ describe("Delete page UI across EditorHeader, CommandPalette, TreeTrashSection, 
     expect(usePages.getState().currentId).toBeNull();
     expect(onOpenTree).toHaveBeenCalledTimes(1);
 
-    // Case 3: deletePage rejects -> reports error and preserves currentId
+    // Case 3: deletePage rejects -> calls restoreSaveOnError, reports error, and preserves currentId
     usePages.setState({ pages: { a: pages.a }, currentId: "a", history: [] });
+    const restoreSaveOnError = vi.fn();
     const ok3 = await executeSoftDeleteCurrentPage({
       pageId: "a",
       cancelPendingSave,
+      restoreSaveOnError,
       deletePage: async () => {
         throw new Error("Mất kết nối lưu trữ");
       },
@@ -225,7 +230,81 @@ describe("Delete page UI across EditorHeader, CommandPalette, TreeTrashSection, 
       onError,
     });
     expect(ok3).toBe(false);
+    expect(restoreSaveOnError).toHaveBeenCalledTimes(1);
     expect(usePages.getState().currentId).toBe("a");
     expect(onError).toHaveBeenCalledWith("Mất kết nối lưu trữ");
+  });
+
+  it("awaits async in-flight save settlement before calling deletePage", async () => {
+    const order: string[] = [];
+    usePages.setState({
+      pages: { p1: makePage("p1", "Đang lưu") },
+      currentId: "p1",
+      history: [],
+    });
+
+    const ok = await executeSoftDeleteCurrentPage({
+      pageId: "p1",
+      cancelPendingSave: async () => {
+        order.push("cancel:start");
+        await new Promise((r) => setTimeout(r, 15));
+        order.push("cancel:done");
+      },
+      deletePage: async () => {
+        order.push("deletePage");
+        return { id: "p1", title: "Đang lưu", deletedFrom: "root", deletedAt: "" };
+      },
+      refreshPages: async () => {},
+      refreshSync: () => {},
+      onOpenTree: () => {},
+      onError: () => {},
+    });
+
+    expect(ok).toBe(true);
+    expect(order).toEqual(["cancel:start", "cancel:done", "deletePage"]);
+
+    // If user switched to another page while deletePage was awaiting, do NOT clobber the new currentId
+    usePages.setState({
+      pages: {
+        p1: makePage("p1", "Đang xóa"),
+        p2: makePage("p2", "Trang mới chọn"),
+      },
+      currentId: "p1",
+      history: ["p2"],
+    });
+    const onOpenTree = vi.fn();
+    await executeSoftDeleteCurrentPage({
+      pageId: "p1",
+      cancelPendingSave: () => {},
+      deletePage: async () => {
+        usePages.getState().select("p2", { recordHistory: false });
+        return { id: "p1", title: "Đang xóa", deletedFrom: "root", deletedAt: "" };
+      },
+      refreshPages: async () => {},
+      refreshSync: () => {},
+      onOpenTree,
+      onError: () => {},
+    });
+    expect(usePages.getState().currentId).toBe("p2");
+    expect(onOpenTree).not.toHaveBeenCalled();
+  });
+
+  it("renders Command Palette SoftDeleteConfirm independently of mounted Editor and displays global exit hint toast", () => {
+    usePages.setState({
+      pages: { p1: makePage("p1", "Trang từ Palette") },
+      currentId: "p1",
+    });
+    useMobileIntent.getState().setBackExitHintVisible(true);
+    setWebRuntimeBridge(dummyWebBridge);
+
+    const html = renderToStaticMarkup(
+      createElement(ShellDeleteAndToast, {
+        deletePageId: "p1",
+        onCloseDelete: () => {},
+        onRefreshPages: async () => {},
+      })
+    );
+    expect(html).toContain("Chuyển “Trang từ Palette” vào thùng rác?");
+    expect(html).toContain("Vuốt hoặc nhấn Back lần nữa để thoát");
   });
 });

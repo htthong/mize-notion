@@ -9,7 +9,9 @@ import {
   installAndroidBackBridge,
   registerBackHandler,
   registerEscapeHandler,
+  subscribeBackStackChange,
 } from "@/lib/mobile/backStack";
+import { isEdgeSwipeBlocked } from "@/lib/mobile/useEdgeSwipeBack";
 import {
   installWebHistoryBackBridge,
   type WebBackBridgeHandle,
@@ -18,6 +20,7 @@ export {
   ESCAPE_PRIORITY,
   hasActiveBackOverlay,
   highestEscapePriority,
+  isEdgeSwipeBlocked,
   registerEscapeHandler,
 };
 import {
@@ -382,6 +385,22 @@ export function subscribeShellRuntimeEvents(
 
 let activeWebBackBridge: WebBackBridgeHandle | null = null;
 
+function isStandalonePwaDisplayMode(): boolean {
+  if (typeof window === "undefined") return false;
+  if (typeof window.matchMedia === "function" && window.matchMedia("(display-mode: standalone)").matches) {
+    return true;
+  }
+  return Boolean((window.navigator as Navigator & { standalone?: boolean })?.standalone);
+}
+
+export function armWebBackGuard(): void {
+  activeWebBackBridge?.armGuard();
+}
+
+export function syncWebBackGuard(): void {
+  activeWebBackBridge?.syncGuard();
+}
+
 export function triggerInAppBack(): boolean {
   if (activeWebBackBridge) {
     return activeWebBackBridge.triggerInAppBack();
@@ -390,8 +409,11 @@ export function triggerInAppBack(): boolean {
 }
 
 export function bindShellBackNavigation(opts: {
+  hasOpenModal?: () => boolean;
   closeModalsIfOpen: () => boolean;
   navigateBackToTree: () => boolean;
+  isMobileViewport?: () => boolean;
+  canNavigateBack?: () => boolean;
 }): () => void {
   let hintTimer: ReturnType<typeof setTimeout> | null = null;
   const showExitHint = () => {
@@ -410,23 +432,40 @@ export function bindShellBackNavigation(opts: {
     useMobileIntent.getState().setBackExitHintVisible(false);
   };
 
-  const unregModal = registerBackHandler(BACK_PRIORITY.MODAL, opts.closeModalsIfOpen);
+  const unregModal = registerBackHandler(
+    BACK_PRIORITY.MODAL,
+    opts.closeModalsIfOpen,
+    opts.hasOpenModal ? { isActive: opts.hasOpenModal } : undefined
+  );
   const unregNav = registerBackHandler(BACK_PRIORITY.NAVIGATION, opts.navigateBackToTree);
   const unregBridge = installAndroidBackBridge({
     onExitHint: showExitHint,
   });
 
   let webBridge: WebBackBridgeHandle | null = null;
+  let unsubBackStack: (() => void) | null = null;
   if (getPlatformCapabilities().isWeb) {
+    const isMobileOrStandalone = () =>
+      Boolean(opts.isMobileViewport?.()) || isStandalonePwaDisplayMode();
     webBridge = installWebHistoryBackBridge({
-      dispatchLayer: () => dispatchBackLayer({ dismissKeyboard: true }),
+      dispatchLayer: () =>
+        dispatchBackLayer({ dismissKeyboard: isMobileOrStandalone() }),
+      shouldArmGuard: () =>
+        isMobileOrStandalone() ||
+        hasActiveBackOverlay() ||
+        Boolean(opts.canNavigateBack?.()),
+      trapRootExit: isMobileOrStandalone,
       onExitHint: showExitHint,
       onClearExitHint: clearExitHint,
     });
     activeWebBackBridge = webBridge;
+    unsubBackStack = subscribeBackStackChange(() => {
+      webBridge?.syncGuard();
+    });
   }
 
   return () => {
+    unsubBackStack?.();
     unregModal();
     unregNav();
     unregBridge();

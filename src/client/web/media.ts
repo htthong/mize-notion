@@ -60,7 +60,20 @@ export function createWebMediaManager(deps: {
 }): WebMediaManager {
   const objectUrlByRelPath = new Map<string, string>();
   const assetNameByObjectUrl = new Map<string, string>();
+  const emittedProxyPrefixesByPageId = new Map<string, Set<string>>();
   let authRevision = 0;
+
+  function recordEmittedProxyPrefix(pageId: string, resolvedRelPath: string): void {
+    const idx = resolvedRelPath.lastIndexOf("/assets/");
+    if (idx <= 0) return;
+    const relPrefix = resolvedRelPath.slice(0, idx + "/assets/".length);
+    let set = emittedProxyPrefixesByPageId.get(pageId);
+    if (!set) {
+      set = new Set<string>();
+      emittedProxyPrefixesByPageId.set(pageId, set);
+    }
+    set.add(relPrefix);
+  }
 
   function cacheObjectUrl(relPath: string, assetName: string, bytes: Uint8Array, mime: string): string | null {
     if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
@@ -76,10 +89,19 @@ export function createWebMediaManager(deps: {
     return url;
   }
 
-  function proxyUrlFor(folder: string, assetName: string): string {
+  function proxyUrlFor(folder: string, assetName: string, pageId?: string): string {
     const ref = deps.getRepoRef();
     if (!ref) return `./assets/${encodeURIComponent(assetName)}`;
-    const base = `/api/media/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/${encodeURIComponent(ref.branch)}/pages/${encodeURIComponent(folder)}/assets/${encodeURIComponent(assetName)}`;
+    const targetRelPath = `pages/${folder}/assets/${assetName}`;
+    const resolvedRelPath = deps.store.getPendingMediaMoveOriginSync(targetRelPath) ?? targetRelPath;
+    if (pageId) {
+      recordEmittedProxyPrefix(pageId, resolvedRelPath);
+    }
+    const encodedPath = resolvedRelPath
+      .split("/")
+      .map((seg) => encodeURIComponent(seg))
+      .join("/");
+    const base = `/api/media/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/${encodeURIComponent(ref.branch)}/${encodedPath}`;
     return authRevision > 0 ? `${base}?rev=${authRevision}` : base;
   }
 
@@ -89,7 +111,7 @@ export function createWebMediaManager(deps: {
       const relPath = `pages/${folder}/assets/${assetName}`;
       const localUrl = objectUrlByRelPath.get(relPath);
       if (localUrl) return localUrl;
-      return proxyUrlFor(folder, assetName);
+      return proxyUrlFor(folder, assetName, pageId);
     }
     return `./assets/${encodeURIComponent(assetName)}`;
   }
@@ -115,6 +137,7 @@ export function createWebMediaManager(deps: {
       const refMap = new Map(refs.map((r) => [r.fileName, r]));
       const files = await deps.store.listSyncedFiles();
       const baselines = await deps.store.getBaselines();
+      const pendingMoves = await deps.store.getPendingMediaMoves();
       const prefix = `pages/${folder}/assets/`;
       const byName = new Map<string, PageAssetInfo>();
       for (const f of files) {
@@ -131,7 +154,7 @@ export function createWebMediaManager(deps: {
           ...(ref?.alt ? { alt: ref.alt } : {}),
         });
       }
-      baselines.forEach((_b, relPath) => {
+      const addLazyRemoteAsset = (relPath: string) => {
         if (!relPath.startsWith(prefix)) return;
         const fileName = relPath.slice(prefix.length);
         if (!fileName || fileName.includes("/") || byName.has(fileName)) return;
@@ -144,7 +167,11 @@ export function createWebMediaManager(deps: {
           referenced: Boolean(ref),
           ...(ref?.alt ? { alt: ref.alt } : {}),
         });
-      });
+      };
+      baselines.forEach((_b, relPath) => addLazyRemoteAsset(relPath));
+      for (const move of pendingMoves) {
+        addLazyRemoteAsset(move.toRelPath);
+      }
       return Array.from(byName.values());
     },
 
@@ -236,18 +263,38 @@ export function createWebMediaManager(deps: {
       });
       const folder = deps.store.getPageFolderSync(pageId);
       const ref = deps.getRepoRef();
-      if (folder && ref) {
-        const prefix = `/api/media/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/${encodeURIComponent(ref.branch)}/pages/${encodeURIComponent(folder)}/assets/`;
-        const re = new RegExp(`${escapeRegExp(prefix)}([^)"'\\s?#]+)(?:\\?[^)"'\\s#]*)?`, "g");
-        out = out.replace(re, (_m, encodedName: string) => {
-          let decoded = encodedName;
-          try {
-            decoded = decodeURIComponent(encodedName);
-          } catch {
-            // Keep raw name on malformed URI encoding.
+      if (ref) {
+        const repoBase = `/api/media/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/${encodeURIComponent(ref.branch)}/`;
+        const prefixSet = new Set<string>();
+        if (folder) {
+          prefixSet.add(`pages/${folder}/assets/`);
+          for (const p of deps.store.listPendingMediaMoveOriginPrefixesSync(folder)) {
+            prefixSet.add(p);
           }
-          return `./assets/${decoded}`;
-        });
+        }
+        const emitted = emittedProxyPrefixesByPageId.get(pageId);
+        if (emitted) {
+          emitted.forEach((p) => prefixSet.add(p));
+        }
+        for (const relPrefix of Array.from(prefixSet)) {
+          const encodedPrefix = `${repoBase}${relPrefix
+            .split("/")
+            .map((seg) => encodeURIComponent(seg))
+            .join("/")}`;
+          const re = new RegExp(
+            `${escapeRegExp(encodedPrefix)}([^)"'\\s?#]+)(?:\\?[^)"'\\s#]*)?`,
+            "g"
+          );
+          out = out.replace(re, (_m, encodedName: string) => {
+            let decoded = encodedName;
+            try {
+              decoded = decodeURIComponent(encodedName);
+            } catch {
+              // Keep raw name on malformed URI encoding.
+            }
+            return `./assets/${decoded}`;
+          });
+        }
       }
       return out;
     },
@@ -278,6 +325,7 @@ export function createWebMediaManager(deps: {
       }
       objectUrlByRelPath.clear();
       assetNameByObjectUrl.clear();
+      emittedProxyPrefixesByPageId.clear();
     },
 
     bumpMediaAuthRevision() {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { stringifyMain } from "../src/client/web/domain/frontmatter";
 import { gitBlobSha1 } from "../src/client/web/domain/gitSha";
+import { createWebMediaManager } from "../src/client/web/media";
 import { createMemoryKVStore } from "../src/client/web/storage/idb";
 import { createWebSettingsStore } from "../src/client/web/storage/settingsStore";
 import { createWorkspaceStore } from "../src/client/web/storage/workspaceStore";
@@ -287,5 +288,302 @@ describe("WebSyncEngine page deletion, restore, rename, lazy media, and noSync t
     const s = await engine.syncNow();
     expect(s.status).toBe("idle");
     expect(mock.remotePaths()).toEqual([]);
+  });
+
+  it("preserves un-downloaded lazy remote media on GitHub across soft-delete -> sync -> restore -> sync", async () => {
+    const md = stringifyMain(
+      {
+        id: "l1a1",
+        title: "Trang có ảnh lazy",
+        parentId: "root",
+        created: "2026-12-01T00:00:00.000Z",
+        updated: "2026-12-01T00:00:00.000Z",
+        noSync: false,
+        isTemplate: false,
+      },
+      "![pic](./assets/photo.png)\n"
+    );
+    const mock = createStatefulGithubMock({
+      "pages/trang-co-anh-lazy_l1a1/main.md": new TextEncoder().encode(md),
+      "pages/trang-co-anh-lazy_l1a1/assets/photo.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x01]),
+    });
+
+    const kv = createMemoryKVStore();
+    const store = createWorkspaceStore(kv, "htthong/mize-notes@main");
+    const settings = createWebSettingsStore(undefined, { repo: "htthong/mize-notes", branch: "main" });
+    const engine = createWebSyncEngine({ store, settings, api: mock.api });
+
+    await engine.syncNow();
+    expect(await engine.getDirtyCount()).toBe(0);
+
+    // Soft-delete -> sync moves lazy photo.png into .trash/<folder>/assets/photo.png on GitHub
+    await store.deletePage("l1a1", false);
+    const s1 = await engine.syncNow();
+    expect(s1.status).toBe("idle");
+    expect(await engine.getDirtyCount()).toBe(0);
+    expect(mock.hasRemotePath("pages/trang-co-anh-lazy_l1a1/assets/photo.png")).toBe(false);
+    expect(
+      mock.remotePaths().some((p) => p.startsWith(".trash/l1a1_") && p.endsWith("/assets/photo.png"))
+    ).toBe(true);
+
+    // Restore -> sync moves lazy photo.png back into pages/.../assets/photo.png on GitHub
+    await store.restorePage("l1a1");
+    const s2 = await engine.syncNow();
+    expect(s2.status).toBe("idle");
+    expect(await engine.getDirtyCount()).toBe(0);
+    expect(mock.hasRemotePath("pages/trang-co-anh-lazy_l1a1/assets/photo.png")).toBe(true);
+    expect(mock.remotePaths().some((p) => p.startsWith(".trash/"))).toBe(false);
+  });
+
+  it("moves un-downloaded lazy remote media cleanly on renameFolder across repeated sync cycles without 404 or data loss", async () => {
+    const md = stringifyMain(
+      {
+        id: "l2b2",
+        title: "Tên cũ",
+        parentId: "root",
+        created: "2026-12-01T00:00:00.000Z",
+        updated: "2026-12-01T00:00:00.000Z",
+        noSync: false,
+        isTemplate: false,
+      },
+      "![chart](./assets/chart.png)\n"
+    );
+    const mock = createStatefulGithubMock({
+      "pages/ten-cu_l2b2/main.md": new TextEncoder().encode(md),
+      "pages/ten-cu_l2b2/assets/chart.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x02]),
+    });
+
+    const kv = createMemoryKVStore();
+    const store = createWorkspaceStore(kv, "htthong/mize-notes@main");
+    const settings = createWebSettingsStore(undefined, { repo: "htthong/mize-notes", branch: "main" });
+    const media = createWebMediaManager({
+      store,
+      getRepoRef: () => ({ owner: "htthong", repo: "mize-notes", branch: "main" }),
+    });
+    const engine = createWebSyncEngine({ store, settings, api: mock.api });
+
+    await engine.syncNow();
+    await store.updatePage("l2b2", { title: "Tên mới", renameFolder: true });
+
+    // Before sync: listPageAssets still exposes chart.png and mediaUrl resolves from old synced remote path (no 404)
+    const assetsBeforeSync = await media.listPageAssets("l2b2");
+    expect(assetsBeforeSync.some((a) => a.fileName === "chart.png")).toBe(true);
+    expect(media.mediaUrl("l2b2", "chart.png")).toContain("pages/ten-cu_l2b2/assets/chart.png");
+
+    // Sync #1 moves chart.png on GitHub atomically and clears dirty count
+    const s1 = await engine.syncNow();
+    expect(s1.status).toBe("idle");
+    expect(await engine.getDirtyCount()).toBe(0);
+    expect(mock.hasRemotePath("pages/ten-cu_l2b2/assets/chart.png")).toBe(false);
+    expect(mock.hasRemotePath("pages/ten-moi_l2b2/assets/chart.png")).toBe(true);
+    expect(media.mediaUrl("l2b2", "chart.png")).toContain("pages/ten-moi_l2b2/assets/chart.png");
+
+    // Sync #2 stays completely clean and MUST NOT delete the moved asset
+    const s2 = await engine.syncNow();
+    expect(s2.status).toBe("idle");
+    expect(await engine.getDirtyCount()).toBe(0);
+    expect(mock.hasRemotePath("pages/ten-moi_l2b2/assets/chart.png")).toBe(true);
+  });
+
+  it("drops pending lazy media move when soft-deleted page is permanently deleted before sync", async () => {
+    const md = stringifyMain(
+      {
+        id: "l3c3",
+        title: "Xóa luôn trước sync",
+        parentId: "root",
+        created: "2026-12-01T00:00:00.000Z",
+        updated: "2026-12-01T00:00:00.000Z",
+        noSync: false,
+        isTemplate: false,
+      },
+      "![pic](./assets/gone.png)\n"
+    );
+    const mock = createStatefulGithubMock({
+      "pages/xoa-luon-truoc-sync_l3c3/main.md": new TextEncoder().encode(md),
+      "pages/xoa-luon-truoc-sync_l3c3/assets/gone.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x03]),
+    });
+
+    const kv = createMemoryKVStore();
+    const store = createWorkspaceStore(kv, "htthong/mize-notes@main");
+    const settings = createWebSettingsStore(undefined, { repo: "htthong/mize-notes", branch: "main" });
+    const engine = createWebSyncEngine({ store, settings, api: mock.api });
+
+    await engine.syncNow();
+    await store.deletePage("l3c3", false);
+    await store.deletePage("l3c3", true);
+
+    const s = await engine.syncNow();
+    expect(s.status).toBe("idle");
+    expect(await engine.getDirtyCount()).toBe(0);
+    expect(mock.remotePaths()).toEqual([]);
+  });
+
+  it("rewrites emitted /api/media/.trash/... URLs back to ./assets/... in toStoredBody even after background sync clears pendingMediaMoves", async () => {
+    const md = stringifyMain(
+      {
+        id: "r4d4",
+        title: "Ảnh khôi phục",
+        parentId: "root",
+        created: "2026-12-01T00:00:00.000Z",
+        updated: "2026-12-01T00:00:00.000Z",
+        noSync: false,
+        isTemplate: false,
+      },
+      "![pic](./assets/photo.png)\n"
+    );
+    const mock = createStatefulGithubMock({
+      "pages/anh-khoi-phuc_r4d4/main.md": new TextEncoder().encode(md),
+      "pages/anh-khoi-phuc_r4d4/assets/photo.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x04]),
+    });
+
+    const kv = createMemoryKVStore();
+    const store = createWorkspaceStore(kv, "htthong/mize-notes@main");
+    const settings = createWebSettingsStore(undefined, { repo: "htthong/mize-notes", branch: "main" });
+    const media = createWebMediaManager({
+      store,
+      getRepoRef: () => ({ owner: "htthong", repo: "mize-notes", branch: "main" }),
+    });
+    const engine = createWebSyncEngine({ store, settings, api: mock.api });
+
+    // Initial sync -> soft-delete -> sync moves photo into .trash/
+    await engine.syncNow();
+    await store.deletePage("r4d4", false);
+    await engine.syncNow();
+
+    // Restore opens page in Editor immediately BEFORE background sync finishes
+    await store.restorePage("r4d4");
+    const restoredDetail = await store.getPage("r4d4");
+    const editorDisplayBody = media.toDisplayBody(restoredDetail.body, "r4d4");
+    expect(editorDisplayBody).toContain("/api/media/htthong/mize-notes/main/.trash/");
+
+    // Background sync runs and clears pendingMediaMoves
+    const s = await engine.syncNow();
+    expect(s.status).toBe("idle");
+    expect(await store.getPendingMediaMoves()).toEqual([]);
+
+    // User edits the still-open page -> toStoredBody MUST still rewrite old .trash proxy URL back to ./assets/photo.png!
+    const storedAfterEdit = media.toStoredBody(`${editorDisplayBody}\nDòng mới`, "r4d4");
+    expect(storedAfterEdit).toBe("![pic](./assets/photo.png)\n\nDòng mới");
+    expect(storedAfterEdit).not.toContain("/api/media/");
+  });
+
+  it("rebases concurrently chained pendingMediaMoves when a folder moves while syncNow is in flight", async () => {
+    const md = stringifyMain(
+      {
+        id: "c5e5",
+        title: "Gốc",
+        parentId: "root",
+        created: "2026-12-01T00:00:00.000Z",
+        updated: "2026-12-01T00:00:00.000Z",
+        noSync: false,
+        isTemplate: false,
+      },
+      "![pic](./assets/img.png)\n"
+    );
+    const mock = createStatefulGithubMock({
+      "pages/goc_c5e5/main.md": new TextEncoder().encode(md),
+      "pages/goc_c5e5/assets/img.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x05]),
+    });
+
+    const kv = createMemoryKVStore();
+    const store = createWorkspaceStore(kv, "htthong/mize-notes@main");
+    const settings = createWebSettingsStore(undefined, { repo: "htthong/mize-notes", branch: "main" });
+
+    let triggerMidSyncMove: (() => Promise<void>) | null = null;
+    const wrappedApi = {
+      ...mock.api,
+      async updateRef(repo: string, branch: string, sha: string) {
+        if (triggerMidSyncMove) {
+          const fn = triggerMidSyncMove;
+          triggerMidSyncMove = null;
+          await fn();
+        }
+        return mock.api.updateRef(repo, branch, sha);
+      },
+    };
+    const engine = createWebSyncEngine({ store, settings, api: wrappedApi });
+
+    // Initial sync pulls page + lazy baseline at pages/goc_c5e5/assets/img.png
+    await engine.syncNow();
+
+    // Local rename #1: goc -> giua
+    await store.updatePage("c5e5", { title: "Giữa", renameFolder: true });
+
+    // While sync #1 is in-flight (before updateRef returns), user soft-deletes page c5e5
+    triggerMidSyncMove = async () => {
+      await store.deletePage("c5e5", false);
+    };
+
+    const s1 = await engine.syncNow();
+    expect(s1.status).toBe("idle");
+    expect(mock.hasRemotePath("pages/giua_c5e5/assets/img.png")).toBe(true);
+
+    // Next sync MUST move pages/giua_c5e5/assets/img.png into .trash/c5e5_*/assets/img.png instead of deleting it!
+    const s2 = await engine.syncNow();
+    expect(s2.status).toBe("idle");
+    expect(mock.hasRemotePath("pages/giua_c5e5/assets/img.png")).toBe(false);
+    expect(
+      mock.remotePaths().some((p) => p.startsWith(".trash/c5e5_") && p.endsWith("/assets/img.png"))
+    ).toBe(true);
+  });
+
+  it("preserves lazy remote media on concurrent round-trip restore during in-flight soft-delete sync", async () => {
+    const md = stringifyMain(
+      {
+        id: "r6f6",
+        title: "Khôi phục ngay",
+        parentId: "root",
+        created: "2026-12-01T00:00:00.000Z",
+        updated: "2026-12-01T00:00:00.000Z",
+        noSync: false,
+        isTemplate: false,
+      },
+      "![pic](./assets/keep.png)\n"
+    );
+    const mock = createStatefulGithubMock({
+      "pages/khoi-phuc-ngay_r6f6/main.md": new TextEncoder().encode(md),
+      "pages/khoi-phuc-ngay_r6f6/assets/keep.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x06]),
+    });
+
+    const kv = createMemoryKVStore();
+    const store = createWorkspaceStore(kv, "htthong/mize-notes@main");
+    const settings = createWebSettingsStore(undefined, { repo: "htthong/mize-notes", branch: "main" });
+
+    let triggerMidSyncRestore: (() => Promise<void>) | null = null;
+    const wrappedApi = {
+      ...mock.api,
+      async updateRef(repo: string, branch: string, sha: string) {
+        if (triggerMidSyncRestore) {
+          const fn = triggerMidSyncRestore;
+          triggerMidSyncRestore = null;
+          await fn();
+        }
+        return mock.api.updateRef(repo, branch, sha);
+      },
+    };
+    const engine = createWebSyncEngine({ store, settings, api: wrappedApi });
+
+    // Initial sync
+    await engine.syncNow();
+
+    // Soft-delete page -> queues pages/khoi-phuc-ngay_r6f6/assets/keep.png -> .trash/r6f6_*/assets/keep.png
+    await store.deletePage("r6f6", false);
+
+    // While soft-delete sync is in flight, user restores the page back to pages/khoi-phuc-ngay_r6f6/
+    triggerMidSyncRestore = async () => {
+      await store.restorePage("r6f6");
+    };
+
+    const s1 = await engine.syncNow();
+    expect(s1.status).toBe("idle");
+    expect(
+      mock.remotePaths().some((p) => p.startsWith(".trash/r6f6_") && p.endsWith("/assets/keep.png"))
+    ).toBe(true);
+
+    // Sync #2 MUST reverse-move keep.png from .trash back to pages/khoi-phuc-ngay_r6f6/assets/keep.png!
+    const s2 = await engine.syncNow();
+    expect(s2.status).toBe("idle");
+    expect(mock.hasRemotePath("pages/khoi-phuc-ngay_r6f6/assets/keep.png")).toBe(true);
+    expect(mock.remotePaths().some((p) => p.startsWith(".trash/"))).toBe(false);
   });
 });

@@ -28,13 +28,30 @@ interface StackEntry {
   id: number;
   priority: number;
   handler: BackHandler;
+  isActive?: () => boolean;
+}
+
+export interface RegisterBackHandlerOptions {
+  isActive?: () => boolean;
 }
 
 let nextId = 1;
 const entries: StackEntry[] = [];
 const escapeEntries: StackEntry[] = [];
+const backStackListeners = new Set<() => void>();
 let lastRootBackMs = 0;
 let escapeWindowAttached = false;
+
+function notifyBackStackChange(): void {
+  backStackListeners.forEach((cb) => cb());
+}
+
+export function subscribeBackStackChange(cb: () => void): () => void {
+  backStackListeners.add(cb);
+  return () => {
+    backStackListeners.delete(cb);
+  };
+}
 
 declare global {
   interface Window {
@@ -42,9 +59,14 @@ declare global {
   }
 }
 
-function insertEntry(list: StackEntry[], priority: number, handler: BackHandler): () => void {
+function insertEntry(
+  list: StackEntry[],
+  priority: number,
+  handler: BackHandler,
+  opts?: RegisterBackHandlerOptions
+): () => void {
   const id = nextId++;
-  list.push({ id, priority, handler });
+  list.push({ id, priority, handler, ...(opts?.isActive ? { isActive: opts.isActive } : {}) });
   return () => {
     const idx = list.findIndex((e) => e.id === id);
     if (idx !== -1) list.splice(idx, 1);
@@ -76,12 +98,22 @@ function syncEscapeWindowListener(): void {
   }
 }
 
-export function registerBackHandler(priority: number, handler: BackHandler): () => void {
-  return insertEntry(entries, priority, handler);
+export function registerBackHandler(
+  priority: number,
+  handler: BackHandler,
+  opts?: RegisterBackHandlerOptions
+): () => void {
+  const remove = insertEntry(entries, priority, handler, opts);
+  notifyBackStackChange();
+  return () => {
+    remove();
+    notifyBackStackChange();
+  };
 }
 
 export function resetBackHandlersForTest(): void {
   entries.length = 0;
+  backStackListeners.clear();
   lastRootBackMs = 0;
 }
 
@@ -149,7 +181,11 @@ export interface BackDispatchOptions {
 }
 
 export function hasActiveBackOverlay(): boolean {
-  return entries.some((entry) => entry.priority > BACK_PRIORITY.NAVIGATION);
+  return entries.some(
+    (entry) =>
+      entry.priority > BACK_PRIORITY.NAVIGATION &&
+      (entry.isActive ? entry.isActive() : true)
+  );
 }
 
 /**

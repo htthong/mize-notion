@@ -5,8 +5,7 @@ import { CalendarDays, CheckSquare, ChevronLeft, FileText, FolderTree, Search, S
 import { useEdgeSwipeBack } from "@/lib/mobile/useEdgeSwipeBack";
 import { useKeyboardVisible } from "@/lib/mobile/useKeyboardVisible";
 import { getPlatformCapabilities } from "@/src/client";
-import { useMobileIntent } from "@/store/useMobileIntent";
-import { hasValidBackHistory, usePages } from "@/store/usePages";
+import { usePages } from "@/store/usePages";
 import type { WorkspaceViewKind } from "@/store/useWorkspaceView";
 import { Chat } from "../Chat";
 import type { SettingsTab } from "../SettingsDialog";
@@ -57,16 +56,11 @@ export function ShellMobileLayout({
   onOpenTemplatePicker: (req?: TemplatePickerRequest) => void;
 }) {
   const { keyboardOpen } = useKeyboardVisible(true);
-  const backExitHintVisible = useMobileIntent((s) => s.backExitHintVisible);
   const isWeb = getPlatformCapabilities().isWeb;
 
   const edgeSwipe = useEdgeSwipeBack({
-    enabled: true,
-    canGoBack: () => {
-      if (mobileTab !== "tree" || hasActiveBackOverlay()) return true;
-      const st = usePages.getState();
-      return hasValidBackHistory(st.pages, st.currentId, st.history);
-    },
+    enabled: isWeb,
+    canGoBack: () => mobileTab !== "tree" || hasActiveBackOverlay(),
     onSwipeBack: () => {
       triggerInAppBack();
     },
@@ -243,27 +237,17 @@ export function ShellMobileLayout({
         <div
           aria-hidden="true"
           style={{
-            top: `${Math.max(88, Math.min(edgeSwipe.touchY - 20, 520))}px`,
+            top: `clamp(88px, ${Math.round(edgeSwipe.touchY - 20)}px, calc(100dvh - 96px))`,
             transform: `translate3d(${Math.round(edgeSwipe.progress * 26 - 8)}px, 0, 0) scale(${(0.85 + edgeSwipe.progress * 0.15).toFixed(2)})`,
             opacity: Math.min(1, 0.35 + edgeSwipe.progress * 0.65),
           }}
-          className={`pointer-events-none fixed left-0 z-50 flex h-10 w-10 items-center justify-center rounded-r-full border border-l-0 shadow-popover transition-colors ${
+          className={`pointer-events-none fixed left-0 z-[60] flex h-10 w-10 items-center justify-center rounded-r-full border border-l-0 shadow-popover transition-colors ${
             edgeSwipe.ready
               ? "border-zinc-800 bg-zinc-900 text-white dark:border-zinc-200 dark:bg-zinc-100 dark:text-zinc-900"
               : "border-zinc-200/90 bg-white/95 text-zinc-700 dark:border-white/[0.12] dark:bg-[#1b1b1f]/95 dark:text-zinc-200"
           }`}
         >
           <ChevronLeft className="h-5 w-5" strokeWidth={2.1} />
-        </div>
-      )}
-
-      {backExitHintVisible && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full bg-zinc-900/95 px-4 py-2 text-xs font-medium text-white shadow-popover dark:bg-zinc-100 dark:text-zinc-900"
-        >
-          {isWeb ? "Vuốt hoặc nhấn Back lần nữa để thoát" : "Nhấn Back lần nữa để thoát"}
         </div>
       )}
 

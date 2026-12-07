@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import {
   FormattingToolbarController,
   SuggestionMenuController,
@@ -108,17 +108,6 @@ export function Editor({
     resumeSave: sync.resumeSave,
   });
 
-  useEffect(() => {
-    const onRequestDelete = (e: Event) => {
-      const targetId = (e as CustomEvent<{ pageId?: string }>).detail?.pageId;
-      if (!targetId || targetId === pageIdLiveRef.current) {
-        setDeleteConfirmOpen(true);
-      }
-    };
-    window.addEventListener("mize:request-delete-page", onRequestDelete);
-    return () => window.removeEventListener("mize:request-delete-page", onRequestDelete);
-  }, []);
-
   // R-T9-orphan-ui: dangling parentId (parent trashed or turned into template).
   const orphanParentId = (() => {
     const m = pages[pageId];
@@ -183,7 +172,7 @@ export function Editor({
           onToggleNoSync={() => void actions.toggleNoSync()}
           onChangePageWidth={setPageWidthPref}
           onSetTocOpen={setTocOpen}
-          onCreateSubpage={() => void actions.createChildPage("Trang mới")}
+          onCreateSubpage={!isTemplate ? () => void actions.createChildPage("Trang mới") : undefined}
           onOpenTemplatePicker={
             onOpenTemplatePicker && !isTemplate
               ? () =>

@@ -16,11 +16,12 @@ import { searchPages } from "@/lib/pages/selectors";
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
 import { todayYmd } from "@/lib/tasks/selectors";
 import { getMizeClient } from "@/src/client";
-import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
 import { useTasks } from "@/store/useTasks";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
 import { PageIcon } from "../PageIcon";
+import { executeSoftDeleteCurrentPage } from "../tree/deletePageFlow";
+export { executeSoftDeleteCurrentPage };
 import type { EditorToastState } from "./EditorBanners";
 import type { SaveStatus } from "./EditorHeader";
 import type { EditorInstance } from "./PageCardBlock";
@@ -63,37 +64,6 @@ export async function uploadEditorMediaFile(
     const m = (e as Error).message;
     onErrorToast(m);
     throw e instanceof Error ? e : new Error(m);
-  }
-}
-
-export async function executeSoftDeleteCurrentPage(opts: {
-  pageId: string;
-  cancelPendingSave: () => void;
-  restoreSaveOnError?: () => void;
-  deletePage: (id: string) => Promise<unknown>;
-  refreshPages: () => Promise<void>;
-  refreshSync: () => void;
-  onOpenTree: () => void;
-  onError: (message: string) => void;
-}): Promise<boolean> {
-  opts.cancelPendingSave();
-  try {
-    await opts.deletePage(opts.pageId);
-    const pagesStore = usePages.getState();
-    pagesStore.removeFromHistory(opts.pageId);
-    const prevId = pagesStore.goBack();
-    if (!prevId) {
-      pagesStore.select(null, { recordHistory: false });
-      opts.onOpenTree();
-    }
-    await opts.refreshPages();
-    opts.refreshSync();
-    return true;
-  } catch (err) {
-    opts.restoreSaveOnError?.();
-    const msg = err instanceof Error ? err.message : "Không thể xóa trang.";
-    opts.onError(msg);
-    return false;
   }
 }
 
@@ -140,7 +110,7 @@ export function useEditorActions({
   showInfo: (message: string) => void;
   serializeDoc: (ed: EditorInstance) => { body: string; cardIds: string[] };
   scheduleSave: () => void;
-  cancelPendingSave: () => void;
+  cancelPendingSave: () => void | Promise<void>;
   resumeSave: () => void;
 }) {
   const [cardDeleteTarget, setCardDeleteTarget] = useState<{
@@ -481,9 +451,6 @@ export function useEditorActions({
   const deleteCurrentPage = useCallback(async () => {
     const id = pageIdRef.current;
     if (!id) return false;
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent("mize:page-deleting", { detail: { pageId: id } }));
-    }
     return executeSoftDeleteCurrentPage({
       pageId: id,
       cancelPendingSave,
