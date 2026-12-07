@@ -272,7 +272,8 @@ function CaptureOverlayInner({ containerRef, pageTitle }: CaptureOverlayProps) {
 
       {mode === "region" ? (
         <div
-          className="fixed inset-0 z-50 cursor-crosshair"
+          data-no-swipe-back="true"
+          className="fixed inset-0 z-50 cursor-crosshair touch-none"
           onPointerDown={(e) => {
             if (e.button !== 0 || capturing) return;
             setErrorMsg(null);

@@ -6,7 +6,7 @@ import { LEFT_DEFAULT, clampLeftWidth } from "@/lib/layout";
 import { readUiStorage, writeUiStorage } from "@/lib/ui-storage";
 import { getMizeClient, getPlatformCapabilities } from "@/src/client";
 import { useAiCapture } from "@/store/useAiCapture";
-import { usePages } from "@/store/usePages";
+import { hasValidBackHistory, usePages } from "@/store/usePages";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
 import type { SettingsTab } from "./SettingsDialog";
 import type { TemplatePickerRequest } from "./TemplatePickerModal";
@@ -22,15 +22,19 @@ import {
   buildShellEventHandlers,
   closeAiNotificationThreadDirect,
   detectViewport,
+  hasActiveBackOverlay,
   highestEscapePriority,
   initShellNotifications,
   initShellTasks,
+  isEdgeSwipeBlocked,
   openAiNotificationThreadDirect,
   registerEscapeHandler,
   resetAiNotificationThreadOnClose,
   shouldHideChatForCapture,
   subscribeShellRuntimeEvents,
   syncAiNotificationThreadOnOpen,
+  syncWebBackGuard,
+  triggerInAppBack,
   useShellAiStatus,
   type MobileTab,
   type ViewportMode,
@@ -59,7 +63,7 @@ export function Shell({
   forceWindowControls,
 }: ShellProps) {
   const showWindowControls = forceWindowControls ?? getPlatformCapabilities().supportsWindowControls;
-  const { pages, currentId, refresh, select } = usePages();
+  const { pages, currentId, history, refresh, select } = usePages();
   const workspaceView = useWorkspaceView((s) => s.view);
   const [viewport, setViewport] = useState<ViewportMode>(initialViewport);
   const [mobileTab, setMobileTab] = useState<MobileTab>(initialMobileTab);
@@ -159,6 +163,12 @@ export function Shell({
         setDrawerOpen(true);
       }
     };
+    const onNavigateBack = () => {
+      if (useWorkspaceView.getState().view === "page" && usePages.getState().goBack()) {
+        return;
+      }
+      onOpenTree();
+    };
     const onOpenAiNotifications = () => {
       openAiNotificationThreadDirect();
       if (viewportRef.current === "mobile") {
@@ -172,6 +182,7 @@ export function Shell({
     window.addEventListener("mize:open-ai", onOpenAi);
     window.addEventListener("mize:open-main-view", onOpenMainView);
     window.addEventListener("mize:open-tree", onOpenTree);
+    window.addEventListener("mize:navigate-back", onNavigateBack);
     const unsubscribe = subscribeShellRuntimeEvents(
       getMizeClient(),
       onOpenAiNotifications,
@@ -199,6 +210,24 @@ export function Shell({
       }
     );
     const unbindBack = bindShellBackNavigation({
+      hasOpenModal: () => {
+        const st = modalStateRef.current;
+        return Boolean(
+          st.settingsOpen || st.paletteOpen || st.templatePicker || st.captureActive
+        );
+      },
+      isMobileViewport: () => viewportRef.current === "mobile",
+      canNavigateBack: () => {
+        if (modalStateRef.current.drawerOpen) return true;
+        if (viewportRef.current === "mobile" && mobileTabRef.current !== "tree") {
+          return true;
+        }
+        const pageState = usePages.getState();
+        return (
+          useWorkspaceView.getState().view === "page" &&
+          hasValidBackHistory(pageState.pages, pageState.currentId, pageState.history)
+        );
+      },
       closeModalsIfOpen: () => {
         const st = modalStateRef.current;
         if (st.settingsOpen) {
@@ -224,11 +253,23 @@ export function Shell({
           setDrawerOpen(false);
           return true;
         }
-        if (viewportRef.current === "mobile" && mobileTabRef.current !== "tree") {
-          if (mobileTabRef.current === "ai") {
-            resetAiNotificationThreadOnClose();
+        const activeView = useWorkspaceView.getState().view;
+        if (viewportRef.current === "mobile") {
+          if (mobileTabRef.current === "page" && activeView === "page") {
+            if (usePages.getState().goBack()) {
+              return true;
+            }
           }
-          setMobileTab("tree");
+          if (mobileTabRef.current !== "tree") {
+            if (mobileTabRef.current === "ai") {
+              resetAiNotificationThreadOnClose();
+            }
+            setMobileTab("tree");
+            return true;
+          }
+          return false;
+        }
+        if (activeView === "page" && usePages.getState().goBack()) {
           return true;
         }
         return false;
@@ -239,10 +280,28 @@ export function Shell({
       window.removeEventListener("mize:open-ai", onOpenAi);
       window.removeEventListener("mize:open-main-view", onOpenMainView);
       window.removeEventListener("mize:open-tree", onOpenTree);
+      window.removeEventListener("mize:navigate-back", onNavigateBack);
       unsubscribe?.();
       unbindBack();
     };
   }, [openSettings, refresh, select]);
+
+  const hasPageBackHistory = hasValidBackHistory(pages, currentId, history);
+
+  useEffect(() => {
+    syncWebBackGuard();
+  }, [
+    settingsOpen,
+    paletteOpen,
+    templatePicker,
+    captureActive,
+    drawerOpen,
+    viewport,
+    mobileTab,
+    workspaceView,
+    currentId,
+    hasPageBackHistory,
+  ]);
 
   useEffect(() => {
     if (captureActive && workspaceView !== "page") {
@@ -552,7 +611,11 @@ export function Shell({
     return (
       <div
         onTouchStart={(e) => {
-          if (e.touches.length === 1 && e.touches[0].clientX <= 28) {
+          if (
+            e.touches.length === 1 &&
+            e.touches[0].clientX <= 28 &&
+            !isEdgeSwipeBlocked(e.target)
+          ) {
             edgeSwipeStartX.current = e.touches[0].clientX;
             edgeSwipeStartY.current = e.touches[0].clientY;
           } else {
@@ -567,6 +630,14 @@ export function Shell({
           edgeSwipeStartX.current = null;
           edgeSwipeStartY.current = null;
           if (dx >= 56 && dy < 48) {
+            const pageState = usePages.getState();
+            const canPopBack =
+              hasActiveBackOverlay() ||
+              (useWorkspaceView.getState().view === "page" &&
+                hasValidBackHistory(pageState.pages, pageState.currentId, pageState.history));
+            if (canPopBack && triggerInAppBack()) {
+              return;
+            }
             setDrawerOpen(true);
           }
         }}

@@ -1,9 +1,11 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { CalendarDays, CheckSquare, FileText, FolderTree, Search, Settings, Sparkles } from "lucide-react";
+import { CalendarDays, CheckSquare, ChevronLeft, FileText, FolderTree, Search, Settings, Sparkles } from "lucide-react";
+import { useEdgeSwipeBack } from "@/lib/mobile/useEdgeSwipeBack";
 import { useKeyboardVisible } from "@/lib/mobile/useKeyboardVisible";
-import { useMobileIntent } from "@/store/useMobileIntent";
+import { getPlatformCapabilities } from "@/src/client";
+import { usePages } from "@/store/usePages";
 import type { WorkspaceViewKind } from "@/store/useWorkspaceView";
 import { Chat } from "../Chat";
 import type { SettingsTab } from "../SettingsDialog";
@@ -11,8 +13,10 @@ import type { TemplatePickerRequest } from "../TemplatePickerModal";
 import { Tree } from "../Tree";
 import { WindowControls } from "../WindowControls";
 import {
+  hasActiveBackOverlay,
   resetAiNotificationThreadOnClose,
   syncAiNotificationThreadOnOpen,
+  triggerInAppBack,
   type MobileTab,
 } from "./shellLifecycle";
 
@@ -52,7 +56,15 @@ export function ShellMobileLayout({
   onOpenTemplatePicker: (req?: TemplatePickerRequest) => void;
 }) {
   const { keyboardOpen } = useKeyboardVisible(true);
-  const backExitHintVisible = useMobileIntent((s) => s.backExitHintVisible);
+  const isWeb = getPlatformCapabilities().isWeb;
+
+  const edgeSwipe = useEdgeSwipeBack({
+    enabled: isWeb,
+    canGoBack: () => mobileTab !== "tree" || hasActiveBackOverlay(),
+    onSwipeBack: () => {
+      triggerInAppBack();
+    },
+  });
 
   // Merge Editor & AI headers when real mobile chrome is active (single 44px bar, zero stacked double headers).
   // Always keep outer header when: forceWindowControls/desktop test mode, Tree/Tasks/Welcome views, or legacy Today/Calendar under page tab.
@@ -153,7 +165,10 @@ export function ShellMobileLayout({
         {mobileTab === "tree" && (
           <div className="flex h-full flex-col bg-[#f7f7f5] pt-2 dark:bg-[#101012]">
             <Tree
-              onSelect={() => onSetMobileTab("page")}
+              onSelect={() => {
+                usePages.getState().clearHistory();
+                onSetMobileTab("page");
+              }}
               onNavigateView={() => onSetMobileTab("tasks")}
               onOpenTemplatePicker={onOpenTemplatePicker}
             />
@@ -218,13 +233,21 @@ export function ShellMobileLayout({
         </nav>
       )}
 
-      {backExitHintVisible && (
+      {edgeSwipe.active && (
         <div
-          role="status"
-          aria-live="polite"
-          className="pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full bg-zinc-900/95 px-4 py-2 text-xs font-medium text-white shadow-popover dark:bg-zinc-100 dark:text-zinc-900"
+          aria-hidden="true"
+          style={{
+            top: `clamp(88px, ${Math.round(edgeSwipe.touchY - 20)}px, calc(100dvh - 96px))`,
+            transform: `translate3d(${Math.round(edgeSwipe.progress * 26 - 8)}px, 0, 0) scale(${(0.85 + edgeSwipe.progress * 0.15).toFixed(2)})`,
+            opacity: Math.min(1, 0.35 + edgeSwipe.progress * 0.65),
+          }}
+          className={`pointer-events-none fixed left-0 z-[60] flex h-10 w-10 items-center justify-center rounded-r-full border border-l-0 shadow-popover transition-colors ${
+            edgeSwipe.ready
+              ? "border-zinc-800 bg-zinc-900 text-white dark:border-zinc-200 dark:bg-zinc-100 dark:text-zinc-900"
+              : "border-zinc-200/90 bg-white/95 text-zinc-700 dark:border-white/[0.12] dark:bg-[#1b1b1f]/95 dark:text-zinc-200"
+          }`}
         >
-          Nhấn Back lần nữa để thoát
+          <ChevronLeft className="h-5 w-5" strokeWidth={2.1} />
         </div>
       )}
 

@@ -12,6 +12,7 @@ import type { PageMeta } from "@/lib/pages/types";
 import type { BuiltinTemplate } from "@/src/client";
 import { PageIcon } from "../PageIcon";
 import type { TemplatePickerRequest } from "../TemplatePickerModal";
+export { SoftDeleteConfirm, countAffected } from "../tree/TreeModals";
 
 export interface EditorToastState {
   kind: "unlink" | "info" | "error";

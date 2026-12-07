@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import {
   FormattingToolbarController,
   SuggestionMenuController,
@@ -24,8 +24,10 @@ import {
   OrphanParentBanner,
   PendingAiModal,
   QuickTemplateStarter,
+  SoftDeleteConfirm,
   TemplateEditingBanner,
   TitleNoticeBanner,
+  countAffected,
 } from "./editor/EditorBanners";
 import { EditorHeader, EditorTitleRow } from "./editor/EditorHeader";
 import { EditorFormattingToolbar, MobileFormattingBar } from "./editor/EditorToolbar";
@@ -67,6 +69,7 @@ export function Editor({
   const [customIcon, setCustomIcon] = useState("");
   const [backlinksOpen, setBacklinksOpen] = useState(true);
   const [tocOpen, setTocOpen] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const editorCaptureRef = useRef<HTMLDivElement | null>(null);
   const pageIdLiveRef = useRef(pageId);
   pageIdLiveRef.current = pageId;
@@ -101,6 +104,8 @@ export function Editor({
     showInfo: sync.showInfo,
     serializeDoc: sync.serializeDoc,
     scheduleSave: sync.scheduleSave,
+    cancelPendingSave: sync.cancelPendingSave,
+    resumeSave: sync.resumeSave,
   });
 
   // R-T9-orphan-ui: dangling parentId (parent trashed or turned into template).
@@ -167,7 +172,7 @@ export function Editor({
           onToggleNoSync={() => void actions.toggleNoSync()}
           onChangePageWidth={setPageWidthPref}
           onSetTocOpen={setTocOpen}
-          onCreateSubpage={() => void actions.createChildPage("Trang mới")}
+          onCreateSubpage={!isTemplate ? () => void actions.createChildPage("Trang mới") : undefined}
           onOpenTemplatePicker={
             onOpenTemplatePicker && !isTemplate
               ? () =>
@@ -178,6 +183,7 @@ export function Editor({
                   })
               : undefined
           }
+          onDeletePage={pages[pageId] ? () => setDeleteConfirmOpen(true) : undefined}
         />
 
         <div
@@ -304,6 +310,17 @@ export function Editor({
             targetTitle={actions.cardDeleteTarget.title}
             onCancel={() => actions.setCardDeleteTarget(null)}
             onConfirm={() => void actions.confirmDeleteCard()}
+          />
+        )}
+        {deleteConfirmOpen && pages[pageId] && (
+          <SoftDeleteConfirm
+            page={pages[pageId]}
+            affected={countAffected(pages, pageId)}
+            onCancel={() => setDeleteConfirmOpen(false)}
+            onConfirm={() => {
+              setDeleteConfirmOpen(false);
+              void actions.deleteCurrentPage();
+            }}
           />
         )}
         <MobileFormattingBar editor={editor} pageId={pageId} onError={sync.showInfo} />

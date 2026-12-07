@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, lazy, useEffect } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { nextThemePref, useTheme } from "@/lib/theme";
 import { getMizeClient } from "@/src/client";
 import { useAiCapture } from "@/store/useAiCapture";
@@ -14,6 +14,7 @@ import { SyncSecretWarningModal } from "../SyncSecretWarningModal";
 import type { TemplatePickerRequest } from "../TemplatePickerModal";
 import { MobileBiometricGate } from "./MobileBiometricGate";
 import { ShareIntentSheet } from "./ShareIntentSheet";
+import { ShellDeleteAndToast } from "./ShellDeleteAndToast";
 import type { MobileTab, ViewportMode } from "./shellLifecycle";
 
 const LazyPageHistoryModal = lazy(() =>
@@ -72,6 +73,8 @@ export function ShellOverlays({
   const { pref: themePref, effective: effectiveTheme, setPref: setThemePref } = useTheme();
   const historyPageId = useSync((s) => s.historyPageId);
   const closePageHistory = useSync((s) => s.closePageHistory);
+  const currentPageId = usePages((s) => s.currentId);
+  const [paletteDeletePageId, setPaletteDeletePageId] = useState<string | null>(null);
   const historyPageTitle = usePages((s) =>
     historyPageId ? s.pages[historyPageId]?.title : undefined
   );
@@ -127,6 +130,13 @@ export function ShellOverlays({
                 }
               : undefined
           }
+          onDeleteCurrentPage={
+            hasCurrentPage && currentPageId
+              ? () => {
+                  setPaletteDeletePageId(currentPageId);
+                }
+              : undefined
+          }
           onCycleTheme={() => setThemePref(nextThemePref(themePref))}
         />
       )}
@@ -166,6 +176,11 @@ export function ShellOverlays({
       <ShareIntentSheet
         onSelectPage={onSelectPage}
         onSetMobileTab={onSetMobileTab}
+        onRefreshPages={onRefreshPages}
+      />
+      <ShellDeleteAndToast
+        deletePageId={paletteDeletePageId}
+        onCloseDelete={() => setPaletteDeletePageId(null)}
         onRefreshPages={onRefreshPages}
       />
       <MobileBiometricGate />
