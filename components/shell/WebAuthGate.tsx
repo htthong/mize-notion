@@ -1,19 +1,58 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ExternalLink, GitBranch, Loader2, Lock, LogIn, ShieldAlert } from "lucide-react";
 import type { WebAuthSnapshot } from "@/src/client";
+
+export type WebAuthErrorCode =
+  | "oauth_denied"
+  | "redirect_uri_mismatch"
+  | "missing_state_cookie"
+  | "state_mismatch"
+  | "server_misconfigured"
+  | "token_exchange_failed"
+  | "github_user_failed"
+  | "forbidden"
+  | "oauth_failed";
 
 export function shouldWarnBeforeUnload(dirtyCount: number, isSyncing: boolean): boolean {
   return isSyncing || dirtyCount > 0;
 }
 
-function authErrorMessage(code: string | null | undefined): string | null {
+export function authErrorMessage(code: string | null | undefined): string | null {
   if (!code) return null;
-  if (code === "forbidden") {
-    return "Tài khoản GitHub này không được phép truy cập sổ tay này.";
+  switch (code) {
+    case "forbidden":
+      return "Tài khoản GitHub này không được phép truy cập sổ tay này.";
+    case "oauth_denied":
+      return "Bạn đã hủy cấp quyền hoặc GitHub từ chối yêu cầu đăng nhập. Vui lòng thử lại.";
+    case "redirect_uri_mismatch":
+      return "Callback URL không khớp cấu hình GitHub App (thường gặp khi mở URL Preview *.pages.dev thay vì tên miền chính).";
+    case "missing_state_cookie":
+      return "Trình duyệt không gửi lại cookie xác thực từ GitHub (thường gặp khi mở từ PWA độc lập trên iOS/Android, trình duyệt chặn cookie, hoặc lệch tên miền). Hãy mở trực tiếp trang này trên trình duyệt chính (Safari/Chrome) và đăng nhập lại.";
+    case "state_mismatch":
+      return "Phiên đăng nhập đã quá hạn (10 phút), bị bấm đúp hoặc quay lại trang cũ. Vui lòng bấm đăng nhập lại.";
+    case "server_misconfigured":
+      return "Máy chủ thiếu hoặc sai biến môi trường OAuth trên Cloudflare Pages (kiểm tra cả Production và Preview).";
+    case "token_exchange_failed":
+      return "Không đổi được mã xác thực với GitHub (kiểm tra Client ID/Secret hoặc xem Cloudflare Functions Logs). Vui lòng thử lại.";
+    case "github_user_failed":
+      return "Không lấy được thông tin tài khoản từ GitHub API. Vui lòng thử lại sau giây lát.";
+    default:
+      return "Đăng nhập GitHub chưa hoàn tất. Vui lòng thử lại.";
   }
-  return "Đăng nhập GitHub chưa hoàn tất. Vui lòng thử lại.";
+}
+
+export function isStandaloneDisplayMode(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  try {
+    return window.matchMedia("(display-mode: standalone)").matches;
+  } catch {
+    // Fallback safely if matchMedia throws in a restricted environment.
+    return false;
+  }
 }
 
 export function WebAuthGate({
@@ -30,6 +69,23 @@ export function WebAuthGate({
   );
   const [chosenBranch, setChosenBranch] = useState(snapshot.selectedBranch || "main");
   const [opening, setOpening] = useState(false);
+  const [loggingIn, setLoggingIn] = useState(false);
+
+  // Reset loggingIn if user returns via browser back/bfcache or auth error updates in-place.
+  useEffect(() => {
+    setLoggingIn(false);
+  }, [snapshot.authError, snapshot.status]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPageShow = () => {
+      setLoggingIn(false);
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      window.removeEventListener("pageshow", onPageShow);
+    };
+  }, []);
 
   if (snapshot.status === "loading") {
     return (
@@ -138,6 +194,8 @@ export function WebAuthGate({
 
   const isExpired = snapshot.status === "session_expired";
   const errText = authErrorMessage(snapshot.authError);
+  const showStandaloneCookieTip =
+    snapshot.authError === "missing_state_cookie" && isStandaloneDisplayMode();
 
   return (
     <div
@@ -164,19 +222,40 @@ export function WebAuthGate({
         )}
 
         {errText && (
-          <div className="mt-4 flex items-start gap-2 rounded-xl border border-red-200/80 bg-red-50/70 px-3.5 py-2.5 text-left text-xs text-red-700 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-300">
+          <div className="mt-4 flex items-start gap-2 rounded-xl border border-red-200/80 bg-red-50/70 px-3.5 py-2.5 text-left text-xs leading-relaxed text-red-700 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-300">
             <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-            <span>{errText}</span>
+            <div className="space-y-1">
+              <p>{errText}</p>
+              {showStandaloneCookieTip && (
+                <p className="text-[11px] text-red-600/90 dark:text-red-300/90">
+                  Đang chạy ở chế độ PWA độc lập — nếu lỗi lặp lại, hãy mở URL này trực tiếp trong Safari/Chrome để đăng nhập.
+                </p>
+              )}
+            </div>
           </div>
         )}
 
         <button
           type="button"
-          onClick={onLogin}
-          className="mt-6 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-zinc-900 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-zinc-800 active:scale-[0.99] dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
+          disabled={loggingIn}
+          onClick={() => {
+            if (loggingIn) return;
+            setLoggingIn(true);
+            onLogin();
+          }}
+          className="mt-6 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-zinc-900 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-zinc-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
         >
-          <LogIn className="h-4 w-4" strokeWidth={1.75} />
-          {isExpired ? "Đăng nhập lại bằng GitHub" : "Đăng nhập bằng GitHub"}
+          {loggingIn ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.75} />
+              Đang chuyển sang GitHub…
+            </>
+          ) : (
+            <>
+              <LogIn className="h-4 w-4" strokeWidth={1.75} />
+              {isExpired ? "Đăng nhập lại bằng GitHub" : "Đăng nhập bằng GitHub"}
+            </>
+          )}
         </button>
 
         <p className="mt-4 text-[11.5px] text-zinc-400 dark:text-zinc-500">

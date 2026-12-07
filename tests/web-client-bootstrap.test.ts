@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { createMemoryKVStore } from "../src/client/web/storage/idb";
 import { createWebClientBundle } from "../src/client/web/webClient";
-import { WebAuthGate, shouldWarnBeforeUnload } from "../components/shell/WebAuthGate";
+import { WebAuthGate, authErrorMessage, shouldWarnBeforeUnload } from "../components/shell/WebAuthGate";
 
 describe("WebClient assembly", () => {
   it("implements core MizeClient domains while intentionally omitting NotificationsClient (2A)", async () => {
@@ -95,5 +95,63 @@ describe("WebAuthGate paper-style states & draft-close guard", () => {
     expect(shouldWarnBeforeUnload(0, false)).toBe(false);
     expect(shouldWarnBeforeUnload(2, false)).toBe(true);
     expect(shouldWarnBeforeUnload(0, true)).toBe(true);
+  });
+
+  it("BL-39: renders distinct Vietnamese diagnostics for all 8 OAuth error codes safely in SSR and preserves drafts banner on re-login error", () => {
+    const expectedSnippets: Array<[string, string]> = [
+      ["oauth_denied", "hủy cấp quyền"],
+      ["redirect_uri_mismatch", "Callback URL"],
+      ["missing_state_cookie", "PWA độc lập"],
+      ["state_mismatch", "quá hạn (10 phút)"],
+      ["server_misconfigured", "biến môi trường OAuth"],
+      ["token_exchange_failed", "đổi được mã xác thực"],
+      ["github_user_failed", "thông tin tài khoản"],
+      ["forbidden", "không được phép"],
+      ["oauth_failed", "chưa hoàn tất"],
+    ];
+
+    const seen = new Set<string>();
+    for (const [code, snippet] of expectedSnippets) {
+      const msg = authErrorMessage(code);
+      expect(msg, code).toBeTruthy();
+      expect(msg, code).toContain(snippet);
+      seen.add(msg!);
+
+      const html = renderToStaticMarkup(
+        createElement(WebAuthGate, {
+          snapshot: {
+            status: "unauthenticated",
+            user: null,
+            repos: [],
+            selectedRepo: "",
+            selectedBranch: "main",
+            authError: code,
+          },
+          onLogin: () => {},
+          onSelectRepo: () => {},
+        })
+      );
+      expect(html, code).toContain(snippet);
+    }
+    expect(seen.size).toBe(expectedSnippets.length);
+
+    // Re-login failure while session_expired keeps drafts banner AND shows specific diagnostic error
+    const reLoginErrHtml = renderToStaticMarkup(
+      createElement(WebAuthGate, {
+        snapshot: {
+          status: "session_expired",
+          user: { login: "htthong" },
+          repos: [],
+          selectedRepo: "htthong/mize-notes",
+          selectedBranch: "main",
+          authError: "missing_state_cookie",
+        },
+        onLogin: () => {},
+        onSelectRepo: () => {},
+      })
+    );
+    expect(reLoginErrHtml).toContain("bản nháp chưa đồng bộ");
+    expect(reLoginErrHtml).toContain("PWA độc lập");
+    expect(reLoginErrHtml).toContain("Đăng nhập lại bằng GitHub");
   });
 });

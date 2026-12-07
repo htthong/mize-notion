@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MizePagesEnv } from "../functions/api/_lib/cfTypes";
-import { encryptSessionPayload, signOAuthState } from "../functions/api/_lib/crypto";
+import { decryptSessionPayload, encryptSessionPayload, signOAuthState } from "../functions/api/_lib/crypto";
+import { SESSION_MAX_AGE_SEC } from "../functions/api/_lib/session";
 import { onRequestGet as authLogin } from "../functions/api/auth/login";
 import { onRequestGet as authCallback } from "../functions/api/auth/callback";
 import { onRequestGet as authMe } from "../functions/api/auth/me";
@@ -166,6 +167,413 @@ describe("auth endpoints", () => {
     const res = await authLogout({ request: req, env: ENV, params: {} });
     expect(res.status).toBe(200);
     expect(res.headers.get("Set-Cookie")).toContain("Max-Age=0");
+  });
+
+  it("BL-39: uses 180-day session cookie TTL, exposes issuedAt in /me & /refresh, and trims env vars", async () => {
+    expect(SESSION_MAX_AGE_SEC).toBe(180 * 24 * 60 * 60);
+    const paddedEnv: MizePagesEnv = {
+      GITHUB_APP_CLIENT_ID: `  ${ENV.GITHUB_APP_CLIENT_ID}\n`,
+      GITHUB_APP_CLIENT_SECRET: ` ${ENV.GITHUB_APP_CLIENT_SECRET}\r\n`,
+      ALLOWED_GITHUB_USER: "  HTThong  ",
+      SESSION_SECRET: `\n${ENV.SESSION_SECRET}  `,
+      DEFAULT_GITHUB_REPO: ENV.DEFAULT_GITHUB_REPO,
+      DEFAULT_GITHUB_BRANCH: ENV.DEFAULT_GITHUB_BRANCH,
+    };
+
+    const loginRes = await authLogin({
+      request: new Request("https://notes.pages.dev/api/auth/login"),
+      env: paddedEnv,
+      params: {},
+    });
+    expect(loginRes.status).toBe(302);
+    expect(loginRes.headers.get("Location")).toContain(`client_id=${ENV.GITHUB_APP_CLIENT_ID}`);
+    expect(loginRes.headers.get("Location")).not.toContain("%0A");
+
+    const state = await signOAuthState("nonce-trim", Date.now(), ENV.SESSION_SECRET);
+    let capturedTokenBody = "";
+    globalThis.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const u = typeof url === "string" ? url : url instanceof URL ? url.toString() : url.url;
+      if (u.includes("login/oauth/access_token")) {
+        capturedTokenBody = String(init?.body ?? "");
+        return new Response(
+          JSON.stringify({
+            access_token: "ghu_trimmed",
+            refresh_token: "ghr_trimmed",
+            expires_in: 28800,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ login: "htthong", name: "Thong" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const cbRes = await authCallback({
+      request: new Request(
+        `https://notes.pages.dev/api/auth/callback?code=c1&state=${encodeURIComponent(state)}`,
+        { headers: { Cookie: `__Host-mize_oauth_state=${state}` } }
+      ),
+      env: paddedEnv,
+      params: {},
+    });
+    expect(cbRes.status).toBe(302);
+    expect(cbRes.headers.get("Location")).toBe("https://notes.pages.dev/");
+    expect(cbRes.headers.get("Set-Cookie")).toContain(`Max-Age=${SESSION_MAX_AGE_SEC}`);
+    expect(JSON.parse(capturedTokenBody)).toMatchObject({
+      client_id: ENV.GITHUB_APP_CLIENT_ID,
+      client_secret: ENV.GITHUB_APP_CLIENT_SECRET,
+    });
+
+    const issuedAt = Date.now() - 60_000;
+    const cookie = await makeSessionCookie({ issuedAt, expiresAt: Date.now() - 5_000 });
+    const meRes = await authMe({
+      request: new Request("https://notes.pages.dev/api/auth/me", { headers: { Cookie: cookie } }),
+      env: paddedEnv,
+      params: {},
+    });
+    const meJson = (await meRes.json()) as { authenticated: boolean; issuedAt: number };
+    expect(meJson.authenticated).toBe(true);
+    expect(meJson.issuedAt).toBe(issuedAt);
+
+    // Refresh omitting expires_in must clear stale expired expiresAt and return new issuedAt
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify({ access_token: "ghu_no_exp", refresh_token: "ghr_no_exp" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    ) as unknown as typeof fetch;
+    const refRes = await authRefresh({
+      request: new Request("https://notes.pages.dev/api/auth/refresh", {
+        method: "POST",
+        headers: { Cookie: cookie, Origin: "https://notes.pages.dev", "X-Mize-Web": "1" },
+      }),
+      env: paddedEnv,
+      params: {},
+    });
+    expect(refRes.status).toBe(200);
+    const refCookie = refRes.headers.get("Set-Cookie") ?? "";
+    expect(refCookie).toContain(`Max-Age=${SESSION_MAX_AGE_SEC}`);
+    const refBody = (await refRes.json()) as {
+      ok: boolean;
+      expiresAt: number | null;
+      issuedAt: number;
+    };
+    expect(refBody.ok).toBe(true);
+    expect(refBody.expiresAt).toBeNull();
+    expect(refBody.issuedAt).toBeGreaterThan(issuedAt);
+
+    const tokenVal = refCookie.match(/__Host-mize_session=([^;]+)/)?.[1] ?? "";
+    const decrypted = await decryptSessionPayload(tokenVal, ENV.SESSION_SECRET);
+    expect(decrypted?.expiresAt).toBeUndefined();
+    expect(decrypted?.issuedAt).toBe(refBody.issuedAt);
+  });
+
+  it("BL-39: /api/auth/refresh preserves cookie on transient/WAF/rate-limit/misconfigured errors and clears only on permanent rejection", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const cookie = await makeSessionCookie({
+      accessToken: "ghu_super_secret_access",
+      refreshToken: "ghr_super_secret_refresh",
+      expiresAt: Date.now() - 1_000,
+    });
+    const makeRefreshReq = () =>
+      new Request("https://notes.pages.dev/api/auth/refresh", {
+        method: "POST",
+        headers: { Cookie: cookie, Origin: "https://notes.pages.dev", "X-Mize-Web": "1" },
+      });
+
+    // Missing server env -> 500 SERVER_MISCONFIGURED without clearing cookie
+    const misconfRes = await authRefresh({
+      request: makeRefreshReq(),
+      env: { ...ENV, GITHUB_APP_CLIENT_SECRET: "   " },
+      params: {},
+    });
+    expect(misconfRes.status).toBe(500);
+    expect(misconfRes.headers.get("Set-Cookie")).toBeNull();
+    expect(((await misconfRes.json()) as { code: string }).code).toBe("SERVER_MISCONFIGURED");
+
+    // Transient upstream responses MUST return 502 REFRESH_NETWORK_ERROR and NEVER clear cookie
+    const transientCases: Array<{ label: string; handler: () => Promise<Response> }> = [
+      { label: "429", handler: async () => new Response("rate limited", { status: 429 }) },
+      { label: "408", handler: async () => new Response("timeout", { status: 408 }) },
+      { label: "500", handler: async () => new Response("err", { status: 500 }) },
+      { label: "502", handler: async () => new Response("bad gw", { status: 502 }) },
+      { label: "503", handler: async () => new Response("unavail", { status: 503 }) },
+      { label: "504", handler: async () => new Response("gw timeout", { status: 504 }) },
+      {
+        label: "403 Retry-After",
+        handler: async () =>
+          new Response(JSON.stringify({ message: "Forbidden" }), {
+            status: 403,
+            headers: { "Retry-After": "60", "Content-Type": "application/json" },
+          }),
+      },
+      {
+        label: "403 X-RateLimit-Remaining: 0",
+        handler: async () =>
+          new Response(JSON.stringify({ message: "Forbidden" }), {
+            status: 403,
+            headers: { "X-RateLimit-Remaining": "0", "Content-Type": "application/json" },
+          }),
+      },
+      {
+        label: "403 HTML WAF",
+        handler: async () =>
+          new Response("<html><body>Access Denied</body></html>", {
+            status: 403,
+            headers: { "Content-Type": "text/html" },
+          }),
+      },
+      {
+        label: "403 secondary rate limit JSON",
+        handler: async () =>
+          new Response(
+            JSON.stringify({ message: "You have exceeded a secondary rate limit. Please wait." }),
+            { status: 403, headers: { "Content-Type": "application/json" } }
+          ),
+      },
+      {
+        label: "200 temporarily_unavailable",
+        handler: async () =>
+          new Response(JSON.stringify({ error: "temporarily_unavailable" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+      },
+      {
+        label: "200 slow_down",
+        handler: async () =>
+          new Response(JSON.stringify({ error: "slow_down" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+      },
+      {
+        label: "200 malformed HTML",
+        handler: async () => new Response("<html>maintenance</html>", { status: 200 }),
+      },
+      {
+        label: "200 missing access_token",
+        handler: async () =>
+          new Response(JSON.stringify({ token_type: "bearer" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+      },
+      {
+        label: "network throw",
+        handler: async () => {
+          throw new Error("ECONNRESET");
+        },
+      },
+    ];
+
+    for (const tc of transientCases) {
+      globalThis.fetch = vi.fn(tc.handler) as unknown as typeof fetch;
+      const res = await authRefresh({ request: makeRefreshReq(), env: ENV, params: {} });
+      expect(res.status, tc.label).toBe(502);
+      expect(res.headers.get("Set-Cookie"), `${tc.label} must not clear cookie`).toBeNull();
+      expect(((await res.json()) as { code: string }).code, tc.label).toBe("REFRESH_NETWORK_ERROR");
+    }
+
+    // Permanent rejection cases MUST return 401 SESSION_EXPIRED + Max-Age=0
+    const permanentCases: Array<{ label: string; response: () => Response }> = [
+      {
+        label: "200 bad_refresh_token",
+        response: () => new Response(JSON.stringify({ error: "bad_refresh_token" }), { status: 200 }),
+      },
+      {
+        label: "200 invalid_grant",
+        response: () => new Response(JSON.stringify({ error: "invalid_grant" }), { status: 200 }),
+      },
+      {
+        label: "200 incorrect_client_credentials",
+        response: () =>
+          new Response(JSON.stringify({ error: "incorrect_client_credentials" }), { status: 200 }),
+      },
+      {
+        label: "200 invalid_client",
+        response: () => new Response(JSON.stringify({ error: "invalid_client" }), { status: 200 }),
+      },
+      {
+        label: "200 access_denied",
+        response: () => new Response(JSON.stringify({ error: "access_denied" }), { status: 200 }),
+      },
+      {
+        label: "400 rejected",
+        response: () => new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 }),
+      },
+      {
+        label: "401 rejected",
+        response: () => new Response(JSON.stringify({ message: "Bad credentials" }), { status: 401 }),
+      },
+      {
+        label: "403 JSON rejected",
+        response: () => new Response(JSON.stringify({ message: "Forbidden" }), { status: 403 }),
+      },
+    ];
+
+    for (const pc of permanentCases) {
+      globalThis.fetch = vi.fn(async () => pc.response()) as unknown as typeof fetch;
+      const res = await authRefresh({ request: makeRefreshReq(), env: ENV, params: {} });
+      expect(res.status, pc.label).toBe(401);
+      expect(res.headers.get("Set-Cookie"), pc.label).toContain("Max-Age=0");
+      expect(((await res.json()) as { code: string }).code, pc.label).toBe("SESSION_EXPIRED");
+    }
+
+    // Security hygiene: logs must never contain tokens or secrets
+    const allLogs = warnSpy.mock.calls.flat().join(" ");
+    expect(allLogs).not.toContain("ghu_super_secret_access");
+    expect(allLogs).not.toContain("ghr_super_secret_refresh");
+    expect(allLogs).not.toContain(ENV.GITHUB_APP_CLIENT_SECRET);
+    expect(allLogs).not.toContain(ENV.SESSION_SECRET);
+  });
+
+  it("BL-39: /api/auth/login validates all 4 env vars and /api/auth/callback splits all 8 diagnostic error codes safely", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    // 1. login.ts checks all 4 env vars & SESSION_SECRET >= 16 chars, redirecting cleanly instead of 500 JSON
+    for (const badEnv of [
+      { ...ENV, GITHUB_APP_CLIENT_ID: "  " },
+      { ...ENV, GITHUB_APP_CLIENT_SECRET: "" },
+      { ...ENV, ALLOWED_GITHUB_USER: "   " },
+      { ...ENV, SESSION_SECRET: "too-short-15chr" },
+    ]) {
+      const res = await authLogin({
+        request: new Request("https://notes.pages.dev/api/auth/login"),
+        env: badEnv,
+        params: {},
+      });
+      expect(res.status).toBe(302);
+      expect(res.headers.get("Location")).toBe("https://notes.pages.dev/?auth_error=server_misconfigured");
+    }
+
+    // 2. callback.ts: ?error=access_denied -> oauth_denied (no session clear before state verification)
+    const deniedRes = await authCallback({
+      request: new Request("https://notes.pages.dev/api/auth/callback?error=access_denied"),
+      env: ENV,
+      params: {},
+    });
+    expect(deniedRes.headers.get("Location")).toBe("https://notes.pages.dev/?auth_error=oauth_denied");
+    expect(deniedRes.headers.get("Set-Cookie") ?? "").not.toContain("__Host-mize_session=");
+
+    // 3. callback.ts: ?error=redirect_uri_mismatch -> redirect_uri_mismatch
+    const redirMismatchRes = await authCallback({
+      request: new Request("https://notes.pages.dev/api/auth/callback?error=redirect_uri_mismatch"),
+      env: ENV,
+      params: {},
+    });
+    expect(redirMismatchRes.headers.get("Location")).toBe(
+      "https://notes.pages.dev/?auth_error=redirect_uri_mismatch"
+    );
+
+    // 4. callback.ts: missing env -> server_misconfigured
+    const cbMisconf = await authCallback({
+      request: new Request("https://notes.pages.dev/api/auth/callback?code=c&state=s"),
+      env: { ...ENV, GITHUB_APP_CLIENT_SECRET: " " },
+      params: {},
+    });
+    expect(cbMisconf.headers.get("Location")).toBe(
+      "https://notes.pages.dev/?auth_error=server_misconfigured"
+    );
+
+    // 5. callback.ts: missing state cookie -> missing_state_cookie (Logout-CSRF safe: no clearSession)
+    const state = await signOAuthState("nonce-cb", Date.now(), ENV.SESSION_SECRET);
+    const noCookieRes = await authCallback({
+      request: new Request(
+        `https://notes.pages.dev/api/auth/callback?code=c1&state=${encodeURIComponent(state)}`
+      ),
+      env: ENV,
+      params: {},
+    });
+    expect(noCookieRes.headers.get("Location")).toBe(
+      "https://notes.pages.dev/?auth_error=missing_state_cookie"
+    );
+    expect(noCookieRes.headers.get("Set-Cookie") ?? "").not.toContain("__Host-mize_session=");
+
+    // 6. callback.ts: mismatched state / expired state / missing code -> state_mismatch
+    const otherState = await signOAuthState("nonce-other", Date.now(), ENV.SESSION_SECRET);
+    const mismatchRes = await authCallback({
+      request: new Request(
+        `https://notes.pages.dev/api/auth/callback?code=c1&state=${encodeURIComponent(state)}`,
+        { headers: { Cookie: `__Host-mize_oauth_state=${otherState}` } }
+      ),
+      env: ENV,
+      params: {},
+    });
+    expect(mismatchRes.headers.get("Location")).toBe(
+      "https://notes.pages.dev/?auth_error=state_mismatch"
+    );
+
+    const expiredState = await signOAuthState("nonce-old", Date.now() - 15 * 60_000, ENV.SESSION_SECRET);
+    const expiredRes = await authCallback({
+      request: new Request(
+        `https://notes.pages.dev/api/auth/callback?code=c1&state=${encodeURIComponent(expiredState)}`,
+        { headers: { Cookie: `__Host-mize_oauth_state=${expiredState}` } }
+      ),
+      env: ENV,
+      params: {},
+    });
+    expect(expiredRes.headers.get("Location")).toBe(
+      "https://notes.pages.dev/?auth_error=state_mismatch"
+    );
+
+    const missingCodeRes = await authCallback({
+      request: new Request(
+        `https://notes.pages.dev/api/auth/callback?state=${encodeURIComponent(state)}`,
+        { headers: { Cookie: `__Host-mize_oauth_state=${state}` } }
+      ),
+      env: ENV,
+      params: {},
+    });
+    expect(missingCodeRes.headers.get("Location")).toBe(
+      "https://notes.pages.dev/?auth_error=state_mismatch"
+    );
+
+    // 7. callback.ts: token exchange errors -> token_exchange_failed / redirect_uri_mismatch
+    const validCbReq = () =>
+      new Request(
+        `https://notes.pages.dev/api/auth/callback?code=secret_oauth_code&state=${encodeURIComponent(state)}`,
+        { headers: { Cookie: `__Host-mize_oauth_state=${state}` } }
+      );
+
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify({ error: "incorrect_client_credentials" }), { status: 200 })
+    ) as unknown as typeof fetch;
+    const tokErrRes = await authCallback({ request: validCbReq(), env: ENV, params: {} });
+    expect(tokErrRes.headers.get("Location")).toBe(
+      "https://notes.pages.dev/?auth_error=token_exchange_failed"
+    );
+    expect(tokErrRes.headers.get("Set-Cookie") ?? "").toContain("__Host-mize_session=;");
+
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify({ error: "redirect_uri_mismatch" }), { status: 200 })
+    ) as unknown as typeof fetch;
+    const tokRedirRes = await authCallback({ request: validCbReq(), env: ENV, params: {} });
+    expect(tokRedirRes.headers.get("Location")).toBe(
+      "https://notes.pages.dev/?auth_error=redirect_uri_mismatch"
+    );
+
+    // 8. callback.ts: /user fetch failure -> github_user_failed
+    globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
+      const u = typeof url === "string" ? url : url instanceof URL ? url.toString() : url.url;
+      if (u.includes("login/oauth/access_token")) {
+        return new Response(JSON.stringify({ access_token: "ghu_tok_for_user_fail" }), { status: 200 });
+      }
+      return new Response("upstream error", { status: 503 });
+    }) as unknown as typeof fetch;
+    const userErrRes = await authCallback({ request: validCbReq(), env: ENV, params: {} });
+    expect(userErrRes.headers.get("Location")).toBe(
+      "https://notes.pages.dev/?auth_error=github_user_failed"
+    );
+
+    // Security hygiene: callback logs never expose code, state, tokens, or secrets
+    const cbLogs = warnSpy.mock.calls.flat().join(" ");
+    expect(cbLogs).not.toContain("secret_oauth_code");
+    expect(cbLogs).not.toContain("ghu_tok_for_user_fail");
+    expect(cbLogs).not.toContain(ENV.GITHUB_APP_CLIENT_SECRET);
+    expect(cbLogs).not.toContain(ENV.SESSION_SECRET);
   });
 });
 

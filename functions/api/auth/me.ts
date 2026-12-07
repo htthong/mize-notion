@@ -24,6 +24,7 @@ export const onRequestGet: PagesHandler = async ({ request, env }) => {
       ...(session.avatarUrl ? { avatarUrl: session.avatarUrl } : {}),
     },
     expiresAt: session.expiresAt ?? null,
+    issuedAt: session.issuedAt,
     canRefresh: Boolean(session.refreshToken),
     defaultRepo,
     defaultBranch,
