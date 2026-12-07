@@ -424,24 +424,37 @@ async fn task_snooze_preserved_across_title_edit_and_reconcile() {
 
 #[tokio::test]
 async fn reschedule_overdue_tasks_moves_past_todos_clears_past_reminder_and_keeps_future_reminder() {
+    use chrono::{Local, NaiveTime, TimeZone};
+
     let tmp = TempDir::new().unwrap();
     let sink = Arc::new(SpySink::default());
     let app = MizeApp::open(tmp.path(), Arc::new(InMemorySecretStore::new()), sink.clone())
         .await
         .unwrap();
 
-    let today_ymd = "2026-12-10";
-    let yesterday_ymd = "2026-12-09";
-    let tomorrow_ymd = "2026-12-11";
+    let today_date = Local::now().date_naive();
+    let yesterday_date = today_date - Duration::days(1);
+    let tomorrow_date = today_date + Duration::days(1);
 
-    let past_rem = iso_offset(Duration::minutes(-20));
+    let today_ymd = today_date.format("%Y-%m-%d").to_string();
+    let yesterday_ymd = yesterday_date.format("%Y-%m-%d").to_string();
+    let tomorrow_ymd = tomorrow_date.format("%Y-%m-%d").to_string();
+
+    // Yesterday at 00:00 local -> shifting to today 00:00 local is ALWAYS <= now (cleared)
+    let midnight = NaiveTime::from_hms_opt(0, 0, 0).unwrap();
+    let past_rem = Local
+        .from_local_datetime(&yesterday_date.and_time(midnight))
+        .earliest()
+        .unwrap()
+        .with_timezone(&Utc)
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
     let future_rem = iso_offset(Duration::hours(4));
     let other_future_rem = iso_offset(Duration::hours(5));
 
     let past_with_past_rem = app
         .create_task(CreateTaskInput {
             title: "Quá hạn nhắc cũ".to_string(),
-            due_date: Some(yesterday_ymd.to_string()),
+            due_date: Some(yesterday_ymd.clone()),
             reminder_at: Some(past_rem),
             ..Default::default()
         })
@@ -451,7 +464,7 @@ async fn reschedule_overdue_tasks_moves_past_todos_clears_past_reminder_and_keep
     let past_with_future_rem = app
         .create_task(CreateTaskInput {
             title: "Quá hạn nhắc tương lai".to_string(),
-            due_date: Some(yesterday_ymd.to_string()),
+            due_date: Some(yesterday_ymd.clone()),
             reminder_at: Some(future_rem.clone()),
             ..Default::default()
         })
@@ -461,7 +474,7 @@ async fn reschedule_overdue_tasks_moves_past_todos_clears_past_reminder_and_keep
     let past_done = app
         .create_task(CreateTaskInput {
             title: "Quá hạn đã xong".to_string(),
-            due_date: Some(yesterday_ymd.to_string()),
+            due_date: Some(yesterday_ymd.clone()),
             ..Default::default()
         })
         .await
@@ -471,7 +484,7 @@ async fn reschedule_overdue_tasks_moves_past_todos_clears_past_reminder_and_keep
     let future_task = app
         .create_task(CreateTaskInput {
             title: "Việc ngày mai".to_string(),
-            due_date: Some(tomorrow_ymd.to_string()),
+            due_date: Some(tomorrow_ymd.clone()),
             reminder_at: Some(other_future_rem.clone()),
             ..Default::default()
         })
@@ -479,21 +492,21 @@ async fn reschedule_overdue_tasks_moves_past_todos_clears_past_reminder_and_keep
         .unwrap();
 
     let _ = sink.take_events();
-    let moved = app.reschedule_overdue_tasks(today_ymd).await.unwrap();
+    let moved = app.reschedule_overdue_tasks(&today_ymd).await.unwrap();
     assert_eq!(moved.len(), 2);
 
     let moved_past_rem = moved
         .iter()
         .find(|t| t.id == past_with_past_rem.id)
         .unwrap();
-    assert_eq!(moved_past_rem.due_date.as_deref(), Some(today_ymd));
+    assert_eq!(moved_past_rem.due_date.as_deref(), Some(today_ymd.as_str()));
     assert_eq!(moved_past_rem.reminder_at, None);
 
     let moved_future_rem = moved
         .iter()
         .find(|t| t.id == past_with_future_rem.id)
         .unwrap();
-    assert_eq!(moved_future_rem.due_date.as_deref(), Some(today_ymd));
+    assert_eq!(moved_future_rem.due_date.as_deref(), Some(today_ymd.as_str()));
     assert_eq!(
         moved_future_rem.reminder_at.as_deref(),
         Some(future_rem.as_str())
@@ -529,7 +542,7 @@ async fn reschedule_overdue_tasks_moves_past_todos_clears_past_reminder_and_keep
             .unwrap()
             .due_date
             .as_deref(),
-        Some(yesterday_ymd)
+        Some(yesterday_ymd.as_str())
     );
     assert_eq!(
         app.get_task(&future_task.id)
@@ -538,12 +551,12 @@ async fn reschedule_overdue_tasks_moves_past_todos_clears_past_reminder_and_keep
             .unwrap()
             .due_date
             .as_deref(),
-        Some(tomorrow_ymd)
+        Some(tomorrow_ymd.as_str())
     );
 
     // Second call with no overdue tasks returns empty and emits no events
     let _ = sink.take_events();
-    let second = app.reschedule_overdue_tasks(today_ymd).await.unwrap();
+    let second = app.reschedule_overdue_tasks(&today_ymd).await.unwrap();
     assert!(second.is_empty());
     assert!(sink.take_events().is_empty());
 }
@@ -924,4 +937,170 @@ async fn completing_recurring_task_spawns_next_occurrence_and_schedules_reminder
         .take_events()
         .iter()
         .any(|e| matches!(e, AppEvent::NotificationsChanged)));
+}
+
+#[tokio::test]
+async fn bl40_reschedule_overdue_shifts_future_today_reminder_and_recurring_rollover_stays_non_destructive() {
+    use chrono::{Local, NaiveTime, TimeZone, Timelike};
+
+    let tmp = TempDir::new().unwrap();
+    let sink = Arc::new(SpySink::default());
+    let app = MizeApp::open(tmp.path(), Arc::new(InMemorySecretStore::new()), sink.clone())
+        .await
+        .unwrap();
+
+    let now_local = Local::now();
+    let today_date = now_local.date_naive();
+    let yesterday_date = today_date - Duration::days(1);
+    let tomorrow_date = today_date + Duration::days(1);
+
+    // Midnight-safe target: if before 23:00 use today@23:55; during 23:xx use tomorrow@08:00
+    let (target_date, rem_time) = if now_local.hour() < 23 {
+        (today_date, NaiveTime::from_hms_opt(23, 55, 0).unwrap())
+    } else {
+        (tomorrow_date, NaiveTime::from_hms_opt(8, 0, 0).unwrap())
+    };
+    let yest_rem = Local
+        .from_local_datetime(&yesterday_date.and_time(rem_time))
+        .earliest()
+        .unwrap()
+        .with_timezone(&Utc)
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
+    let expected_shifted = Local
+        .from_local_datetime(&target_date.and_time(rem_time))
+        .earliest()
+        .unwrap()
+        .with_timezone(&Utc)
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
+
+    // 1. Overdue recurring task created on disk (simulating user forgot yesterday's occurrence)
+    let recurring = app
+        .create_task(CreateTaskInput {
+            title: "Uống thuốc tối".to_string(),
+            due_date: Some(yesterday_date.format("%Y-%m-%d").to_string()),
+            due_time: Some("23:55".to_string()),
+            reminder_at: Some(yest_rem.clone()),
+            repeat: Some(TaskRepeat::Daily),
+            page_id: None,
+            notes: Some("Không được quên".to_string()),
+        })
+        .await
+        .unwrap();
+
+    // Non-destructive invariant: disk file STILL keeps overdue due_date + original reminder_at, ZERO fake done files
+    let all_before = app.list_tasks(TaskFilter::default()).await.unwrap();
+    assert_eq!(all_before.len(), 1);
+    assert_eq!(all_before[0].status, TaskStatus::Todo);
+    assert_eq!(
+        all_before[0].due_date.as_deref(),
+        Some(yesterday_date.format("%Y-%m-%d").to_string().as_str())
+    );
+    let disk_raw = fs::read_to_string(tmp.path().join("tasks").join(&recurring.file_name)).unwrap();
+    let (disk_fm, _) = parse_task(&disk_raw).unwrap();
+    assert_eq!(disk_fm.reminder_at.as_deref(), Some(yest_rem.as_str()));
+
+    // SQLite reminder automatically rolled over into a future Scheduled occurrence!
+    let snap = app.notifications_snapshot().await.unwrap();
+    assert_eq!(snap.scheduled.len(), 1);
+    assert_eq!(snap.scheduled[0].target_id.as_deref(), Some(recurring.id.as_str()));
+    assert!(snap.scheduled[0].fire_at.as_str() > Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true).as_str());
+
+    // rebuild_index is idempotent (does not emit spurious NotificationsChanged)
+    let _ = sink.take_events();
+    app.rebuild_index().await.unwrap();
+    assert!(
+        !sink
+            .take_events()
+            .iter()
+            .any(|e| matches!(e, AppEvent::NotificationsChanged)),
+        "rolled-over recurring reminder reconcile must be idempotent"
+    );
+
+    // Active future snooze on rolled-over recurring reminder survives title edit
+    let snoozed_at = iso_offset(Duration::minutes(25));
+    let rem_id = snap.scheduled[0].id.clone();
+    app.snooze_reminder(&rem_id, &snoozed_at).await.unwrap();
+    app.update_task(
+        &recurring.id,
+        UpdateTaskInput {
+            title: Some("Uống thuốc tối (đã sửa)".to_string()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let snap_snoozed = app.notifications_snapshot().await.unwrap();
+    assert_eq!(snap_snoozed.scheduled.len(), 1);
+    assert_eq!(snap_snoozed.scheduled[0].fire_at, snoozed_at);
+    assert_eq!(snap_snoozed.scheduled[0].title, "Uống thuốc tối (đã sửa)");
+
+    // 2. Rescheduling overdue tasks to target_date shifts reminder_at onto target_date preserving local time:
+    //    - non-snoozed overdue task's SQLite reminder immediately moves to expected_shifted
+    //    - already-snoozed recurring task shifts reminder_at on disk while preserving its active snooze for that exact occurrence
+    let one_off = app
+        .create_task(CreateTaskInput {
+            title: "Gửi báo cáo".to_string(),
+            due_date: Some(yesterday_date.format("%Y-%m-%d").to_string()),
+            due_time: Some("23:55".to_string()),
+            reminder_at: Some(yest_rem.clone()),
+            repeat: None,
+            page_id: None,
+            notes: None,
+        })
+        .await
+        .unwrap();
+    let moved = app
+        .reschedule_overdue_tasks(&target_date.format("%Y-%m-%d").to_string())
+        .await
+        .unwrap();
+    assert_eq!(moved.len(), 2);
+    let moved_one_off = moved.iter().find(|t| t.id == one_off.id).unwrap();
+    let moved_recurring = moved.iter().find(|t| t.id == recurring.id).unwrap();
+    assert_eq!(
+        moved_one_off.reminder_at.as_deref(),
+        Some(expected_shifted.as_str())
+    );
+    assert_eq!(
+        moved_recurring.reminder_at.as_deref(),
+        Some(expected_shifted.as_str())
+    );
+    let snap_after_resched = app.notifications_snapshot().await.unwrap();
+    let one_off_rem = snap_after_resched
+        .scheduled
+        .iter()
+        .find(|r| r.target_id.as_deref() == Some(one_off.id.as_str()))
+        .unwrap();
+    assert_eq!(one_off_rem.fire_at, expected_shifted);
+    let recurring_rem = snap_after_resched
+        .scheduled
+        .iter()
+        .find(|r| r.target_id.as_deref() == Some(recurring.id.as_str()))
+        .unwrap();
+    assert_eq!(recurring_rem.fire_at, snoozed_at);
+
+    // 3. Simulate overnight local date change via reconcile_task_reminders_at (+3 days from now)
+    let three_days_later = Utc::now() + Duration::days(3);
+    let offset_mins = Local::now().offset().local_minus_utc() / 60;
+    let _ = sink.take_events();
+    let changed = app
+        .reconcile_task_reminders_at(three_days_later, offset_mins)
+        .await
+        .unwrap();
+    assert!(changed);
+    assert!(sink
+        .take_events()
+        .iter()
+        .any(|e| matches!(e, AppEvent::NotificationsChanged)));
+    let snap_overnight = app.notifications_snapshot().await.unwrap();
+    let recurring_overnight = snap_overnight
+        .scheduled
+        .iter()
+        .find(|r| r.target_id.as_deref() == Some(recurring.id.as_str()))
+        .unwrap();
+    assert!(
+        recurring_overnight.fire_at.as_str()
+            > three_days_later
+                .to_rfc3339_opts(SecondsFormat::Millis, true)
+                .as_str()
+    );
 }

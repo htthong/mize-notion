@@ -1,4 +1,11 @@
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
+import {
+  formatYmd,
+  nextRepeatDueDateYmd,
+  resolveEffectiveTaskReminderIso,
+  shiftReminderForNextOccurrence,
+  shiftReminderOnReschedule,
+} from "@/lib/tasks/selectors";
 import type {
   ApplyTemplateInput,
   BuiltinTemplate,
@@ -13,7 +20,6 @@ import type {
   SyncConflict,
   TaskFilter,
   TaskItem,
-  TaskRepeat,
   UpdateTaskInput,
 } from "@/src/client/MizeClient";
 import {
@@ -43,6 +49,7 @@ import { createWebChatStore, type CachedDocRecord, type WebChatStore } from "./c
 import type { WebKVStore } from "./idb";
 
 export type { CachedDocRecord };
+export { resolveEffectiveTaskReminderIso };
 
 export interface StoredFileRecord {
   relPath: string;
@@ -73,20 +80,8 @@ export interface SyncMetaRecord {
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-function computeNextRepeatYmd(ymd: string, repeat: TaskRepeat): string {
-  const [y, m, d] = ymd.split("-").map((n) => Number.parseInt(n, 10));
-  const dt = new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1));
-  if (repeat === "daily") {
-    dt.setUTCDate(dt.getUTCDate() + 1);
-  } else if (repeat === "weekly") {
-    dt.setUTCDate(dt.getUTCDate() + 7);
-  } else {
-    do {
-      dt.setUTCDate(dt.getUTCDate() + 1);
-    } while (dt.getUTCDay() === 0 || dt.getUTCDay() === 6);
-  }
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
+export interface WorkspaceStoreOptions {
+  now?: () => Date;
 }
 
 export interface WorkspaceStore extends WebChatStore {
@@ -136,7 +131,12 @@ export interface WorkspaceStore extends WebChatStore {
   setMutationListener(cb: (() => void) | null): void;
 }
 
-export function createWorkspaceStore(kv: WebKVStore, initialRepoKey: string): WorkspaceStore {
+export function createWorkspaceStore(
+  kv: WebKVStore,
+  initialRepoKey: string,
+  opts?: WorkspaceStoreOptions
+): WorkspaceStore {
+  const getNow = () => opts?.now?.() ?? new Date();
   let repoKey = initialRepoKey;
   const folderByPageId = new Map<string, string>();
   const pendingMoveOriginByTarget = new Map<string, string>();
@@ -799,25 +799,48 @@ export function createWorkspaceStore(kv: WebKVStore, initialRepoKey: string): Wo
     const cur = await getTask(id);
     if (!cur) throw new Error(`Không tìm thấy việc: ${id}`);
     const updated = await updateTask(id, { status: done ? "done" : "todo" });
-    if (done && cur.status !== "done" && cur.repeat && cur.dueDate) {
-      await createTask({
-        title: cur.title,
-        dueDate: computeNextRepeatYmd(cur.dueDate, cur.repeat),
-        dueTime: cur.dueTime,
-        repeat: cur.repeat,
-        pageId: cur.pageId,
-        notes: cur.notes,
-      });
+    if (done && cur.status !== "done" && cur.repeat) {
+      const now = getNow();
+      const localToday = formatYmd(now);
+      const anchor = cur.dueDate && cur.dueDate > localToday ? cur.dueDate : localToday;
+      const nextDueDate = nextRepeatDueDateYmd(anchor, cur.repeat);
+      if (nextDueDate) {
+        const nextReminderAt = shiftReminderForNextOccurrence(
+          cur.reminderAt,
+          cur.dueDate,
+          nextDueDate,
+          now
+        );
+        await createTask({
+          title: cur.title,
+          dueDate: nextDueDate,
+          dueTime: cur.dueTime,
+          ...(nextReminderAt ? { reminderAt: nextReminderAt } : {}),
+          repeat: cur.repeat,
+          pageId: cur.pageId,
+          notes: cur.notes,
+        });
+      }
     }
     return updated;
   }
 
   async function rescheduleOverdueTasks(todayYmd: string): Promise<TaskItem[]> {
     const todo = await listTasks({ status: "todo" });
+    const now = getNow();
     const moved: TaskItem[] = [];
     for (const t of todo) {
       if (t.dueDate && t.dueDate < todayYmd) {
-        moved.push(await updateTask(t.id, { dueDate: todayYmd }));
+        const nextReminder = t.reminderAt
+          ? shiftReminderOnReschedule(t.reminderAt, t.dueDate, todayYmd, now)
+          : undefined;
+        const patch: UpdateTaskInput = {
+          dueDate: todayYmd,
+          ...(t.reminderAt !== undefined
+            ? { reminderAt: nextReminder ?? null }
+            : {}),
+        };
+        moved.push(await updateTask(t.id, patch));
       }
     }
     return moved;

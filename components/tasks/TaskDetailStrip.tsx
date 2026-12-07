@@ -6,6 +6,7 @@ import type { PageMeta } from "@/lib/pages/types";
 import {
   addDaysYmd,
   defaultReminderTimeForDate,
+  formatShortDayMonth,
   localDateTimeToUtcIso,
   syncReminderOnDueDateChange,
   todayYmd,
@@ -91,14 +92,22 @@ export function draftFromTask(task: TaskItem, today: string): TaskDetailDraft {
   };
 }
 
+export interface VirtualOccurrenceStripContext {
+  occurrenceDate: string;
+  sourceDueDate?: string;
+  onJumpToSourceDate?: () => void;
+}
+
 export interface TaskDetailStripProps {
   task: TaskItem;
+  virtualOccurrenceContext?: VirtualOccurrenceStripContext;
   onClose: () => void;
   onDeleted?: () => void;
 }
 
 export function TaskDetailStrip({
   task,
+  virtualOccurrenceContext,
   onClose,
   onDeleted,
 }: TaskDetailStripProps) {
@@ -223,6 +232,25 @@ export function TaskDetailStrip({
       aria-label={`Chi tiết việc: ${task.title}`}
       className="mt-1.5 rounded-xl border border-zinc-200/90 bg-zinc-50/70 p-3 dark:border-white/[0.08] dark:bg-white/[0.03]"
     >
+      {virtualOccurrenceContext && (
+        <div className="mb-2.5 flex flex-col gap-1.5 rounded-lg border border-dashed border-zinc-300/90 bg-white/80 px-2.5 py-2 text-[11px] text-zinc-600 dark:border-white/[0.12] dark:bg-white/[0.04] dark:text-zinc-300">
+          <div className="flex items-start gap-1.5 leading-snug">
+            <Repeat className="mt-0.5 h-3 w-3 shrink-0 text-zinc-400" strokeWidth={1.85} />
+            <span>Kỳ lặp dự kiến — chỉnh sửa sẽ áp dụng cho chuỗi lặp gốc.</span>
+          </div>
+          {virtualOccurrenceContext.sourceDueDate &&
+            virtualOccurrenceContext.onJumpToSourceDate && (
+              <button
+                type="button"
+                onClick={virtualOccurrenceContext.onJumpToSourceDate}
+                className="self-start rounded-md border border-zinc-300/90 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-white/[0.14] dark:bg-white/[0.06] dark:text-zinc-200 dark:hover:bg-white/[0.1]"
+              >
+                Về kỳ hiện tại ({formatShortDayMonth(virtualOccurrenceContext.sourceDueDate)})
+              </button>
+            )}
+        </div>
+      )}
+
       <div className="flex items-center gap-2">
         <input
           value={draft.title}

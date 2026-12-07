@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{Duration, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, TimeZone, Utc};
 use serde_json::{json, Value};
 
+use mize_domain::tasks::{project_virtual_occurrences_in_range, ProjectedTaskOccurrence};
 use mize_domain::text::fold_vi;
 use mize_domain::{
     canonicalize_utc_iso, AiWorkspacePort, CreateTaskInput, TaskFilter, TaskItem, TaskRepeat,
@@ -13,6 +14,48 @@ use crate::prompt::ResolvedTimeContext;
 
 use super::task_plan::analyze_day_schedule;
 use super::{err_json, req_str};
+
+const MAX_AI_PROJECTION_DAYS: i64 = 90;
+
+enum ListedTaskEntry {
+    Real(TaskItem),
+    Virtual(ProjectedTaskOccurrence),
+}
+
+impl ListedTaskEntry {
+    fn sort_due_date(&self) -> &str {
+        match self {
+            Self::Real(t) => t.due_date.as_deref().unwrap_or("9999-99-99"),
+            Self::Virtual(occ) => occ.occurrence_date.as_str(),
+        }
+    }
+
+    fn is_virtual(&self) -> bool {
+        matches!(self, Self::Virtual(_))
+    }
+
+    fn task(&self) -> &TaskItem {
+        match self {
+            Self::Real(t) => t,
+            Self::Virtual(occ) => &occ.source_task,
+        }
+    }
+}
+
+fn clamp_projection_end(from_ymd: &str, to_ymd: &str, today_ymd: &str) -> Option<String> {
+    let from_d = NaiveDate::parse_from_str(from_ymd, "%Y-%m-%d").ok()?;
+    let to_d = NaiveDate::parse_from_str(to_ymd, "%Y-%m-%d").ok()?;
+    let today_d = NaiveDate::parse_from_str(today_ymd, "%Y-%m-%d").ok()?;
+    if from_d > to_d {
+        return None;
+    }
+    let cap_end = from_d.max(today_d) + Duration::days(MAX_AI_PROJECTION_DAYS);
+    let clamped = to_d.min(cap_end);
+    if from_d > clamped {
+        return None;
+    }
+    Some(clamped.format("%Y-%m-%d").to_string())
+}
 
 pub(super) fn validate_ymd(raw: &str, field: &str) -> Result<String, String> {
     let s = raw.trim();
@@ -236,42 +279,105 @@ pub(super) async fn exec_list_tasks(
     let filter = TaskFilter {
         status,
         page_id: req_str(args, "pageId").map(str::to_string),
-        from_date,
-        to_date,
+        from_date: from_date.clone(),
+        to_date: to_date.clone(),
         include_undated: args.get("includeUndated").and_then(Value::as_bool),
     };
 
-    let mut tasks = match app.list_tasks(filter).await {
+    let mut real_tasks = match app.list_tasks(filter.clone()).await {
         Ok(list) => list,
         Err(e) => return err_json(e.to_string()),
     };
 
-    let day_schedule = single_day
-        .as_deref()
-        .map(|day| analyze_day_schedule(&tasks, day, &HashSet::new(), &[], time_ctx));
+    let should_project =
+        !overdue_only && status != Some(TaskStatus::Done) && filter.to_date.is_some();
+
+    let (day_schedule, virtual_occurrences) = if should_project {
+        let all_for_proj = match app
+            .list_tasks(TaskFilter {
+                page_id: filter.page_id.clone(),
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(list) => list,
+            Err(e) => return err_json(e.to_string()),
+        };
+        let sched = single_day
+            .as_deref()
+            .map(|day| analyze_day_schedule(&all_for_proj, day, &HashSet::new(), &[], time_ctx));
+        let proj_from = filter
+            .from_date
+            .as_deref()
+            .unwrap_or(time_ctx.local_date.as_str());
+        let virtuals = filter
+            .to_date
+            .as_deref()
+            .and_then(|to| clamp_projection_end(proj_from, to, &time_ctx.local_date))
+            .map(|clamped_to| {
+                project_virtual_occurrences_in_range(
+                    &all_for_proj,
+                    proj_from,
+                    &clamped_to,
+                    &time_ctx.local_date,
+                )
+            })
+            .unwrap_or_default();
+        (sched, virtuals)
+    } else {
+        let sched = single_day
+            .as_deref()
+            .map(|day| analyze_day_schedule(&real_tasks, day, &HashSet::new(), &[], time_ctx));
+        (sched, Vec::new())
+    };
 
     if overdue_only {
         let today = time_ctx.local_date.as_str();
-        tasks.retain(|t| t.due_date.as_deref().is_some_and(|d| d < today));
+        real_tasks.retain(|t| t.due_date.as_deref().is_some_and(|d| d < today));
     }
+
+    let mut entries: Vec<ListedTaskEntry> = real_tasks
+        .into_iter()
+        .map(ListedTaskEntry::Real)
+        .chain(virtual_occurrences.into_iter().map(ListedTaskEntry::Virtual))
+        .collect();
 
     if let Some(q) = req_str(args, "q") {
         let fq = fold_vi(q).trim().to_string();
         if !fq.is_empty() {
-            tasks.retain(|t| {
+            entries.retain(|entry| {
+                let t = entry.task();
                 fold_vi(&t.title).contains(&fq) || fold_vi(&t.notes).contains(&fq)
             });
         }
     }
 
-    let total = tasks.len();
+    if should_project {
+        entries.sort_by(|a, b| {
+            a.sort_due_date()
+                .cmp(b.sort_due_date())
+                .then_with(|| a.is_virtual().cmp(&b.is_virtual()))
+                .then_with(|| a.task().due_time.is_none().cmp(&b.task().due_time.is_none()))
+                .then_with(|| {
+                    a.task()
+                        .due_time
+                        .as_deref()
+                        .unwrap_or("")
+                        .cmp(b.task().due_time.as_deref().unwrap_or(""))
+                })
+                .then_with(|| a.task().created.cmp(&b.task().created))
+                .then_with(|| a.task().id.cmp(&b.task().id))
+        });
+    }
+
+    let total = entries.len();
     let limit = args
         .get("limit")
         .and_then(Value::as_u64)
         .map(|n| n.clamp(1, 100) as usize)
         .unwrap_or(50);
     let truncated = total > limit;
-    tasks.truncate(limit);
+    entries.truncate(limit);
 
     let page_titles: HashMap<String, String> = app
         .list_pages(None)
@@ -279,21 +385,61 @@ pub(super) async fn exec_list_tasks(
         .map(|v| v.pages.into_iter().map(|p| (p.id, p.title)).collect())
         .unwrap_or_default();
 
-    let rows: Vec<Value> = tasks
+    let rows: Vec<Value> = entries
         .into_iter()
-        .map(|task| {
-            let page_title = task
-                .page_id
-                .as_deref()
-                .and_then(|pid| page_titles.get(pid))
-                .cloned();
-            let mut val = serde_json::to_value(&task).unwrap_or(Value::Null);
-            if let Some(obj) = val.as_object_mut() {
-                if let Some(pt) = page_title {
-                    obj.insert("pageTitle".to_string(), Value::String(pt));
+        .map(|entry| match entry {
+            ListedTaskEntry::Real(task) => {
+                let page_title = task
+                    .page_id
+                    .as_deref()
+                    .and_then(|pid| page_titles.get(pid))
+                    .cloned();
+                let mut val = serde_json::to_value(&task).unwrap_or(Value::Null);
+                if let Some(obj) = val.as_object_mut() {
+                    if let Some(pt) = page_title {
+                        obj.insert("pageTitle".to_string(), Value::String(pt));
+                    }
                 }
+                val
             }
-            val
+            ListedTaskEntry::Virtual(occ) => {
+                let src = occ.source_task;
+                let page_title = src
+                    .page_id
+                    .as_deref()
+                    .and_then(|pid| page_titles.get(pid))
+                    .cloned();
+                let mut map = serde_json::Map::new();
+                map.insert(
+                    "id".to_string(),
+                    Value::String(format!("{}::{}", src.id, occ.occurrence_date)),
+                );
+                map.insert("sourceTaskId".to_string(), Value::String(src.id));
+                if let Some(s_due) = src.due_date {
+                    map.insert("sourceDueDate".to_string(), Value::String(s_due));
+                }
+                map.insert("isVirtualOccurrence".to_string(), Value::Bool(true));
+                map.insert("fileName".to_string(), Value::String(src.file_name));
+                map.insert("title".to_string(), Value::String(src.title));
+                map.insert("status".to_string(), Value::String("todo".to_string()));
+                map.insert("dueDate".to_string(), Value::String(occ.occurrence_date));
+                if let Some(dt) = src.due_time {
+                    map.insert("dueTime".to_string(), Value::String(dt));
+                }
+                if let Some(rep) = src.repeat {
+                    map.insert("repeat".to_string(), json!(rep));
+                }
+                if let Some(pid) = src.page_id {
+                    map.insert("pageId".to_string(), Value::String(pid));
+                }
+                if let Some(pt) = page_title {
+                    map.insert("pageTitle".to_string(), Value::String(pt));
+                }
+                map.insert("notes".to_string(), Value::String(src.notes));
+                map.insert("created".to_string(), Value::String(src.created));
+                map.insert("updated".to_string(), Value::String(src.updated));
+                Value::Object(map)
+            }
         })
         .collect();
 

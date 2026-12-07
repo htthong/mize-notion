@@ -1,11 +1,15 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Utc};
+use chrono::{
+    DateTime, Datelike, Duration, FixedOffset, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Utc,
+    Weekday,
+};
 
 use crate::error::DomainError;
 use crate::models::{
-    CreateTaskInput, TaskFilter, TaskFrontmatter, TaskItem, TaskRepeat, TaskStatus,
-    UpdateTaskInput,
+    CreateTaskInput, ReminderItem, ReminderStatus, TaskFilter, TaskFrontmatter, TaskItem,
+    TaskRepeat, TaskStatus, UpdateTaskInput,
 };
 use crate::ports::{Clock, IdGenerator, TaskIndexCache, TaskStore};
 use crate::reminders::canonicalize_utc_iso;
@@ -13,6 +17,374 @@ use crate::task_frontmatter::stringify_task;
 use crate::text::task_file_name;
 
 const MAX_ID_ATTEMPTS: usize = 10;
+
+/// Projected or persisted occurrence of a task on a specific calendar date (`YYYY-MM-DD`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectedTaskOccurrence {
+    pub source_task: TaskItem,
+    pub occurrence_date: String,
+    pub is_virtual: bool,
+}
+
+fn resolve_fixed_offset(utc_offset_minutes: Option<i32>) -> FixedOffset {
+    utc_offset_minutes
+        .filter(|&m| (-840..=840).contains(&m))
+        .and_then(|m| FixedOffset::east_opt(m * 60))
+        .unwrap_or_else(|| FixedOffset::east_opt(0).expect("utc offset 0"))
+}
+
+fn format_utc_millis(dt: DateTime<Utc>) -> String {
+    dt.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn local_date_time_to_utc(
+    date: NaiveDate,
+    time: NaiveTime,
+    fixed_offset: FixedOffset,
+) -> Option<DateTime<Utc>> {
+    fixed_offset
+        .from_local_datetime(&date.and_time(time))
+        .single()
+        .map(|local_dt| local_dt.with_timezone(&Utc))
+}
+
+fn shift_reminder_for_target_date(
+    reminder_at: Option<&str>,
+    old_due_date: Option<NaiveDate>,
+    target_date: NaiveDate,
+    now_utc: DateTime<Utc>,
+    fixed_offset: FixedOffset,
+) -> Option<String> {
+    let raw = reminder_at?;
+    let dt = DateTime::parse_from_rfc3339(raw).ok()?;
+    let old_local = dt.with_timezone(&fixed_offset);
+    let old_time = old_local.time();
+    let target_with_lead = match old_due_date {
+        Some(bd) => {
+            let lead_days = (bd - old_local.date_naive()).num_days().clamp(0, 30);
+            target_date - Duration::days(lead_days)
+        }
+        None => target_date,
+    };
+
+    let chosen = match local_date_time_to_utc(target_with_lead, old_time, fixed_offset) {
+        Some(ts) if ts > now_utc => Some(ts),
+        _ => local_date_time_to_utc(target_date, old_time, fixed_offset)
+            .filter(|ts| *ts > now_utc),
+    };
+    chosen.map(format_utc_millis)
+}
+
+/// Keeps reminders already in the future untouched; shifts past reminders onto `target_date`
+/// (preserving `lead_days` and local clock time with fallback to `target_date`) when still future,
+/// otherwise clears to `None`.
+pub fn shift_reminder_on_reschedule(
+    reminder_at: Option<&str>,
+    old_due_date: Option<NaiveDate>,
+    target_date: NaiveDate,
+    now_utc: DateTime<Utc>,
+    utc_offset_minutes: Option<i32>,
+) -> Option<String> {
+    let raw = reminder_at?;
+    let rem_utc = DateTime::parse_from_rfc3339(raw)
+        .ok()?
+        .with_timezone(&Utc);
+    if rem_utc > now_utc {
+        return Some(format_utc_millis(rem_utc));
+    }
+    let fixed_offset = resolve_fixed_offset(utc_offset_minutes);
+    shift_reminder_for_target_date(Some(raw), old_due_date, target_date, now_utc, fixed_offset)
+}
+
+/// Computes the next strictly-future canonical UTC reminder timestamp for an open recurring task,
+/// preserving `lead_days` (0..=30) and local time-of-day across `TaskRepeat`.
+pub fn compute_next_recurring_reminder_utc(
+    task: &TaskItem,
+    now_utc: DateTime<Utc>,
+    utc_offset_minutes: i32,
+) -> Option<String> {
+    if task.status != TaskStatus::Todo {
+        return None;
+    }
+    let repeat = task.repeat?;
+    let raw_rem = task.reminder_at.as_deref()?;
+    let rem_utc = DateTime::parse_from_rfc3339(raw_rem)
+        .ok()?
+        .with_timezone(&Utc);
+
+    let fixed_offset = resolve_fixed_offset(Some(utc_offset_minutes));
+    let old_local = rem_utc.with_timezone(&fixed_offset);
+    let old_time = old_local.time();
+    let local_today = now_utc.with_timezone(&fixed_offset).date_naive();
+    let floor_date = local_today - Duration::days(1);
+
+    let parsed_due = task
+        .due_date
+        .as_deref()
+        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+    let base_date = parsed_due.unwrap_or_else(|| old_local.date_naive());
+    let lead_days = parsed_due
+        .map(|bd| (bd - old_local.date_naive()).num_days().clamp(0, 30))
+        .unwrap_or(0);
+
+    let mut occ = if base_date >= floor_date {
+        base_date
+    } else {
+        match repeat {
+            TaskRepeat::Weekly => {
+                let diff_days = (floor_date - base_date).num_days();
+                let weeks = diff_days / 7;
+                let anchor = base_date + Duration::days(weeks * 7);
+                repeat.next_due_date(anchor)
+            }
+            TaskRepeat::Daily | TaskRepeat::Weekdays => repeat.next_due_date(floor_date),
+        }
+    };
+
+    for _ in 0..64 {
+        let lead_target = occ - Duration::days(lead_days);
+        if let Some(ts) = local_date_time_to_utc(lead_target, old_time, fixed_offset) {
+            if ts > now_utc {
+                return Some(format_utc_millis(ts));
+            }
+        }
+        if let Some(ts) = local_date_time_to_utc(occ, old_time, fixed_offset) {
+            if ts > now_utc {
+                return Some(format_utc_millis(ts));
+            }
+        }
+        let next = repeat.next_due_date(occ);
+        if next <= occ {
+            break;
+        }
+        occ = next;
+    }
+
+    None
+}
+
+/// Resolves the effective UTC `fire_at` for scheduling a task's reminder in SQLite at `now_utc`.
+///
+/// For open recurring tasks whose `reminder_at` is on a past calendar day or already dismissed,
+/// rolls over to the next future occurrence without modifying the on-disk `.md` file, while
+/// protecting active future snoozes, already-rolled-over schedules, and same-day unread alerts.
+pub fn resolve_effective_task_reminder_utc(
+    task: &TaskItem,
+    existing: Option<&ReminderItem>,
+    now_utc: DateTime<Utc>,
+    utc_offset_minutes: i32,
+) -> Result<Option<String>, DomainError> {
+    if task.status == TaskStatus::Done {
+        return Ok(None);
+    }
+    let Some(raw_fire_at) = task.reminder_at.as_deref() else {
+        return Ok(None);
+    };
+
+    let base_fire_at = canonicalize_utc_iso(raw_fire_at)?;
+
+    if task.repeat.is_none() {
+        let effective = match existing {
+            Some(prev) if prev.snoozed_from.as_deref() == Some(base_fire_at.as_str()) => {
+                prev.fire_at.clone()
+            }
+            _ => base_fire_at,
+        };
+        return Ok(Some(effective));
+    }
+
+    let base_utc = DateTime::parse_from_rfc3339(&base_fire_at)
+        .map(|dt| dt.with_timezone(&Utc))
+        .map_err(|e| DomainError::Validation(format!("invalid RFC3339 timestamp: {e}")))?;
+
+    if base_utc > now_utc {
+        let effective = match existing {
+            Some(prev) if prev.snoozed_from.as_deref() == Some(base_fire_at.as_str()) => {
+                prev.fire_at.clone()
+            }
+            _ => base_fire_at,
+        };
+        return Ok(Some(effective));
+    }
+
+    let fixed_offset = resolve_fixed_offset(Some(utc_offset_minutes));
+    let base_local = base_utc.with_timezone(&fixed_offset);
+    let local_today = now_utc.with_timezone(&fixed_offset).date_naive();
+    let next_rolled = compute_next_recurring_reminder_utc(task, now_utc, utc_offset_minutes);
+
+    if let Some(prev) = existing {
+        let prev_utc = DateTime::parse_from_rfc3339(&prev.fire_at)
+            .ok()
+            .map(|dt| dt.with_timezone(&Utc));
+
+        // 1. Protect active future snooze matching the task's base timestamp or local clock time.
+        if let (Some(p_utc), Some(sf)) = (prev_utc, prev.snoozed_from.as_deref()) {
+            let schedule_matches = sf == base_fire_at
+                || DateTime::parse_from_rfc3339(sf)
+                    .ok()
+                    .is_some_and(|dt| dt.with_timezone(&fixed_offset).time() == base_local.time());
+            if p_utc > now_utc && schedule_matches {
+                return Ok(Some(prev.fire_at.clone()));
+            }
+        }
+
+        // 2. Preserve already-rolled-over future schedule (prevents same-day dismiss/rebuild revert).
+        if prev.status == ReminderStatus::Scheduled && prev_utc.is_some_and(|p_utc| p_utc > now_utc)
+        {
+            return Ok(Some(next_rolled.unwrap_or(base_fire_at)));
+        }
+
+        // 3. Protect same-day unread (Fired / Missed) notification while the user is viewing it.
+        if matches!(prev.status, ReminderStatus::Fired | ReminderStatus::Missed)
+            && prev_utc.is_some_and(|p_utc| p_utc.with_timezone(&fixed_offset).date_naive() == local_today)
+        {
+            return Ok(Some(prev.fire_at.clone()));
+        }
+    }
+
+    // 4. Roll over when reminder is from an earlier local calendar day or already dismissed.
+    if base_local.date_naive() < local_today
+        || existing.is_some_and(|p| p.status == ReminderStatus::Dismissed)
+    {
+        return Ok(Some(next_rolled.unwrap_or(base_fire_at)));
+    }
+
+    // 5. Same-day initial/pending due reminder triggers normally.
+    Ok(Some(base_fire_at))
+}
+
+fn recurring_series_key(task: &TaskItem) -> Option<(String, &'static str, String)> {
+    let repeat = task.repeat?;
+    Some((
+        task.title.trim().to_lowercase(),
+        repeat.as_str(),
+        task.due_time
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+    ))
+}
+
+/// Projects virtual future recurring occurrences for open (`Todo`) tasks within `[from_date, to_date]`,
+/// matching frontend `expandRecurringTasksInRange` 1:1.
+pub fn project_virtual_occurrences_in_range(
+    tasks: &[TaskItem],
+    from_date: &str,
+    to_date: &str,
+    today_date: &str,
+) -> Vec<ProjectedTaskOccurrence> {
+    let Ok(from_d) = NaiveDate::parse_from_str(from_date.trim(), "%Y-%m-%d") else {
+        return Vec::new();
+    };
+    let Ok(to_d) = NaiveDate::parse_from_str(to_date.trim(), "%Y-%m-%d") else {
+        return Vec::new();
+    };
+    let Ok(today_d) = NaiveDate::parse_from_str(today_date.trim(), "%Y-%m-%d") else {
+        return Vec::new();
+    };
+    if from_d > to_d {
+        return Vec::new();
+    }
+
+    let mut occupied: HashMap<NaiveDate, HashSet<(String, &'static str, String)>> = HashMap::new();
+    for task in tasks {
+        let Some(due_str) = task.due_date.as_deref() else {
+            continue;
+        };
+        let Ok(due) = NaiveDate::parse_from_str(due_str, "%Y-%m-%d") else {
+            continue;
+        };
+        if due < from_d || due > to_d {
+            continue;
+        }
+        if let Some(key) = recurring_series_key(task) {
+            occupied.entry(due).or_default().insert(key);
+        }
+    }
+
+    let mut sources: Vec<(NaiveDate, TaskRepeat, &TaskItem)> = tasks
+        .iter()
+        .filter(|t| t.status == TaskStatus::Todo)
+        .filter_map(|t| {
+            let repeat = t.repeat?;
+            let due = t
+                .due_date
+                .as_deref()
+                .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())?;
+            Some((due, repeat, t))
+        })
+        .collect();
+
+    // Anchor duplicate series to the newest active source task first (`due_date DESC`).
+    sources.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.2.created.cmp(&a.2.created))
+            .then_with(|| a.2.id.cmp(&b.2.id))
+    });
+
+    let mut out = Vec::new();
+    for (source_due, repeat, task) in sources {
+        let after_source = source_due + Duration::days(1);
+        let lower_bound = after_source.max(today_d).max(from_d);
+        if lower_bound > to_d {
+            continue;
+        }
+
+        let first_hit = match repeat {
+            TaskRepeat::Daily => lower_bound,
+            TaskRepeat::Weekdays => match lower_bound.weekday() {
+                Weekday::Sat => lower_bound + Duration::days(2),
+                Weekday::Sun => lower_bound + Duration::days(1),
+                _ => lower_bound,
+            },
+            TaskRepeat::Weekly => {
+                let diff = (lower_bound - source_due).num_days();
+                let rem = diff.rem_euclid(7);
+                let delta = if rem == 0 { 0 } else { 7 - rem };
+                lower_bound + Duration::days(delta)
+            }
+        };
+
+        let Some(series_key) = recurring_series_key(task) else {
+            continue;
+        };
+
+        let mut cur = first_hit;
+        while cur <= to_d {
+            let date_set = occupied.entry(cur).or_default();
+            if date_set.insert(series_key.clone()) {
+                out.push(ProjectedTaskOccurrence {
+                    source_task: task.clone(),
+                    occurrence_date: cur.format("%Y-%m-%d").to_string(),
+                    is_virtual: true,
+                });
+            }
+            let next = repeat.next_due_date(cur);
+            if next <= cur {
+                break;
+            }
+            cur = next;
+        }
+    }
+
+    out.sort_by(|a, b| {
+        a.occurrence_date
+            .cmp(&b.occurrence_date)
+            .then_with(|| a.source_task.due_time.is_none().cmp(&b.source_task.due_time.is_none()))
+            .then_with(|| {
+                a.source_task
+                    .due_time
+                    .as_deref()
+                    .unwrap_or("")
+                    .cmp(b.source_task.due_time.as_deref().unwrap_or(""))
+            })
+            .then_with(|| a.source_task.created.cmp(&b.source_task.created))
+            .then_with(|| a.source_task.id.cmp(&b.source_task.id))
+    });
+
+    out
+}
 
 fn clean_opt(value: Option<String>) -> Option<String> {
     value
@@ -323,10 +695,7 @@ impl TaskService {
         let now_utc = DateTime::parse_from_rfc3339(&now_iso)
             .map(|dt| dt.with_timezone(&Utc))
             .unwrap_or_else(|_| Utc::now());
-        let fixed_offset = utc_offset_minutes
-            .filter(|&m| (-840..=840).contains(&m))
-            .and_then(|m| FixedOffset::east_opt(m * 60))
-            .unwrap_or_else(|| FixedOffset::east_opt(0).expect("utc offset 0"));
+        let fixed_offset = resolve_fixed_offset(utc_offset_minutes);
         let today =
             local_today.unwrap_or_else(|| now_utc.with_timezone(&fixed_offset).date_naive());
         let base_date = completed
@@ -339,34 +708,13 @@ impl TaskService {
         };
         let next_date = repeat.next_due_date(anchor);
 
-        let shifted_reminder = completed
-            .reminder_at
-            .as_deref()
-            .and_then(|rem| DateTime::parse_from_rfc3339(rem).ok())
-            .and_then(|dt| {
-                let old_local = dt.with_timezone(&fixed_offset);
-                let old_time = old_local.time();
-                let target_date = match base_date {
-                    Some(bd) => {
-                        let lead_days = (bd - old_local.date_naive()).num_days().clamp(0, 30);
-                        next_date - Duration::days(lead_days)
-                    }
-                    None => next_date,
-                };
-                let candidate = fixed_offset
-                    .from_local_datetime(&target_date.and_time(old_time))
-                    .single()
-                    .map(|local_dt| local_dt.with_timezone(&Utc));
-                let chosen = match candidate {
-                    Some(ts) if ts > now_utc => Some(ts),
-                    _ => fixed_offset
-                        .from_local_datetime(&next_date.and_time(old_time))
-                        .single()
-                        .map(|local_dt| local_dt.with_timezone(&Utc))
-                        .filter(|ts| *ts > now_utc),
-                };
-                chosen.map(|ts| ts.to_rfc3339_opts(SecondsFormat::Secs, true))
-            });
+        let shifted_reminder = shift_reminder_for_target_date(
+            completed.reminder_at.as_deref(),
+            base_date,
+            next_date,
+            now_utc,
+            fixed_offset,
+        );
 
         self.create_task(CreateTaskInput {
             title: completed.title.clone(),
@@ -387,8 +735,21 @@ impl TaskService {
     }
 
     pub async fn reschedule_overdue(&self, today_ymd: &str) -> Result<Vec<TaskItem>, DomainError> {
+        self.reschedule_overdue_at(today_ymd, None).await
+    }
+
+    pub async fn reschedule_overdue_at(
+        &self,
+        today_ymd: &str,
+        utc_offset_minutes: Option<i32>,
+    ) -> Result<Vec<TaskItem>, DomainError> {
         let today = validate_due_date(today_ymd)?;
+        let target_date = NaiveDate::parse_from_str(&today, "%Y-%m-%d")
+            .map_err(|_| DomainError::Validation(format!("dueDate must be YYYY-MM-DD: {today}")))?;
         let now = self.now_utc_iso()?;
+        let now_utc = DateTime::parse_from_rfc3339(&now)
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
         let open_tasks = self
             .cache
             .list_tasks(&TaskFilter {
@@ -409,15 +770,15 @@ impl TaskService {
                 continue;
             }
 
+            let old_due_date = NaiveDate::parse_from_str(due, "%Y-%m-%d").ok();
             task.due_date = Some(today.clone());
-            task.reminder_at = match task.reminder_at.take() {
-                Some(rem) => match canonicalize_utc_iso(&rem) {
-                    Ok(canon) if canon.as_str() < now.as_str() => None,
-                    Ok(canon) => Some(canon),
-                    Err(_) => None,
-                },
-                None => None,
-            };
+            task.reminder_at = shift_reminder_on_reschedule(
+                task.reminder_at.as_deref(),
+                old_due_date,
+                target_date,
+                now_utc,
+                utc_offset_minutes,
+            );
             task.updated = now.clone();
             self.persist_task(&task).await?;
             updated_items.push(task);

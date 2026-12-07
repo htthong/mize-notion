@@ -1,5 +1,6 @@
 import { computeLineDiff, diffStats } from "@/lib/pages/diff";
 import type {
+  ClientTimeContext,
   DocumentRenderRequest,
   DocumentRenderResponse,
   NormalizedCrop,
@@ -10,6 +11,7 @@ import type {
 import { extractLinks, foldVi } from "../domain/text";
 import type { WebMediaManager } from "../media";
 import type { WorkspaceStore } from "../storage/workspaceStore";
+import { execWebListTasks, execWebProposeTaskPlan } from "./taskTools";
 import { WEB_AI_TOOL_DEFINITIONS } from "./toolSchemas";
 import { optimizeImageForVision, VISION_DOC_MAX_DIM, VISION_MAX_DIM } from "./vision";
 
@@ -19,6 +21,7 @@ export interface WebToolContext {
   store: WorkspaceStore;
   media: WebMediaManager;
   reviewEditsBeforeApply: boolean;
+  timeContext?: ClientTimeContext;
   requestPdfRender?: (req: DocumentRenderRequest) => Promise<DocumentRenderResponse>;
 }
 
@@ -431,19 +434,8 @@ export async function executeWebTool(
         };
       }
       case "listTasks": {
-        const status = args.status === "todo" || args.status === "done" ? args.status : undefined;
-        const tasks = await ctx.store.listTasks({
-          status,
-          pageId: asStr(args.pageId) || undefined,
-          fromDate: asStr(args.fromDate) || undefined,
-          toDate: asStr(args.toDate) || undefined,
-        });
         return {
-          result: {
-            tasks,
-            total: tasks.length,
-            today: localTodayYmd(),
-          },
+          result: await execWebListTasks(ctx.store, args, ctx.timeContext),
         };
       }
       case "createTask": {
@@ -509,7 +501,7 @@ export async function executeWebTool(
         if (!prevTask) return { result: { error: `Không tìm thấy công việc: ${id}` } };
         const done = args.done !== false;
         const beforeIds =
-          done && prevTask.status !== "done" && prevTask.repeat && prevTask.dueDate
+          done && prevTask.status !== "done" && prevTask.repeat
             ? new Set((await ctx.store.listTasks()).map((t) => t.id))
             : null;
         const task = await ctx.store.toggleTask(id, done);
@@ -628,44 +620,8 @@ export async function executeWebTool(
         };
       }
       case "proposeTaskPlan": {
-        const rawItems = Array.isArray(args.items)
-          ? args.items
-          : Array.isArray(args.tasks)
-            ? args.tasks
-            : [];
-        const summary = asStr(args.summary) || asStr(args.title) || "Kế hoạch công việc đề xuất";
-        const items: Array<Record<string, unknown>> = [];
-        for (let i = 0; i < rawItems.length; i += 1) {
-          const entry = rawItems[i];
-          if (!entry || typeof entry !== "object") continue;
-          const rec = entry as Record<string, unknown>;
-          const op =
-            rec.op === "create" || rec.op === "update" || rec.op === "complete" || rec.op === "delete"
-              ? rec.op
-              : "create";
-          const taskId = asStr(rec.taskId) || undefined;
-          const prevTask = taskId ? (await ctx.store.getTask(taskId)) ?? undefined : undefined;
-          const pageId = typeof rec.pageId === "string" ? rec.pageId : prevTask?.pageId;
-          const pageTitle =
-            typeof rec.pageTitle === "string"
-              ? rec.pageTitle
-              : await resolvePageTitle(ctx.store, pageId);
-          items.push({
-            ...rec,
-            itemId: asStr(rec.itemId) || `p_${i}`,
-            op,
-            ...(taskId ? { taskId } : {}),
-            ...(prevTask ? { prevTask } : {}),
-            ...(pageTitle ? { pageTitle } : {}),
-          });
-        }
         return {
-          result: {
-            proposal: true,
-            kind: "taskPlan",
-            summary,
-            items,
-          },
+          result: await execWebProposeTaskPlan(ctx.store, args, ctx.timeContext),
         };
       }
       default:
