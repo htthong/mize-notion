@@ -1,32 +1,36 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Bell, ExternalLink, Repeat, Trash2, X } from "lucide-react";
+import { ExternalLink, Repeat, Trash2, X } from "lucide-react";
 import type { PageMeta } from "@/lib/pages/types";
 import {
   addDaysYmd,
   defaultReminderTimeForDate,
   localDateTimeToUtcIso,
+  syncReminderOnDueDateChange,
   todayYmd,
+  toggleReminderFieldState,
   utcIsoToLocalDateAndTime,
 } from "@/lib/tasks/selectors";
 import type { TaskItem, TaskRepeat, UpdateTaskInput } from "@/src/client/MizeClient";
 import { usePages } from "@/store/usePages";
 import { useTasks } from "@/store/useTasks";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
+import { ReminderDateTimeFields } from "./ReminderDateTimeFields";
 
 export function sortedPagesList(pages: Record<string, PageMeta>): PageMeta[] {
   return Object.values(pages).sort((a, b) => a.title.localeCompare(b.title, "vi"));
 }
 
 export function resolveReminderUtcIso(
+  reminderDate: string | undefined,
   dueDate: string | undefined,
   enabled: boolean,
   timeHm: string,
   fallbackYmd: string = todayYmd()
 ): string | undefined {
   if (!enabled) return undefined;
-  const targetYmd = dueDate?.trim() || fallbackYmd;
+  const targetYmd = reminderDate?.trim() || dueDate?.trim() || fallbackYmd;
   return localDateTimeToUtcIso(targetYmd, timeHm.trim()) ?? undefined;
 }
 
@@ -35,6 +39,7 @@ export interface TaskDetailDraft {
   dueDate: string;
   dueTime: string;
   reminderEnabled: boolean;
+  reminderDate: string;
   reminderTime: string;
   repeat?: TaskRepeat | "";
   pageId: string;
@@ -48,7 +53,9 @@ export function buildTaskDetailSavePatch(
   const cleanDate = draft.dueDate.trim();
   const cleanTime = draft.dueTime.trim();
   const cleanPage = draft.pageId.trim();
+  const cleanReminderDate = draft.reminderDate.trim();
   const reminderIso = resolveReminderUtcIso(
+    cleanReminderDate || undefined,
     cleanDate || undefined,
     draft.reminderEnabled,
     draft.reminderTime,
@@ -66,17 +73,18 @@ export function buildTaskDetailSavePatch(
   };
 }
 
-function draftFromTask(task: TaskItem, today: string): TaskDetailDraft {
+export function draftFromTask(task: TaskItem, today: string): TaskDetailDraft {
   const reminderLocal = task.reminderAt
     ? utcIsoToLocalDateAndTime(task.reminderAt)
     : null;
-  const baseDate = task.dueDate ?? today;
+  const reminderDate = reminderLocal?.ymd ?? task.dueDate ?? today;
   return {
     title: task.title,
     dueDate: task.dueDate ?? "",
     dueTime: task.dueTime ?? "",
     reminderEnabled: Boolean(task.reminderAt),
-    reminderTime: reminderLocal?.timeHm ?? defaultReminderTimeForDate(baseDate),
+    reminderDate,
+    reminderTime: reminderLocal?.timeHm ?? defaultReminderTimeForDate(reminderDate),
     repeat: task.repeat ?? "",
     pageId: task.pageId ?? "",
     notes: task.notes ?? "",
@@ -102,10 +110,12 @@ export function TaskDetailStrip({
   const tomorrow = addDaysYmd(today, 1);
 
   const [draft, setDraft] = useState<TaskDetailDraft>(() => draftFromTask(task, today));
+  const [reminderDateManuallyEdited, setReminderDateManuallyEdited] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     setDraft(draftFromTask(task, todayYmd()));
+    setReminderDateManuallyEdited(false);
   }, [task.id, task.updated]);
 
   const pageOptions = useMemo(() => sortedPagesList(pages), [pages]);
@@ -142,13 +152,50 @@ export function TaskDetailStrip({
   };
 
   const setDraftDate = (nextDate: string) => {
+    const currentToday = todayYmd();
+    const synced = syncReminderOnDueDateChange(
+      {
+        enabled: draft.reminderEnabled,
+        reminderDate: draft.reminderDate,
+        reminderTime: draft.reminderTime,
+        dueDate: draft.dueDate,
+      },
+      nextDate,
+      {
+        today: currentToday,
+        reminderDateManuallyEdited,
+        preserveWhenUndated: true,
+      }
+    );
     setDraft((d) => ({
       ...d,
       dueDate: nextDate,
-      reminderTime: !d.reminderEnabled
-        ? defaultReminderTimeForDate(nextDate || today)
-        : d.reminderTime,
+      reminderDate: synced.reminderDate,
+      reminderTime: synced.reminderTime,
     }));
+    if (!draft.reminderEnabled) {
+      setReminderDateManuallyEdited(false);
+    }
+  };
+
+  const handleToggleReminder = () => {
+    const toggled = toggleReminderFieldState(
+      {
+        enabled: draft.reminderEnabled,
+        reminderDate: draft.reminderDate,
+        reminderTime: draft.reminderTime,
+        customized: reminderDateManuallyEdited,
+      },
+      draft.dueDate,
+      todayYmd()
+    );
+    setDraft((d) => ({
+      ...d,
+      reminderEnabled: toggled.enabled,
+      reminderDate: toggled.reminderDate,
+      reminderTime: toggled.reminderTime,
+    }));
+    setReminderDateManuallyEdited(toggled.customized);
   };
 
   const openLinkedPage = () => {
@@ -254,39 +301,6 @@ export function TaskDetailStrip({
           </button>
         )}
 
-        <button
-          type="button"
-          aria-pressed={draft.reminderEnabled}
-          onClick={() =>
-            setDraft((d) => ({
-              ...d,
-              reminderEnabled: !d.reminderEnabled,
-              reminderTime:
-                !d.reminderEnabled && !d.reminderTime
-                  ? defaultReminderTimeForDate(d.dueDate || today)
-                  : d.reminderTime,
-            }))
-          }
-          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-            draft.reminderEnabled
-              ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
-              : "border-zinc-200/80 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
-          }`}
-        >
-          <Bell className="h-3 w-3 shrink-0" strokeWidth={1.75} />
-          <span>{draft.reminderEnabled ? "Tắt nhắc hẹn" : "Bật nhắc hẹn"}</span>
-        </button>
-
-        {draft.reminderEnabled && (
-          <input
-            type="time"
-            aria-label="Giờ nhắc hẹn"
-            value={draft.reminderTime}
-            onChange={(e) => setDraft((d) => ({ ...d, reminderTime: e.target.value }))}
-            className={fieldCls}
-          />
-        )}
-
         <label className="inline-flex items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
           <Repeat className="h-3 w-3 shrink-0" strokeWidth={1.75} />
           <select
@@ -306,6 +320,31 @@ export function TaskDetailStrip({
             <option value="weekly">Hằng tuần</option>
           </select>
         </label>
+      </div>
+
+      <div className="mt-2">
+        <ReminderDateTimeFields
+          enabled={draft.reminderEnabled}
+          reminderDate={draft.reminderDate}
+          reminderTime={draft.reminderTime}
+          dueDate={draft.dueDate || undefined}
+          today={today}
+          toggleLabelOn="Tắt nhắc hẹn"
+          toggleLabelOff="Bật nhắc hẹn"
+          showPastWarning={task.status === "todo"}
+          onToggle={handleToggleReminder}
+          onChangeDate={(nextYmd) => {
+            setDraft((d) => ({ ...d, reminderDate: nextYmd }));
+            setReminderDateManuallyEdited(true);
+          }}
+          onChangeTime={(nextTime) =>
+            setDraft((d) => ({ ...d, reminderTime: nextTime }))
+          }
+          onSelectPreset={(nextYmd) => {
+            setDraft((d) => ({ ...d, reminderDate: nextYmd }));
+            setReminderDateManuallyEdited(false);
+          }}
+        />
       </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-1.5">

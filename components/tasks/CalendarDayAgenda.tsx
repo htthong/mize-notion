@@ -1,10 +1,11 @@
 "use client";
 
 import type { FormEvent } from "react";
-import { Bell, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import type { PageMeta } from "@/lib/pages/types";
 import { formatVietnameseDateHeading } from "@/lib/tasks/selectors";
 import type { TaskItem } from "@/src/client/MizeClient";
+import { ReminderDateTimeFields } from "./ReminderDateTimeFields";
 import { TaskDetailStrip } from "./TaskDetailStrip";
 import { TaskRow } from "./TaskRow";
 
@@ -12,6 +13,7 @@ export function CalendarDayAgenda({
   calendarDate,
   newTitle,
   reminderEnabled,
+  reminderDate,
   reminderTime,
   submitting,
   dayTasks,
@@ -19,6 +21,8 @@ export function CalendarDayAgenda({
   pages,
   onChangeTitle,
   onToggleReminder,
+  onChangeReminderDate,
+  onSelectReminderPreset,
   onChangeReminderTime,
   onQuickAdd,
   onToggleTask,
@@ -29,6 +33,7 @@ export function CalendarDayAgenda({
   calendarDate: string;
   newTitle: string;
   reminderEnabled: boolean;
+  reminderDate: string;
   reminderTime: string;
   submitting: boolean;
   dayTasks: TaskItem[];
@@ -36,6 +41,8 @@ export function CalendarDayAgenda({
   pages: Record<string, PageMeta>;
   onChangeTitle: (value: string) => void;
   onToggleReminder: () => void;
+  onChangeReminderDate: (value: string) => void;
+  onSelectReminderPreset?: (value: string) => void;
   onChangeReminderTime: (value: string) => void;
   onQuickAdd: (e: FormEvent) => void;
   onToggleTask: (taskId: string, nextDone: boolean) => void;
@@ -71,29 +78,20 @@ export function CalendarDayAgenda({
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            aria-pressed={reminderEnabled}
-            onClick={onToggleReminder}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-              reminderEnabled
-                ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
-                : "border-zinc-200/80 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
-            }`}
-          >
-            <Bell className="h-3 w-3 shrink-0" strokeWidth={1.75} />
-            <span>{reminderEnabled ? "Nhắc lúc" : "Nhắc giờ"}</span>
-          </button>
-          {reminderEnabled && (
-            <input
-              type="time"
-              aria-label="Giờ nhắc hẹn"
-              value={reminderTime}
-              onChange={(e) => onChangeReminderTime(e.target.value)}
-              className="rounded-md border border-zinc-200/90 bg-white px-2 py-1 text-base text-zinc-700 outline-none focus:border-zinc-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:focus:border-white/30 sm:text-[11px]"
-            />
-          )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <ReminderDateTimeFields
+            enabled={reminderEnabled}
+            reminderDate={reminderDate}
+            reminderTime={reminderTime}
+            dueDate={calendarDate}
+            compact
+            toggleLabelOn="Nhắc hẹn"
+            toggleLabelOff="Nhắc hẹn"
+            onToggle={onToggleReminder}
+            onChangeDate={onChangeReminderDate}
+            onSelectPreset={onSelectReminderPreset}
+            onChangeTime={onChangeReminderTime}
+          />
         </div>
       </form>
 

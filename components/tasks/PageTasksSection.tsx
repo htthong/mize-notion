@@ -1,21 +1,31 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Bell, CheckSquare, ChevronRight, Plus } from "lucide-react";
+import { CheckSquare, ChevronRight, Plus } from "lucide-react";
 import {
   defaultReminderTimeForDate,
+  syncReminderOnDueDateChange,
   tasksForPage,
   todayYmd,
+  toggleReminderFieldState,
+  type QuickReminderState,
 } from "@/lib/tasks/selectors";
 import { useTasks } from "@/store/useTasks";
+import { ReminderDateTimeFields } from "./ReminderDateTimeFields";
 import { TaskDetailStrip, resolveReminderUtcIso } from "./TaskDetailStrip";
 import { TaskErrorBanner, TaskRow } from "./TaskRow";
 
 export interface PageTasksSectionProps {
   pageId: string;
+  initialAddOpen?: boolean;
+  initialReminderEnabled?: boolean;
 }
 
-export function PageTasksSection({ pageId }: PageTasksSectionProps) {
+export function PageTasksSection({
+  pageId,
+  initialAddOpen = false,
+  initialReminderEnabled = false,
+}: PageTasksSectionProps) {
   const tasks = useTasks((s) => s.tasks);
   const error = useTasks((s) => s.error);
   const createTask = useTasks((s) => s.createTask);
@@ -28,15 +38,17 @@ export function PageTasksSection({ pageId }: PageTasksSectionProps) {
   );
 
   const [sectionOpen, setSectionOpen] = useState(true);
-  const [addOpen, setAddOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(initialAddOpen);
   const [doneOpen, setDoneOpen] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState("");
   const [addDate, setAddDate] = useState(today);
-  const [reminderEnabled, setReminderEnabled] = useState(false);
-  const [reminderTime, setReminderTime] = useState(() =>
-    defaultReminderTimeForDate(today)
-  );
+  const [quickReminder, setQuickReminder] = useState<QuickReminderState>(() => ({
+    enabled: initialReminderEnabled,
+    reminderDate: today,
+    reminderTime: defaultReminderTimeForDate(today),
+    customized: false,
+  }));
   const [submitting, setSubmitting] = useState(false);
 
   const sectionRef = useRef<HTMLElement | null>(null);
@@ -57,6 +69,34 @@ export function PageTasksSection({ pageId }: PageTasksSectionProps) {
     return () => window.removeEventListener("mize:focus-page-tasks", onFocusTasks);
   }, [pageId]);
 
+  const setQuickAddDate = (nextDate: string) => {
+    const prevDueDate = addDate;
+    const currentToday = todayYmd();
+    setAddDate(nextDate);
+    setQuickReminder((cur) => {
+      const synced = syncReminderOnDueDateChange(
+        {
+          enabled: cur.enabled,
+          reminderDate: cur.reminderDate,
+          reminderTime: cur.reminderTime,
+          dueDate: prevDueDate,
+        },
+        nextDate,
+        {
+          today: currentToday,
+          reminderDateManuallyEdited: cur.customized,
+          preserveWhenUndated: false,
+        }
+      );
+      return {
+        ...cur,
+        reminderDate: synced.reminderDate,
+        reminderTime: synced.reminderTime,
+        customized: cur.enabled ? cur.customized : false,
+      };
+    });
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const title = newTitle.trim();
@@ -64,9 +104,10 @@ export function PageTasksSection({ pageId }: PageTasksSectionProps) {
     setSubmitting(true);
     try {
       const reminderAt = resolveReminderUtcIso(
+        quickReminder.reminderDate || undefined,
         addDate || undefined,
-        reminderEnabled,
-        reminderTime,
+        quickReminder.enabled,
+        quickReminder.reminderTime,
         today
       );
       const created = await createTask({
@@ -180,56 +221,50 @@ export function PageTasksSection({ pageId }: PageTasksSectionProps) {
                   type="date"
                   aria-label="Ngày hạn"
                   value={addDate}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setAddDate(next);
-                    if (!reminderEnabled) {
-                      setReminderTime(defaultReminderTimeForDate(next || today));
-                    }
-                  }}
+                  onChange={(e) => setQuickAddDate(e.target.value)}
                   className="rounded-md border border-zinc-200/90 bg-white px-2 py-0.5 text-[11px] text-zinc-700 outline-none focus:border-zinc-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:focus:border-white/30"
                 />
                 {addDate && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setAddDate("");
-                      if (!reminderEnabled) {
-                        setReminderTime(defaultReminderTimeForDate(today));
-                      }
-                    }}
+                    onClick={() => setQuickAddDate("")}
                     className="rounded px-1.5 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-white/[0.08]"
                   >
                     Không ngày
                   </button>
                 )}
-                <button
-                  type="button"
-                  aria-pressed={reminderEnabled}
-                  title={
-                    reminderEnabled
-                      ? "Bấm để tắt nhắc hẹn"
-                      : "Bấm để bật nhắc hẹn"
+                <ReminderDateTimeFields
+                  enabled={quickReminder.enabled}
+                  reminderDate={quickReminder.reminderDate}
+                  reminderTime={quickReminder.reminderTime}
+                  dueDate={addDate || undefined}
+                  today={today}
+                  compact
+                  toggleLabelOn="Nhắc hẹn"
+                  toggleLabelOff="Nhắc hẹn"
+                  onToggle={() =>
+                    setQuickReminder((cur) =>
+                      toggleReminderFieldState(cur, addDate, todayYmd())
+                    )
                   }
-                  onClick={() => setReminderEnabled((v) => !v)}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
-                    reminderEnabled
-                      ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
-                      : "border-zinc-200/80 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
-                  }`}
-                >
-                  <Bell className="h-3 w-3 shrink-0" strokeWidth={1.75} />
-                  <span>{reminderEnabled ? "Nhắc lúc" : "Nhắc giờ"}</span>
-                </button>
-                {reminderEnabled && (
-                  <input
-                    type="time"
-                    aria-label="Giờ nhắc hẹn"
-                    value={reminderTime}
-                    onChange={(e) => setReminderTime(e.target.value)}
-                    className="rounded-md border border-zinc-200/90 bg-white px-2 py-0.5 text-[11px] text-zinc-700 outline-none focus:border-zinc-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:focus:border-white/30"
-                  />
-                )}
+                  onChangeDate={(value) =>
+                    setQuickReminder((cur) => ({
+                      ...cur,
+                      reminderDate: value,
+                      customized: true,
+                    }))
+                  }
+                  onSelectPreset={(value) =>
+                    setQuickReminder((cur) => ({
+                      ...cur,
+                      reminderDate: value,
+                      customized: false,
+                    }))
+                  }
+                  onChangeTime={(value) =>
+                    setQuickReminder((cur) => ({ ...cur, reminderTime: value }))
+                  }
+                />
               </div>
             </form>
           )}

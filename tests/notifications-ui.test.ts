@@ -58,11 +58,14 @@ import {
   triggerTestReminderAction,
 } from "../components/settings/GeneralSettingsTab";
 import {
+  formatReminderLocalDateTime,
   formatReminderLocalTime,
+  formatReminderLocalTooltip,
   formatReminderPreviewLine,
   formatUnreadBadgeCount,
   resolveReminderTargetLabel,
 } from "../lib/notifications/format";
+import { localDateTimeToUtcIso } from "../lib/tasks/selectors";
 import { resetMizeClient, setMizeClient, tauriClient } from "../src/client";
 import type {
   ChatSessionSummary,
@@ -211,6 +214,32 @@ describe("lib/notifications/format helpers", () => {
       )
     ).toBe("Mở công việc");
     expect(resolveReminderTargetLabel(makeReminder("r5"), pages, tasks)).toBeNull();
+  });
+
+  it("formats reminder local date+time and tooltip consistently across relative, same-year, and cross-year dates", () => {
+    const refNow = new Date(2026, 11, 7, 10, 0, 0, 0);
+    const todayIso = localDateTimeToUtcIso("2026-12-07", "09:15")!;
+    const yesterdayIso = localDateTimeToUtcIso("2026-12-06", "09:15")!;
+    const tomorrowIso = localDateTimeToUtcIso("2026-12-08", "08:30")!;
+    const dec16Iso = localDateTimeToUtcIso("2026-12-16", "09:00")!;
+    const nextYearIso = localDateTimeToUtcIso("2027-01-15", "07:45")!;
+
+    expect(formatReminderLocalDateTime(todayIso, refNow)).toBe("Hôm nay · 09:15");
+    expect(
+      formatReminderLocalDateTime(todayIso, refNow, { alwaysShowDate: false })
+    ).toBe("09:15");
+    expect(formatReminderLocalDateTime(yesterdayIso, refNow)).toBe("Hôm qua · 09:15");
+    expect(
+      formatReminderLocalDateTime(yesterdayIso, refNow, { alwaysShowDate: false })
+    ).toBe("Hôm qua · 09:15");
+    expect(formatReminderLocalDateTime(tomorrowIso, refNow)).toBe("Ngày mai · 08:30");
+    expect(formatReminderLocalDateTime(dec16Iso, refNow)).toBe("16/12 · 09:00");
+    expect(formatReminderLocalDateTime(nextYearIso, refNow)).toBe("15/01/2027 · 07:45");
+    expect(formatReminderLocalDateTime("invalid-date", refNow)).toBe("");
+    expect(formatReminderLocalDateTime("", refNow)).toBe("");
+
+    expect(formatReminderLocalTooltip(dec16Iso)).toBe("T4, 16/12/2026 · 09:00");
+    expect(formatReminderLocalTooltip("invalid-date")).toBe("");
   });
 });
 
@@ -821,5 +850,73 @@ describe("Shell unified AI launcher & notification event wiring", () => {
     expect(html).toContain("Testing</strong>");
     expect(html).toContain("Unit 6</em>");
     expect(html).toContain("zc3e</code>");
+  });
+});
+
+describe("AiNotificationThread date+time rendering (BL-41)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("shows date+time on scheduled and history reminders, and adds date on off-today unread reminders", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 7, 10, 0, 0, 0));
+
+    const dec16Iso = localDateTimeToUtcIso("2026-12-16", "09:00")!;
+    const tomorrowIso = localDateTimeToUtcIso("2026-12-08", "08:30")!;
+    const yesterdayIso = localDateTimeToUtcIso("2026-12-06", "09:15")!;
+    const todayIso = localDateTimeToUtcIso("2026-12-07", "09:45")!;
+
+    // Scheduled & History (when unread is empty)
+    useNotifications.setState({
+      unread: [],
+      scheduled: [
+        makeReminder("sch1", { title: "Nộp báo cáo", fireAt: dec16Iso, status: "scheduled" }),
+        makeReminder("sch2", { title: "Họp sáng", fireAt: tomorrowIso, status: "scheduled" }),
+      ],
+      history: [
+        makeReminder("hist1", {
+          title: "Gọi đối tác",
+          fireAt: yesterdayIso,
+          status: "dismissed",
+          popupAcked: true,
+        }),
+      ],
+    });
+    const emptyUnreadHtml = renderToStaticMarkup(
+      createElement(AiNotificationThread, {
+        onBackToChat: () => {},
+        initialHasKey: true,
+      })
+    );
+    expect(emptyUnreadHtml).toContain("16/12 · 09:00 · Nộp báo cáo");
+    expect(emptyUnreadHtml).toContain("Ngày mai · 08:30 · Họp sáng");
+    expect(emptyUnreadHtml).toContain('title="T4, 16/12/2026 · 09:00"');
+    expect(emptyUnreadHtml).toContain("Hôm qua · 09:15");
+    expect(emptyUnreadHtml).toContain("tabular-nums");
+
+    // Unread: today shows compact HH:MM, off-today shows date + HH:MM
+    useNotifications.setState({
+      unread: [
+        makeReminder("u_today", { title: "Việc hôm nay", fireAt: todayIso, status: "fired" }),
+        makeReminder("u_yest", {
+          title: "Việc hôm qua",
+          fireAt: yesterdayIso,
+          status: "missed",
+        }),
+      ],
+      scheduled: [],
+      history: [],
+    });
+    const unreadHtml = renderToStaticMarkup(
+      createElement(AiNotificationThread, {
+        onBackToChat: () => {},
+        initialHasKey: true,
+      })
+    );
+    expect(unreadHtml).toContain("09:45");
+    expect(unreadHtml).not.toContain("Hôm nay · 09:45");
+    expect(unreadHtml).toContain("Hôm qua · 09:15");
+    expect(unreadHtml).toContain('title="CN, 06/12/2026 · 09:15"');
   });
 });

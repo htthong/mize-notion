@@ -1,14 +1,17 @@
 "use client";
 
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { Bell, ChevronRight, PanelLeft, Plus, RefreshCw, Sun } from "lucide-react";
+import { ChevronRight, PanelLeft, Plus, RefreshCw, Sun } from "lucide-react";
 import { usePullToRefresh } from "@/lib/mobile/usePullToRefresh";
 import {
   addDaysYmd,
   defaultReminderTimeForDate,
   formatVietnameseDateHeading,
   partitionTodayTasks,
+  syncReminderOnDueDateChange,
   todayYmd,
+  toggleReminderFieldState,
+  type QuickReminderState,
 } from "@/lib/tasks/selectors";
 import { getPlatformCapabilities } from "@/src/client";
 import { usePages } from "@/store/usePages";
@@ -16,6 +19,7 @@ import { useSync } from "@/store/useSync";
 import { useTasks } from "@/store/useTasks";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
 import { buildCalendarReschedulePatch } from "./CalendarView";
+import { ReminderDateTimeFields } from "./ReminderDateTimeFields";
 import {
   TaskDetailStrip,
   resolveReminderUtcIso,
@@ -26,12 +30,14 @@ import { TaskErrorBanner, TaskRow } from "./TaskRow";
 export interface TodayViewProps {
   leftCollapsed?: boolean;
   onOpenLeft?: () => void;
+  initialReminderEnabled?: boolean;
   windowControls?: ReactNode;
 }
 
 export function TodayView({
   leftCollapsed = false,
   onOpenLeft,
+  initialReminderEnabled = false,
   windowControls,
 }: TodayViewProps) {
   const tasks = useTasks((s) => s.tasks);
@@ -59,10 +65,12 @@ export function TodayView({
 
   const [newTitle, setNewTitle] = useState("");
   const [dueDate, setDueDate] = useState(today);
-  const [reminderEnabled, setReminderEnabled] = useState(false);
-  const [reminderTime, setReminderTime] = useState(() =>
-    defaultReminderTimeForDate(today)
-  );
+  const [quickReminder, setQuickReminder] = useState<QuickReminderState>(() => ({
+    enabled: initialReminderEnabled,
+    reminderDate: today,
+    reminderTime: defaultReminderTimeForDate(today),
+    customized: false,
+  }));
   const [pageId, setPageId] = useState("");
   const [doneOpen, setDoneOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -81,10 +89,31 @@ export function TodayView({
   const isDoneExpanded = doneOpen || focusedInDone;
 
   const setQuickDate = (nextDate: string) => {
+    const prevDueDate = dueDate;
+    const currentToday = todayYmd();
     setDueDate(nextDate);
-    if (!reminderEnabled) {
-      setReminderTime(defaultReminderTimeForDate(nextDate || today));
-    }
+    setQuickReminder((cur) => {
+      const synced = syncReminderOnDueDateChange(
+        {
+          enabled: cur.enabled,
+          reminderDate: cur.reminderDate,
+          reminderTime: cur.reminderTime,
+          dueDate: prevDueDate,
+        },
+        nextDate,
+        {
+          today: currentToday,
+          reminderDateManuallyEdited: cur.customized,
+          preserveWhenUndated: false,
+        }
+      );
+      return {
+        ...cur,
+        reminderDate: synced.reminderDate,
+        reminderTime: synced.reminderTime,
+        customized: cur.enabled ? cur.customized : false,
+      };
+    });
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -94,9 +123,10 @@ export function TodayView({
     setSubmitting(true);
     try {
       const reminderAt = resolveReminderUtcIso(
+        quickReminder.reminderDate || undefined,
         dueDate || undefined,
-        reminderEnabled,
-        reminderTime,
+        quickReminder.enabled,
+        quickReminder.reminderTime,
         today
       );
       const created = await createTask({
@@ -272,34 +302,6 @@ export function TodayView({
               className="rounded-md border border-zinc-200/90 bg-white px-2 py-1 text-[11px] text-zinc-700 outline-none focus:border-zinc-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:focus:border-white/30"
             />
 
-            <button
-              type="button"
-              aria-pressed={reminderEnabled}
-              title={
-                reminderEnabled
-                  ? "Bấm để tắt nhắc hẹn"
-                  : "Bấm để bật nhắc hẹn"
-              }
-              onClick={() => setReminderEnabled((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-                reminderEnabled
-                  ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
-                  : "border-zinc-200/80 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
-              }`}
-            >
-              <Bell className="h-3 w-3 shrink-0" strokeWidth={1.75} />
-              <span>{reminderEnabled ? "Nhắc lúc" : "Nhắc giờ"}</span>
-            </button>
-            {reminderEnabled && (
-              <input
-                type="time"
-                aria-label="Giờ nhắc hẹn"
-                value={reminderTime}
-                onChange={(e) => setReminderTime(e.target.value)}
-                className="rounded-md border border-zinc-200/90 bg-white px-2 py-1 text-[11px] text-zinc-700 outline-none focus:border-zinc-400 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:focus:border-white/30"
-              />
-            )}
-
             <select
               aria-label="Gắn với trang"
               value={pageId}
@@ -313,6 +315,39 @@ export function TodayView({
                 </option>
               ))}
             </select>
+
+            <ReminderDateTimeFields
+              enabled={quickReminder.enabled}
+              reminderDate={quickReminder.reminderDate}
+              reminderTime={quickReminder.reminderTime}
+              dueDate={dueDate || undefined}
+              today={today}
+              compact
+              toggleLabelOn="Nhắc hẹn"
+              toggleLabelOff="Nhắc hẹn"
+              onToggle={() =>
+                setQuickReminder((cur) =>
+                  toggleReminderFieldState(cur, dueDate, todayYmd())
+                )
+              }
+              onChangeDate={(value) =>
+                setQuickReminder((cur) => ({
+                  ...cur,
+                  reminderDate: value,
+                  customized: true,
+                }))
+              }
+              onSelectPreset={(value) =>
+                setQuickReminder((cur) => ({
+                  ...cur,
+                  reminderDate: value,
+                  customized: false,
+                }))
+              }
+              onChangeTime={(value) =>
+                setQuickReminder((cur) => ({ ...cur, reminderTime: value }))
+              }
+            />
           </div>
         </form>
 

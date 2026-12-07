@@ -88,6 +88,20 @@ export function addDaysYmd(ymd: string, deltaDays: number): string {
   );
 }
 
+/**
+ * Computes signed calendar day difference (`toYmd - fromYmd`) via UTC midnight arithmetic
+ * so DST transitions never skew the result. Returns `null` if either date is invalid.
+ */
+export function diffDaysYmd(fromYmd: string, toYmd: string): number | null {
+  const from = parseYmd(fromYmd);
+  const to = parseYmd(toYmd);
+  if (!from || !to) return null;
+  const fromUtc = Date.UTC(from.getFullYear(), from.getMonth(), from.getDate());
+  const toUtc = Date.UTC(to.getFullYear(), to.getMonth(), to.getDate());
+  const diff = Math.round((toUtc - fromUtc) / 86_400_000);
+  return diff === 0 ? 0 : diff;
+}
+
 function formatClampedYmd(
   targetYear: number,
   targetMonthIndex0: number,
@@ -380,4 +394,186 @@ export function formatTaskRepeatLabel(repeat?: string | null): string | null {
     default:
       return null;
   }
+}
+
+export interface FormatReminderDateTimeOptions {
+  todayYmd?: string;
+  alwaysShowDate?: boolean;
+}
+
+/**
+ * Formats a UTC ISO reminder timestamp into a concise Vietnamese local date + time label,
+ * e.g. `"16/12 · 09:00"`, `"Hôm nay · 09:00"`, `"Ngày mai · 09:00"`, or `"16/12/2027 · 09:00"`.
+ * When `alwaysShowDate` is `false` and the reminder falls on `todayYmd`, returns `"HH:MM"` only.
+ */
+export function formatReminderDateTimeLabel(
+  iso: string,
+  opts?: FormatReminderDateTimeOptions
+): string {
+  const local = utcIsoToLocalDateAndTime(iso);
+  if (!local) return "";
+  const localDate = parseYmd(local.ymd);
+  if (!localDate) return "";
+
+  const resolvedToday =
+    opts?.todayYmd && parseYmd(opts.todayYmd) ? opts.todayYmd : todayYmd();
+  const alwaysShowDate = opts?.alwaysShowDate ?? true;
+
+  if (!alwaysShowDate && local.ymd === resolvedToday) {
+    return local.timeHm;
+  }
+
+  let dateLabel: string;
+  if (local.ymd === resolvedToday) {
+    dateLabel = "Hôm nay";
+  } else if (local.ymd === addDaysYmd(resolvedToday, -1)) {
+    dateLabel = "Hôm qua";
+  } else if (local.ymd === addDaysYmd(resolvedToday, 1)) {
+    dateLabel = "Ngày mai";
+  } else {
+    const todayDate = parseYmd(resolvedToday);
+    const ddMm = `${pad2(localDate.getDate())}/${pad2(localDate.getMonth() + 1)}`;
+    dateLabel =
+      todayDate && localDate.getFullYear() !== todayDate.getFullYear()
+        ? `${ddMm}/${String(localDate.getFullYear()).padStart(4, "0")}`
+        : ddMm;
+  }
+
+  return `${dateLabel} · ${local.timeHm}`;
+}
+
+/** Formats a full local reminder timestamp for tooltips, e.g. `"T4, 16/12/2026 · 09:00"`. */
+export function formatReminderTooltipLabel(iso: string): string {
+  const local = utcIsoToLocalDateAndTime(iso);
+  if (!local) return "";
+  const d = parseYmd(local.ymd);
+  if (!d) return "";
+  const weekday = WEEKDAY_BY_GET_DAY[d.getDay()];
+  const ddMmYyyy = `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${String(
+    d.getFullYear()
+  ).padStart(4, "0")}`;
+  return `${weekday}, ${ddMmYyyy} · ${local.timeHm}`;
+}
+
+/** Formats concise Vietnamese day-offset between `reminderYmd` and `dueYmd`, or `null` when same day / invalid. */
+export function formatReminderLeadOffsetLabel(
+  reminderYmd: string,
+  dueYmd?: string | null
+): string | null {
+  if (!dueYmd) return null;
+  const lead = diffDaysYmd(reminderYmd, dueYmd);
+  if (lead === null || lead === 0) return null;
+  return lead > 0 ? `Trước ${lead} ngày` : `Sau ${Math.abs(lead)} ngày`;
+}
+
+/** Returns true if local `ymd` + `timeHm` is strictly in the past relative to `now`. */
+export function isLocalDateTimeInPast(
+  ymd: string,
+  timeHm: string,
+  now: Date = new Date()
+): boolean {
+  const iso = localDateTimeToUtcIso(ymd.trim(), timeHm.trim());
+  if (!iso) return false;
+  const ms = Date.parse(iso);
+  return !Number.isNaN(ms) && ms < now.getTime();
+}
+
+export interface ReminderFieldSnapshot {
+  enabled: boolean;
+  reminderDate: string;
+  reminderTime: string;
+  dueDate: string;
+}
+
+export interface SyncReminderDueDateOptions {
+  today: string;
+  reminderDateManuallyEdited: boolean;
+  preserveWhenUndated?: boolean;
+  now?: Date;
+}
+
+/** Computes updated `{ reminderDate, reminderTime }` when a task's `dueDate` changes. */
+export function syncReminderOnDueDateChange(
+  current: ReminderFieldSnapshot,
+  nextDueDate: string,
+  opts: SyncReminderDueDateOptions
+): { reminderDate: string; reminderTime: string } {
+  const cleanNextDue = nextDueDate.trim();
+  const cleanOldDue = current.dueDate.trim();
+  const cleanRemDate = current.reminderDate.trim();
+
+  if (!current.enabled) {
+    const fallbackDate = cleanNextDue || opts.today;
+    return {
+      reminderDate: fallbackDate,
+      reminderTime: defaultReminderTimeForDate(fallbackDate, opts.now),
+    };
+  }
+
+  if (opts.reminderDateManuallyEdited) {
+    return {
+      reminderDate: current.reminderDate,
+      reminderTime: current.reminderTime,
+    };
+  }
+
+  if (cleanOldDue && cleanNextDue && cleanRemDate) {
+    const leadDays = diffDaysYmd(cleanRemDate, cleanOldDue);
+    if (leadDays !== null) {
+      const shifted = addDaysYmd(cleanNextDue, -leadDays);
+      return {
+        reminderDate: shifted || cleanNextDue,
+        reminderTime: current.reminderTime,
+      };
+    }
+  }
+
+  if (!cleanOldDue && cleanNextDue) {
+    if (opts.preserveWhenUndated && cleanRemDate) {
+      return {
+        reminderDate: current.reminderDate,
+        reminderTime: current.reminderTime,
+      };
+    }
+    return {
+      reminderDate: cleanNextDue,
+      reminderTime: current.reminderTime,
+    };
+  }
+
+  return {
+    reminderDate: cleanRemDate || cleanNextDue || opts.today,
+    reminderTime: current.reminderTime,
+  };
+}
+
+export interface QuickReminderState {
+  enabled: boolean;
+  reminderDate: string;
+  reminderTime: string;
+  customized: boolean;
+}
+
+/** Safely toggles reminder enabled state, filling empty date/time on enable and resetting manual lock on disable. */
+export function toggleReminderFieldState(
+  current: QuickReminderState,
+  dueDate: string,
+  today: string,
+  now?: Date
+): QuickReminderState {
+  if (current.enabled) {
+    return {
+      ...current,
+      enabled: false,
+      customized: false,
+    };
+  }
+  const targetDate = current.reminderDate.trim() || dueDate.trim() || today;
+  return {
+    enabled: true,
+    reminderDate: targetDate,
+    reminderTime:
+      current.reminderTime.trim() || defaultReminderTimeForDate(targetDate, now),
+    customized: current.customized,
+  };
 }
