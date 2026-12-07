@@ -295,7 +295,13 @@ fn compute_loop_sleep_duration(next_fire_at: Option<&str>) -> Duration {
 /// Background scheduler waking dynamically at the next scheduled reminder (capped at 30s)
 /// or immediately whenever reminders or workspace root change.
 pub async fn run_reminder_loop(app: Arc<MizeApp>) {
+    let mut last_local_date = chrono::Local::now().date_naive();
     loop {
+        let current_local_date = chrono::Local::now().date_naive();
+        if current_local_date != last_local_date {
+            last_local_date = current_local_date;
+            let _ = app.reconcile_task_reminders().await;
+        }
         let _ = app.tick_due_reminders().await;
 
         let next_fire_at = {

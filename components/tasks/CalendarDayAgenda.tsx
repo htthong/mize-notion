@@ -3,7 +3,10 @@
 import type { FormEvent } from "react";
 import { Plus } from "lucide-react";
 import type { PageMeta } from "@/lib/pages/types";
-import { formatVietnameseDateHeading } from "@/lib/tasks/selectors";
+import {
+  formatVietnameseDateHeading,
+  type CalendarTaskOccurrence,
+} from "@/lib/tasks/selectors";
 import type { TaskItem } from "@/src/client/MizeClient";
 import { ReminderDateTimeFields } from "./ReminderDateTimeFields";
 import { TaskDetailStrip } from "./TaskDetailStrip";
@@ -17,6 +20,7 @@ export function CalendarDayAgenda({
   reminderTime,
   submitting,
   dayTasks,
+  dayOccurrences,
   selectedTaskId,
   pages,
   onChangeTitle,
@@ -29,6 +33,7 @@ export function CalendarDayAgenda({
   onSelectTask,
   onOpenPage,
   onRescheduleTask,
+  onJumpToSourceDate,
 }: {
   calendarDate: string;
   newTitle: string;
@@ -36,7 +41,8 @@ export function CalendarDayAgenda({
   reminderDate: string;
   reminderTime: string;
   submitting: boolean;
-  dayTasks: TaskItem[];
+  dayTasks?: TaskItem[];
+  dayOccurrences?: CalendarTaskOccurrence[];
   selectedTaskId: string | null;
   pages: Record<string, PageMeta>;
   onChangeTitle: (value: string) => void;
@@ -49,7 +55,17 @@ export function CalendarDayAgenda({
   onSelectTask: (taskId: string | null) => void;
   onOpenPage: (pageId: string) => void;
   onRescheduleTask: (task: TaskItem, targetYmd: string) => void;
+  onJumpToSourceDate?: (ymd: string, taskId: string) => void;
 }) {
+  const occurrences: CalendarTaskOccurrence[] =
+    dayOccurrences ??
+    (dayTasks ?? []).map((task) => ({
+      key: `${task.id}::${task.dueDate ?? calendarDate}`,
+      sourceTask: task,
+      occurrenceDate: task.dueDate ?? calendarDate,
+      isVirtual: false,
+    }));
+
   return (
     <aside
       aria-label="Chi tiết ngày đang chọn"
@@ -96,27 +112,50 @@ export function CalendarDayAgenda({
       </form>
 
       <div className="mt-4 space-y-1">
-        {dayTasks.length === 0 ? (
+        {occurrences.length === 0 ? (
           <p className="py-4 text-center text-xs text-zinc-400 dark:text-zinc-500">
             Không có việc nào trong ngày này.
           </p>
         ) : (
-          dayTasks.map((task) => {
+          occurrences.map((occ) => {
+            const task = occ.sourceTask;
             const isSelected = selectedTaskId === task.id;
+            const sourceDueDate = task.dueDate;
             return (
-              <div key={task.id}>
+              <div key={occ.key}>
                 <TaskRow
                   task={task}
+                  isVirtual={occ.isVirtual}
                   selected={isSelected}
                   pageMeta={task.pageId ? pages[task.pageId] : undefined}
-                  onToggle={(nextDone) => onToggleTask(task.id, nextDone)}
+                  onToggle={
+                    occ.isVirtual
+                      ? undefined
+                      : (nextDone) => onToggleTask(task.id, nextDone)
+                  }
                   onSelect={() => onSelectTask(isSelected ? null : task.id)}
                   onOpenPage={onOpenPage}
-                  onReschedule={(targetYmd) => onRescheduleTask(task, targetYmd)}
+                  onReschedule={
+                    occ.isVirtual
+                      ? undefined
+                      : (targetYmd) => onRescheduleTask(task, targetYmd)
+                  }
                 />
                 {isSelected && (
                   <TaskDetailStrip
                     task={task}
+                    virtualOccurrenceContext={
+                      occ.isVirtual
+                        ? {
+                            occurrenceDate: occ.occurrenceDate,
+                            sourceDueDate,
+                            onJumpToSourceDate:
+                              sourceDueDate && onJumpToSourceDate
+                                ? () => onJumpToSourceDate(sourceDueDate, task.id)
+                                : undefined,
+                          }
+                        : undefined
+                    }
                     onClose={() => onSelectTask(null)}
                     onDeleted={() => onSelectTask(null)}
                   />

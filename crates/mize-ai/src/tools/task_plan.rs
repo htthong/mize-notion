@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{json, Value};
 
+use mize_domain::tasks::project_virtual_occurrences_in_range;
 use mize_domain::{AiWorkspacePort, TaskFilter, TaskItem, TaskStatus};
 
 use crate::prompt::ResolvedTimeContext;
@@ -42,7 +43,7 @@ pub(super) fn analyze_day_schedule(
     proposed_times: &[(&str, &str)],
     time_ctx: &ResolvedTimeContext,
 ) -> DayScheduleAnalysis {
-    let mut existing_timed: Vec<(i32, &TaskItem)> = tasks
+    let mut existing_timed: Vec<(i32, bool, TaskItem)> = tasks
         .iter()
         .filter(|t| {
             t.status == TaskStatus::Todo
@@ -53,29 +54,67 @@ pub(super) fn analyze_day_schedule(
             t.due_time
                 .as_deref()
                 .and_then(parse_hm_minutes)
-                .map(|m| (m, t))
+                .map(|m| (m, false, t.clone()))
         })
         .collect();
-    existing_timed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
+
+    let candidates: Vec<TaskItem> = tasks
+        .iter()
+        .filter(|t| !excluded_ids.contains(t.id.as_str()))
+        .cloned()
+        .collect();
+    for occ in project_virtual_occurrences_in_range(
+        &candidates,
+        target_date,
+        target_date,
+        &time_ctx.local_date,
+    ) {
+        if let Some(m) = occ
+            .source_task
+            .due_time
+            .as_deref()
+            .and_then(parse_hm_minutes)
+        {
+            existing_timed.push((m, true, occ.source_task));
+        }
+    }
+
+    existing_timed.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.id.cmp(&b.2.id))
+    });
 
     let busy_times: Vec<Value> = existing_timed
         .iter()
-        .map(|(_, t)| {
-            json!({
-                "id": t.id,
-                "title": t.title,
-                "dueTime": t.due_time.as_deref().unwrap_or(""),
-            })
+        .map(|(_, is_virtual, t)| {
+            if *is_virtual {
+                json!({
+                    "id": t.id,
+                    "sourceTaskId": t.id,
+                    "title": t.title,
+                    "dueTime": t.due_time.as_deref().unwrap_or(""),
+                    "repeat": t.repeat,
+                    "isVirtualOccurrence": true,
+                })
+            } else {
+                json!({
+                    "id": t.id,
+                    "title": t.title,
+                    "dueTime": t.due_time.as_deref().unwrap_or(""),
+                })
+            }
         })
         .collect();
 
-    let mut occupied: Vec<(i32, String, String)> = existing_timed
+    let mut occupied: Vec<(i32, String, String, bool)> = existing_timed
         .iter()
-        .map(|(m, t)| {
+        .map(|(m, is_virtual, t)| {
             (
                 *m,
                 t.due_time.clone().unwrap_or_default(),
                 t.title.clone(),
+                *is_virtual,
             )
         })
         .collect();
@@ -83,14 +122,24 @@ pub(super) fn analyze_day_schedule(
     let mut conflicts = Vec::new();
     for (prop_title, prop_hm) in proposed_times {
         if let Some(prop_mins) = parse_hm_minutes(prop_hm) {
-            for (occ_mins, occ_hm, occ_title) in &occupied {
+            for (occ_mins, occ_hm, occ_title, occ_virtual) in &occupied {
                 if (prop_mins - occ_mins).abs() < 45 {
+                    let suffix = if *occ_virtual {
+                        " (lặp dự kiến)"
+                    } else {
+                        ""
+                    };
                     conflicts.push(format!(
-                        "{target_date} {prop_hm}: “{prop_title}” gần sát/trùng với “{occ_title}” lúc {occ_hm}"
+                        "{target_date} {prop_hm}: “{prop_title}” gần sát/trùng với “{occ_title}” lúc {occ_hm}{suffix}"
                     ));
                 }
             }
-            occupied.push((prop_mins, (*prop_hm).to_string(), (*prop_title).to_string()));
+            occupied.push((
+                prop_mins,
+                (*prop_hm).to_string(),
+                (*prop_title).to_string(),
+                false,
+            ));
         }
     }
 
@@ -106,7 +155,7 @@ pub(super) fn analyze_day_schedule(
         if slot_mins > now_mins
             && occupied
                 .iter()
-                .all(|(occ_mins, _, _)| (slot_mins - occ_mins).abs() >= 60)
+                .all(|(occ_mins, _, _, _)| (slot_mins - occ_mins).abs() >= 60)
         {
             suggested_free_slots.push(format_minutes_hm(slot_mins));
         }
@@ -135,13 +184,7 @@ pub(super) async fn exec_propose_task_plan(
         return err_json("proposeTaskPlan: items phải có từ 1 đến 20 mục");
     }
 
-    let all_todo_tasks = match app
-        .list_tasks(TaskFilter {
-            status: Some(TaskStatus::Todo),
-            ..Default::default()
-        })
-        .await
-    {
+    let all_todo_tasks = match app.list_tasks(TaskFilter::default()).await {
         Ok(list) => list,
         Err(e) => return err_json(e.to_string()),
     };

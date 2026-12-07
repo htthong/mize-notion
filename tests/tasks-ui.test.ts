@@ -1250,3 +1250,90 @@ describe("BL-41 reminder date+time UI, save regressions & reschedule leadDays", 
     });
   });
 });
+
+describe("BL-40 virtual recurring occurrences UI in CalendarView, CalendarDayAgenda, TaskRow & TaskDetailStrip", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("renders dashed non-draggable virtual pills on Month/Week views while keeping amber overdue dot real-only", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 7, 10, 0, 0, 0)); // Mon 2026-12-07
+
+    const recurring = makeTask("rec_daily", {
+      title: "Đọc paper tối",
+      dueDate: "2026-12-06", // Overdue yesterday
+      dueTime: "20:00",
+      repeat: "daily",
+    });
+
+    useWorkspaceView.setState({
+      view: "calendar",
+      calendarDate: "2026-12-09",
+    });
+    useTasks.setState({ tasks: [recurring] });
+
+    const monthHtml = renderToStaticMarkup(createElement(CalendarView));
+    // Real overdue cell (Dec 6) gets amber dot; future virtual days get soft virtual dot (NOT amber)
+    expect((monthHtml.match(/aria-label="Có việc quá hạn"/g) ?? []).length).toBe(1);
+    expect(monthHtml).toContain('aria-label="Có kỳ lặp dự kiến"');
+    expect(monthHtml).toContain('data-virtual-occurrence="true"');
+    expect(monthHtml).toContain('draggable="false"');
+    expect(monthHtml).toContain('title="Kỳ lặp dự kiến — bấm để xem việc gốc"');
+    expect(monthHtml).toContain("border-dashed");
+    expect(monthHtml).not.toContain("indigo-");
+    expect(monthHtml).not.toContain("shadow-soft");
+    expect(monthHtml).not.toContain("backdrop-blur");
+
+    // Selected future day (2026-12-09) in Agenda renders virtual row WITHOUT completion checkbox
+    expect(monthHtml).toContain("Lặp dự kiến");
+    expect(monthHtml).toContain("Kỳ gốc: 06/12");
+    expect(monthHtml).not.toContain('role="checkbox"');
+
+    // Week view also projects virtual pills
+    const weekHtml = renderToStaticMarkup(
+      createElement(CalendarView, { initialMode: "week" })
+    );
+    expect(weekHtml).toContain('data-virtual-occurrence="true"');
+    expect(weekHtml).toContain('draggable="false"');
+    expect(weekHtml).toContain("border-dashed");
+
+    // Selecting the virtual occurrence opens source TaskDetailStrip with responsive notice + jump button
+    const selectedHtml = renderToStaticMarkup(
+      createElement(CalendarView, { initialSelectedTaskId: "rec_daily" })
+    );
+    expect(selectedHtml).toContain(
+      "Kỳ lặp dự kiến — chỉnh sửa sẽ áp dụng cho chuỗi lặp gốc."
+    );
+    expect(selectedHtml).toContain("Về kỳ hiện tại (06/12)");
+    expect(selectedHtml).toContain("flex-col gap-1.5");
+  });
+
+  it("renders virtual TaskRow cleanly with optional onToggle and hides quick reschedule button", () => {
+    const recurring = makeTask("vr_1", {
+      title: "Chạy bộ sáng",
+      dueDate: "2026-12-07",
+      dueTime: "06:30",
+      reminderAt: localDateTimeToUtcIso("2026-12-07", "06:15")!,
+      repeat: "daily",
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(TaskRow, {
+        task: recurring,
+        isVirtual: true,
+        onSelect: () => {},
+        onReschedule: () => {},
+      })
+    );
+
+    expect(html).toContain('data-virtual-occurrence="true"');
+    expect(html).toContain("Lặp dự kiến");
+    expect(html).toContain("Kỳ gốc: 07/12");
+    expect(html).toContain("06:30");
+    expect(html).toContain("Hằng ngày");
+    expect(html).not.toContain('role="checkbox"');
+    expect(html).not.toContain("Dời lịch Chạy bộ sáng");
+    expect(html).not.toContain("06:15"); // Stale source-date reminder hidden on virtual row
+  });
+});

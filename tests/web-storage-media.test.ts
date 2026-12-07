@@ -43,7 +43,9 @@ describe("web storage & workspace CRUD", () => {
 
   it("manages tasks including repeat completion, overdue rescheduling, and filtering", async () => {
     const kv = createMemoryKVStore();
-    const store = createWorkspaceStore(kv, "htthong/mize-notes@main");
+    const store = createWorkspaceStore(kv, "htthong/mize-notes@main", {
+      now: () => new Date(2026, 11, 5, 7, 0, 0, 0),
+    });
 
     const t1 = await store.createTask({
       title: "Đọc paper sáng",
