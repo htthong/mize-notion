@@ -3,6 +3,7 @@ mod messages;
 mod sse;
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use futures_util::StreamExt;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
@@ -14,6 +15,10 @@ use uuid::Uuid;
 use mize_domain::text::extract_image_refs;
 use mize_domain::{AiWorkspacePort, DomainError, TaskFilter};
 
+use crate::opencode_reasoning::{
+    detect_opencode_provider_bucket, is_reasoning_effort_400_error, OpenCodeProviderBucket,
+    OpenCodeReasoningStore, ReasoningEffort, ResolvedReasoningPlan,
+};
 use crate::prompt::{
     build_context_block_full, build_opencode_headers, build_static_system_prompt,
     build_tree_snapshot, truncate_body, ResolvedTimeContext, BODY_CONTEXT_LIMIT,
@@ -23,7 +28,7 @@ use crate::tools::{execute_tool_with_options, tool_definitions, ToolInjectedImag
 use crate::vision::{prepare_vision_image, VISION_MAX_DIM};
 
 use budget::MAX_STALL_STREAK;
-use sse::{allocate_unique_stream_id, process_sse_data_line, PendingToolCall};
+use sse::{allocate_unique_stream_id, process_sse_data_line, PendingToolCall, SseStepResult};
 
 pub use budget::{
     tool_action_group, ProgressLedger, StallDetector, StepBudget, DEFAULT_MODEL,
@@ -72,6 +77,12 @@ pub struct AiRuntimeConfig {
     pub api_key: String,
     pub base_url: String,
     pub model: String,
+}
+
+#[derive(Clone, Default)]
+pub struct ChatStreamOptions {
+    pub endpoint_base_override: Option<String>,
+    pub reasoning_store: Option<Arc<OpenCodeReasoningStore>>,
 }
 
 struct LoadedChatContext {
@@ -202,14 +213,13 @@ async fn read_sse_step_stream<F>(
     cancel_rx: &mut watch::Receiver<bool>,
     seen_stream_ids: &mut HashSet<String>,
     emit: &mut F,
-) -> Result<Option<(String, BTreeMap<usize, PendingToolCall>)>, DomainError>
+) -> Result<Option<SseStepResult>, DomainError>
 where
     F: FnMut(AiStreamEvent),
 {
     let mut byte_stream = response.bytes_stream();
     let mut line_buf = String::new();
-    let mut step_text = String::new();
-    let mut tool_calls: BTreeMap<usize, PendingToolCall> = BTreeMap::new();
+    let mut acc = SseStepResult::default();
     let mut done_stream = false;
 
     while !done_stream {
@@ -230,13 +240,7 @@ where
             let Some(data_part) = raw_line.strip_prefix("data:") else {
                 continue;
             };
-            if process_sse_data_line(
-                data_part,
-                &mut step_text,
-                &mut tool_calls,
-                seen_stream_ids,
-                emit,
-            )? {
+            if process_sse_data_line(data_part, &mut acc, seen_stream_ids, emit)? {
                 done_stream = true;
                 break;
             }
@@ -245,17 +249,109 @@ where
 
     if !done_stream && !line_buf.trim().is_empty() {
         if let Some(data_part) = line_buf.trim().strip_prefix("data:") {
-            let _ = process_sse_data_line(
-                data_part,
-                &mut step_text,
-                &mut tool_calls,
-                seen_stream_ids,
-                emit,
-            )?;
+            let _ = process_sse_data_line(data_part, &mut acc, seen_stream_ids, emit)?;
         }
     }
 
-    Ok(Some((step_text, tool_calls)))
+    Ok(Some(acc))
+}
+
+struct StepRequestCtx<'a> {
+    client: &'a reqwest::Client,
+    endpoint: &'a str,
+    api_key: &'a str,
+    model: &'a str,
+    tools_schema: &'a [Value],
+    opencode_headers: Option<&'a [(&'static str, String)]>,
+    opencode_bucket: Option<OpenCodeProviderBucket>,
+    reasoning_plan: Option<&'a ResolvedReasoningPlan>,
+    reasoning_store: &'a OpenCodeReasoningStore,
+}
+
+async fn send_chat_step_request(
+    ctx: &StepRequestCtx<'_>,
+    conversation: &[Value],
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> Result<Option<(reqwest::Response, Option<ReasoningEffort>)>, DomainError> {
+    let max_attempts = ctx
+        .reasoning_plan
+        .map_or(1, |p| p.candidates.len().saturating_add(1));
+
+    for attempt in 0..max_attempts {
+        if *cancel_rx.borrow() {
+            return Ok(None);
+        }
+
+        let active_effort = match (ctx.opencode_bucket, ctx.reasoning_plan) {
+            (Some(bucket), Some(plan)) => {
+                ctx.reasoning_store
+                    .active_effort(bucket, ctx.model, &plan.candidates)
+            }
+            _ => None,
+        };
+
+        let mut payload = json!({
+            "model": ctx.model,
+            "messages": conversation,
+            "tools": ctx.tools_schema,
+            "stream": true,
+        });
+        if let Some(effort) = active_effort {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("reasoning_effort".to_string(), json!(effort.as_str()));
+            }
+        }
+
+        let mut req_builder = ctx
+            .client
+            .post(ctx.endpoint)
+            .header(AUTHORIZATION, format!("Bearer {}", ctx.api_key))
+            .header(CONTENT_TYPE, "application/json")
+            .json(&payload);
+
+        if let Some(headers) = ctx.opencode_headers {
+            for (k, v) in headers {
+                req_builder = req_builder.header(*k, v);
+            }
+        }
+
+        let response = tokio::select! {
+            _ = cancel_rx.changed() => return Ok(None),
+            res = req_builder.send() => {
+                res.map_err(|e| DomainError::Network(format!("Lỗi kết nối AI endpoint: {e}")))?
+            }
+        };
+
+        if response.status().is_success() {
+            return Ok(Some((response, active_effort)));
+        }
+
+        let status = response.status().as_u16();
+        let err_text = response.text().await.unwrap_or_default();
+
+        if let (Some(bucket), Some(plan), Some(sent_effort)) =
+            (ctx.opencode_bucket, ctx.reasoning_plan, active_effort)
+        {
+            if attempt + 1 < max_attempts && is_reasoning_effort_400_error(status, &err_text) {
+                ctx.reasoning_store.record_effort_rejection(
+                    bucket,
+                    ctx.model,
+                    &plan.candidates,
+                    sent_effort,
+                    &err_text,
+                );
+                continue;
+            }
+        }
+
+        return Err(DomainError::Network(parse_http_error_message(
+            status, &err_text,
+        )));
+    }
+
+    Err(DomainError::Network(
+        "AI API lỗi HTTP 400 (reasoning_effort)".to_string(),
+    ))
 }
 
 struct ToolRoundOutcome {
@@ -418,8 +514,30 @@ pub async fn run_chat_stream<F>(
     app: &dyn AiWorkspacePort,
     config: &AiRuntimeConfig,
     request: AiChatRequest,
+    cancel_rx: watch::Receiver<bool>,
+    emit: F,
+) -> Result<(), DomainError>
+where
+    F: FnMut(AiStreamEvent),
+{
+    run_chat_stream_with_options(
+        app,
+        config,
+        request,
+        cancel_rx,
+        emit,
+        ChatStreamOptions::default(),
+    )
+    .await
+}
+
+pub async fn run_chat_stream_with_options<F>(
+    app: &dyn AiWorkspacePort,
+    config: &AiRuntimeConfig,
+    request: AiChatRequest,
     mut cancel_rx: watch::Receiver<bool>,
     mut emit: F,
+    options: ChatStreamOptions,
 ) -> Result<(), DomainError>
 where
     F: FnMut(AiStreamEvent),
@@ -449,7 +567,13 @@ where
     } else {
         trimmed_base.trim_end_matches('/')
     };
-    let endpoint = format!("{base}/chat/completions");
+    let effective_base = options
+        .endpoint_base_override
+        .as_deref()
+        .map(|s| s.trim().trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+        .unwrap_or(base);
+    let endpoint = format!("{effective_base}/chat/completions");
     let model = if config.model.trim().is_empty() {
         DEFAULT_MODEL
     } else {
@@ -461,9 +585,39 @@ where
         request.session_id.as_deref(),
         request.page_id.as_deref(),
     );
+    let opencode_bucket = detect_opencode_provider_bucket(base);
+    let reasoning_store = options
+        .reasoning_store
+        .unwrap_or_else(OpenCodeReasoningStore::global);
+    let reasoning_plan = if let Some(bucket) = opencode_bucket {
+        let plan = tokio::select! {
+            _ = cancel_rx.changed() => return Ok(()),
+            p = reasoning_store.resolve_plan(
+                bucket,
+                base,
+                effective_base,
+                config.api_key.trim(),
+                model,
+            ) => p,
+        };
+        Some(plan)
+    } else {
+        None
+    };
 
     let client = reqwest::Client::new();
     let tools_schema = tool_definitions();
+    let step_req_ctx = StepRequestCtx {
+        client: &client,
+        endpoint: &endpoint,
+        api_key: config.api_key.trim(),
+        model,
+        tools_schema: &tools_schema,
+        opencode_headers: opencode_headers.as_deref(),
+        opencode_bucket,
+        reasoning_plan: reasoning_plan.as_ref(),
+        reasoning_store: reasoning_store.as_ref(),
+    };
     let mut budget = StepBudget::default();
     let mut ledger = ProgressLedger::default();
     let mut stall = StallDetector::default();
@@ -482,53 +636,25 @@ where
             break;
         }
 
-        let payload = json!({
-            "model": model,
-            "messages": conversation,
-            "tools": tools_schema,
-            "stream": true,
-        });
-
-        let mut req_builder = client
-            .post(&endpoint)
-            .header(AUTHORIZATION, format!("Bearer {}", config.api_key.trim()))
-            .header(CONTENT_TYPE, "application/json")
-            .json(&payload);
-
-        if let Some(headers) = &opencode_headers {
-            for (k, v) in headers {
-                req_builder = req_builder.header(*k, v);
-            }
-        }
-
-        let response = tokio::select! {
-            _ = cancel_rx.changed() => return Ok(()),
-            res = req_builder.send() => {
-                res.map_err(|e| DomainError::Network(format!("Lỗi kết nối AI endpoint: {e}")))?
-            }
+        let Some((response, _final_effort)) =
+            send_chat_step_request(&step_req_ctx, &conversation, &mut cancel_rx).await?
+        else {
+            return Ok(());
         };
 
-        if !response.status().is_success() {
-            let status = response.status().as_u16();
-            let err_text = response.text().await.unwrap_or_default();
-            return Err(DomainError::Network(parse_http_error_message(
-                status, &err_text,
-            )));
-        }
-
-        let Some((step_text, tool_calls)) =
+        let Some(step) =
             read_sse_step_stream(response, &mut cancel_rx, &mut seen_stream_ids, &mut emit).await?
         else {
             return Ok(());
         };
 
-        if tool_calls.is_empty() {
+        if step.tool_calls.is_empty() {
             break;
         }
 
         let Some(round) = execute_tool_calls_round(
             app,
-            tool_calls,
+            step.tool_calls,
             &active_time_ctx,
             request.review_edits_before_apply,
             &mut cancel_rx,
@@ -540,11 +666,30 @@ where
             return Ok(());
         };
 
-        conversation.push(json!({
+        let mut assistant_msg = json!({
             "role": "assistant",
-            "content": if step_text.is_empty() { Value::Null } else { Value::String(step_text.clone()) },
+            "content": if step.text.is_empty() { Value::Null } else { Value::String(step.text.clone()) },
             "tool_calls": round.assistant_tool_calls,
-        }));
+        });
+        let requires_replay = reasoning_plan
+            .as_ref()
+            .is_some_and(|p| p.requires_reasoning_content);
+        if !step.reasoning.is_empty() {
+            if let Some(obj) = assistant_msg.as_object_mut() {
+                obj.insert(
+                    "reasoning_content".to_string(),
+                    Value::String(step.reasoning),
+                );
+            }
+        } else if requires_replay {
+            if let Some(obj) = assistant_msg.as_object_mut() {
+                obj.insert(
+                    "reasoning_content".to_string(),
+                    Value::String(String::new()),
+                );
+            }
+        }
+        conversation.push(assistant_msg);
         conversation.extend(round.tool_result_msgs);
 
         let round_refs: Vec<(&str, &Value, &Value)> = round
@@ -553,7 +698,7 @@ where
             .map(|(n, a, r)| (n.as_str(), a, r))
             .collect();
         let round_name_refs: Vec<&str> = round_refs.iter().map(|(n, _, _)| *n).collect();
-        ledger.record_round(&step_text, &round_refs);
+        ledger.record_round(&step.text, &round_refs);
         let is_stalled = stall.record_round(&round_refs);
         let logical_step = budget.record_tool_round(&round_name_refs);
 

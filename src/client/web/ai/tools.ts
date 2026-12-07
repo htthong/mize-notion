@@ -11,6 +11,7 @@ import type {
 import { extractLinks, foldVi } from "../domain/text";
 import type { WebMediaManager } from "../media";
 import type { WorkspaceStore } from "../storage/workspaceStore";
+import { extractPageImageRefs } from "./prompt";
 import { execWebListTasks, execWebProposeTaskPlan } from "./taskTools";
 import { WEB_AI_TOOL_DEFINITIONS } from "./toolSchemas";
 import { optimizeImageForVision, VISION_DOC_MAX_DIM, VISION_MAX_DIM } from "./vision";
@@ -105,20 +106,32 @@ export async function executeWebTool(
       }
       case "updateContent": {
         const pageId = asStr(args.pageId);
-        const newBody =
-          typeof args.newBody === "string"
-            ? args.newBody
-            : typeof args.content === "string"
-              ? args.content
-              : "";
+        if (!pageId) {
+          return { result: { error: "updateContent: pageId is required" } };
+        }
+        const hasBody = typeof args.newBody === "string" || typeof args.content === "string";
+        if (!hasBody) {
+          return { result: { error: "updateContent: newBody must be a string" } };
+        }
+        const newBody = typeof args.newBody === "string" ? args.newBody : (args.content as string);
         const baseUpdated = asStr(args.baseUpdated);
-        const allowDropCards = asBool(args.allowDropCards);
-
-        const cur = await ctx.store.getPage(pageId);
-        if (baseUpdated && baseUpdated !== cur.meta.updated) {
+        if (!baseUpdated) {
           return {
             result: {
-              error: "Trang đã thay đổi sau lần đọc trước (stale baseUpdated). Hãy rebase lên currentBody rồi gọi lại.",
+              error: "updateContent: baseUpdated is required (pass the page updated from context)",
+            },
+          };
+        }
+        const allowDropCards = asBool(args.allowDropCards);
+        const allowDropAssets = asBool(args.allowDropAssets);
+
+        const cur = await ctx.store.getPage(pageId);
+        if (baseUpdated !== cur.meta.updated) {
+          return {
+            result: {
+              error: "stale",
+              message:
+                "Trang đã thay đổi sau lần đọc trước (stale baseUpdated). Hãy rebase lên currentBody rồi gọi lại.",
               currentUpdated: cur.meta.updated,
               currentBody: cur.body,
             },
@@ -139,6 +152,23 @@ export async function executeWebTool(
           }
         }
 
+        if (!allowDropAssets) {
+          const prevAssets = extractPageImageRefs(cur.body);
+          const nextAssetNames = new Set(extractPageImageRefs(newBody).map((a) => a.fileName));
+          const droppedAssets = prevAssets
+            .filter((a) => !nextAssetNames.has(a.fileName))
+            .map((a) => a.relPath);
+          if (droppedAssets.length > 0) {
+            return {
+              result: {
+                error: "would drop page assets",
+                droppedAssets,
+                message: `Nội dung mới làm mất ảnh nhúng (${droppedAssets.join(", ")}). Giữ nguyên ảnh ./assets/... hoặc đặt allowDropAssets=true nếu người dùng yêu cầu gỡ/xóa ảnh.`,
+              },
+            };
+          }
+        }
+
         if (ctx.reviewEditsBeforeApply) {
           const diff = computeLineDiff(cur.body, newBody);
           return {
@@ -151,6 +181,7 @@ export async function executeWebTool(
               prevBody: cur.body,
               newBody,
               allowDropCards,
+              allowDropAssets,
               diff,
               stats: diffStats(diff),
             },
@@ -169,8 +200,21 @@ export async function executeWebTool(
         };
       }
       case "createSubPage": {
-        const title = asStr(args.title) || "Trang mới";
+        const title = asStr(args.title);
+        if (!title) {
+          return { result: { error: "createSubPage: title is required" } };
+        }
         const parentId = asStr(args.parentId) || "root";
+        if (parentId !== "root") {
+          const idx = await ctx.store.listPages();
+          const parent = idx.pages.find((p) => p.id === parentId);
+          if (!parent) {
+            return { result: { error: `parent not found: ${parentId}` } };
+          }
+          if (parent.isTemplate) {
+            return { result: { error: `cannot nest page under template: ${parentId}` } };
+          }
+        }
         const body = typeof args.body === "string" ? args.body : "";
         const created = await ctx.store.createPage(title, parentId);
         const meta = body ? await ctx.store.updatePage(created.id, { body }) : created;
@@ -260,9 +304,41 @@ export async function executeWebTool(
         return { result: await ctx.store.restorePage(asStr(args.id)) };
       }
       case "listTemplates": {
-        const builtin = await ctx.store.listTemplates();
+        const includeBody = asBool(args.includeBody);
+        const rawBuiltins = await ctx.store.listTemplates();
+        const builtin = rawBuiltins.map((t) => ({
+          kind: "builtin" as const,
+          id: t.id,
+          name: t.name,
+          tagline: t.tagline,
+          defaultTitle: t.defaultTitle,
+          icon: t.icon,
+          ...(includeBody ? { body: t.body } : {}),
+        }));
         const idx = await ctx.store.listPages();
-        const custom = idx.pages.filter((p) => p.isTemplate);
+        const customPages = idx.pages
+          .filter((p) => p.isTemplate)
+          .sort((a, b) => a.title.toLowerCase().localeCompare(b.title.toLowerCase()));
+        const custom = await Promise.all(
+          customPages.map(async (p) => {
+            let body: string | undefined;
+            if (includeBody) {
+              try {
+                body = (await ctx.store.getPage(p.id)).body;
+              } catch {
+                body = "";
+              }
+            }
+            return {
+              kind: "custom" as const,
+              id: p.id,
+              title: p.title,
+              icon: p.icon,
+              updated: p.updated,
+              ...(includeBody ? { body: body ?? "" } : {}),
+            };
+          })
+        );
         return {
           result: {
             builtin,
@@ -274,12 +350,41 @@ export async function executeWebTool(
         };
       }
       case "createPageFromTemplate": {
-        const kind = args.kind === "custom" ? "custom" : "builtin";
+        const templateId = asStr(args.templateId);
+        if (!templateId) {
+          return { result: { error: "createPageFromTemplate: templateId is required" } };
+        }
+        const rawKind = typeof args.kind === "string" ? args.kind.trim() : "";
+        let kind: "builtin" | "custom";
+        if (!rawKind) {
+          const builtins = await ctx.store.listTemplates();
+          kind = builtins.some((t) => t.id === templateId) ? "builtin" : "custom";
+        } else if (rawKind === "builtin" || rawKind === "custom") {
+          kind = rawKind;
+        } else {
+          return {
+            result: {
+              error: `createPageFromTemplate: invalid kind '${rawKind}' (expected 'builtin' or 'custom')`,
+            },
+          };
+        }
+        const parentId = asStr(args.parentId) || "root";
+        if (parentId !== "root") {
+          const idx = await ctx.store.listPages();
+          const parent = idx.pages.find((p) => p.id === parentId);
+          if (!parent) {
+            return { result: { error: `parent not found: ${parentId}` } };
+          }
+          if (parent.isTemplate) {
+            return { result: { error: `cannot nest page under template: ${parentId}` } };
+          }
+        }
         const meta = await ctx.store.createPageFromTemplate({
           kind,
-          templateId: asStr(args.templateId),
-          parentId: asStr(args.parentId) || "root",
+          templateId,
+          parentId,
           title: asStr(args.title) || undefined,
+          localDate: localTodayYmd(),
         });
         return { result: meta };
       }

@@ -2,11 +2,14 @@ import type { PagesHandler } from "../_lib/cfTypes";
 import { assertMutationCsrf, jsonResponse, readSessionCookie } from "../_lib/session";
 import { filterAiForwardHeaders, validateAiProxyTargetUrl } from "../_lib/ssrf";
 
+const MODELS_DEV_V2_CATALOG_URL = "https://models.dev/experimental/v2.0/api.json";
+
 interface AiProxyRequestBody {
   targetUrl?: string;
   method?: "GET" | "POST";
   apiKey?: string;
   extraHeaders?: Record<string, string>;
+  ifNoneMatch?: string;
   body?: unknown;
 }
 
@@ -27,7 +30,61 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
   }
 
   const method = payload.method === "GET" ? "GET" : "POST";
-  const validated = validateAiProxyTargetUrl(payload.targetUrl ?? "");
+  const trimmedTarget = typeof payload.targetUrl === "string" ? payload.targetUrl.trim() : "";
+
+  if (method === "GET" && trimmedTarget === MODELS_DEV_V2_CATALOG_URL) {
+    const catalogHeaders = new Headers({
+      Accept: "application/json",
+      "User-Agent": "Mize-Notion-Web/1.0",
+    });
+    const rawInm = typeof payload.ifNoneMatch === "string" ? payload.ifNoneMatch.trim() : "";
+    if (rawInm && rawInm.length <= 256 && !/[\r\n]/.test(rawInm)) {
+      catalogHeaders.set("If-None-Match", rawInm);
+    }
+
+    let upstream: Response;
+    try {
+      upstream = await fetch(MODELS_DEV_V2_CATALOG_URL, {
+        method: "GET",
+        headers: catalogHeaders,
+        redirect: "manual",
+        signal: request.signal,
+      });
+    } catch {
+      return jsonResponse({ error: "Failed to reach model capability catalog" }, 502);
+    }
+
+    const outHeaders = new Headers({
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+    const etag = upstream.headers.get("ETag");
+    if (etag) outHeaders.set("ETag", etag);
+
+    // RFC 9110 §15.4.5: avoid returning HTTP 304 directly to a POST /api/ai/proxy request.
+    if (upstream.status === 304) {
+      outHeaders.set("Content-Type", "application/json; charset=utf-8");
+      outHeaders.set("X-Upstream-Status", "304");
+      return new Response(JSON.stringify({ notModified: true }), {
+        status: 200,
+        headers: outHeaders,
+      });
+    }
+
+    if (upstream.status >= 300 && upstream.status < 400) {
+      return jsonResponse({ error: "Upstream redirect is not allowed" }, 502);
+    }
+
+    const ct = upstream.headers.get("Content-Type");
+    if (ct) outHeaders.set("Content-Type", ct);
+
+    return new Response(upstream.body, {
+      status: upstream.status,
+      headers: outHeaders,
+    });
+  }
+
+  const validated = validateAiProxyTargetUrl(trimmedTarget);
   if (!validated.ok) {
     return jsonResponse({ error: validated.reason }, 400);
   }
