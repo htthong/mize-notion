@@ -143,6 +143,7 @@ export function ImageCropModal({ item, onReplace, onAdd, onClose }: ImageCropMod
 
         <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-zinc-100/80 p-4 dark:bg-[#0e0e11]">
           <div
+            data-no-swipe-back="true"
             className="relative inline-block cursor-crosshair touch-none select-none"
             onPointerDown={(e) => {
               if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0) || busy) return;

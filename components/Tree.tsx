@@ -34,9 +34,11 @@ import type { IndexShape, PageMeta, TrashEntry } from "@/lib/pages/types";
 import { readUiStorage, writeUiStorage } from "@/lib/ui-storage";
 import type { TemplatePickerRequest } from "./TemplatePickerModal";
 import {
+  cancelEditorSaveForDelete,
   countAffected,
   EmptyConfirm,
   MovePageModal,
+  notifyEditorDeleteFailed,
   SoftDeleteConfirm,
 } from "./tree/TreeModals";
 import { TreePageRow } from "./tree/TreePageRow";
@@ -223,10 +225,16 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
     setSoftDeleteTarget(null);
     setOpError(null);
     try {
+      await cancelEditorSaveForDelete(page.id);
       await getMizeClient().deletePage(page.id);
-      if (currentId === page.id) select(null);
+      const pagesStore = usePages.getState();
+      pagesStore.removeFromHistory(page.id);
+      if (pagesStore.currentId === page.id) select(null, { recordHistory: false });
       await refresh(debouncedQ);
+      void useSync.getState().refresh();
+      setNotice(`Đã chuyển “${page.title}” vào Thùng rác`);
     } catch (e) {
+      notifyEditorDeleteFailed(page.id);
       setOpError((e as Error).message);
     }
   };
@@ -323,12 +331,15 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
   const confirmEmpty = async () => {
     if (!emptyTarget || !understood) return;
     const id = emptyTarget.id;
+    const title = emptyTarget.title || id;
     setEmptyTarget(null);
     setUnderstood(false);
     setOpError(null);
     try {
       await getMizeClient().deletePage(id, true);
       await refresh(debouncedQ);
+      void useSync.getState().refresh();
+      setNotice(`Đã xóa vĩnh viễn “${title}”`);
     } catch (e) {
       setOpError((e as Error).message);
     }

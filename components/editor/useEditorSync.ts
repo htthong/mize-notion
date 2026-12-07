@@ -209,6 +209,7 @@ export function useEditorSync({
   const suppressChangeRef = useRef(false);
   const suppressSaveForApplyRef = useRef(false);
   const wasDirtyBeforeApplyRef = useRef(false);
+  const wasDirtyBeforeDeleteRef = useRef(false);
   const pendingAiRef = useRef<string | null>(null);
   const pendingTitleRef = useRef<string | null>(null);
   const titleFocusedRef = useRef(false);
@@ -327,27 +328,11 @@ export function useEditorSync({
   const saveRef = useRef(saveNow);
   saveRef.current = saveNow;
 
-  useEffect(() => {
-    const onSaveNow = () => {
-      if (suppressSaveForApplyRef.current) return;
-      void triggerSaveAndSync(() => saveRef.current());
-    };
-    const onUnloadFlush = () => {
-      if (dirtyRef.current && pageIdRef.current && !suppressSaveForApplyRef.current) {
-        void saveRef.current();
-      }
-    };
-    window.addEventListener("mize:save-now", onSaveNow);
-    window.addEventListener("pagehide", onUnloadFlush);
-    window.addEventListener("beforeunload", onUnloadFlush);
-    return () => {
-      window.removeEventListener("mize:save-now", onSaveNow);
-      window.removeEventListener("pagehide", onUnloadFlush);
-      window.removeEventListener("beforeunload", onUnloadFlush);
-    };
-  }, []);
-
   const scheduleSave = useCallback(() => {
+    if (suppressSaveForApplyRef.current) {
+      wasDirtyBeforeDeleteRef.current = true;
+      return;
+    }
     dirtyRef.current = true;
     if (saveInFlightRef.current) {
       savePendingRef.current = true;
@@ -357,11 +342,75 @@ export function useEditorSync({
     timerRef.current = setTimeout(() => void saveRef.current(), AUTOSAVE_MS);
   }, []);
 
+  const cancelPendingSave = useCallback(async (): Promise<void> => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    wasDirtyBeforeDeleteRef.current =
+      wasDirtyBeforeDeleteRef.current ||
+      dirtyRef.current ||
+      savePendingRef.current ||
+      Boolean(saveInFlightRef.current);
+    dirtyRef.current = false;
+    savePendingRef.current = false;
+    suppressSaveForApplyRef.current = true;
+    const inflight = saveInFlightRef.current;
+    if (inflight) {
+      await inflight.catch(() => false);
+    }
+  }, []);
+
+  const resumeSave = useCallback(() => {
+    suppressSaveForApplyRef.current = false;
+    if (wasDirtyBeforeDeleteRef.current) {
+      wasDirtyBeforeDeleteRef.current = false;
+      scheduleSave();
+    }
+  }, [scheduleSave]);
+
+  useEffect(() => {
+    const onSaveNow = () => {
+      if (suppressSaveForApplyRef.current) return;
+      void triggerSaveAndSync(() => saveRef.current());
+    };
+    const onPageDeleting = (e: Event) => {
+      const targetId = (e as CustomEvent<{ pageId?: string }>).detail?.pageId;
+      if (targetId && targetId === pageIdRef.current) {
+        void cancelPendingSave();
+      }
+    };
+    const onPageDeleteFailed = (e: Event) => {
+      const targetId = (e as CustomEvent<{ pageId?: string }>).detail?.pageId;
+      if (targetId && targetId === pageIdRef.current) {
+        resumeSave();
+      }
+    };
+    const onUnloadFlush = () => {
+      if (dirtyRef.current && pageIdRef.current && !suppressSaveForApplyRef.current) {
+        void saveRef.current();
+      }
+    };
+    window.addEventListener("mize:save-now", onSaveNow);
+    window.addEventListener("mize:page-deleting", onPageDeleting);
+    window.addEventListener("mize:page-delete-failed", onPageDeleteFailed);
+    window.addEventListener("pagehide", onUnloadFlush);
+    window.addEventListener("beforeunload", onUnloadFlush);
+    return () => {
+      window.removeEventListener("mize:save-now", onSaveNow);
+      window.removeEventListener("mize:page-deleting", onPageDeleting);
+      window.removeEventListener("mize:page-delete-failed", onPageDeleteFailed);
+      window.removeEventListener("pagehide", onUnloadFlush);
+      window.removeEventListener("beforeunload", onUnloadFlush);
+    };
+  }, [cancelPendingSave, resumeSave]);
+
   useEffect(() => {
     const seq = ++seqRef.current;
     let cancelled = false;
     suppressSaveForApplyRef.current = false;
     wasDirtyBeforeApplyRef.current = false;
+    wasDirtyBeforeDeleteRef.current = false;
     setSaveStatus("loading");
     setLoadError(null);
     setToast(null);
@@ -627,13 +676,16 @@ export function useEditorSync({
       dirtyRef.current && pageIdRef.current && !suppressSaveForApplyRef.current
         ? saveRef.current().then(() => undefined)
         : Promise.resolve();
+    editorRemote.cancelSaveForDelete = (id: string) =>
+      pageIdRef.current === id ? cancelPendingSave() : Promise.resolve();
     return () => {
       editorRemote.setBody = null;
       editorRemote.setTitle = null;
       editorRemote.isDirty = null;
       editorRemote.flushSave = null;
+      editorRemote.cancelSaveForDelete = null;
     };
-  }, [editor, pageId, applyRemoteBody]);
+  }, [editor, pageId, applyRemoteBody, cancelPendingSave]);
 
   const isTemplate = Boolean(pages[pageId]?.isTemplate);
 
@@ -661,6 +713,7 @@ export function useEditorSync({
     }
     suppressSaveForApplyRef.current = false;
     wasDirtyBeforeApplyRef.current = false;
+    wasDirtyBeforeDeleteRef.current = false;
     pendingAiRef.current = null;
     setPendingAi(null);
     pendingTitleRef.current = null;
@@ -804,6 +857,8 @@ export function useEditorSync({
     applyingTemplate,
     serializeDoc,
     saveNow,
+    cancelPendingSave,
+    resumeSave,
     scheduleSave,
     reloadFromDisk,
     applyPendingAi,

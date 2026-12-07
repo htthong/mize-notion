@@ -416,8 +416,18 @@ describe("Review Critical #2: WebSyncEngine conflict resolution, pull reason, an
 
     const renamed = await store.updatePage(page.id, { title: "Tên mới", renameFolder: true });
     const baselines = await store.getBaselines();
-    expect(baselines.has(oldAssetPath)).toBe(false);
-    expect(baselines.has(`pages/${renamed.folder}/assets/chart.png`)).toBe(true);
+    expect(baselines.has(oldAssetPath)).toBe(true);
+    const pendingMoves = await store.getPendingMediaMoves();
+    expect(pendingMoves).toContainEqual({
+      fromRelPath: oldAssetPath,
+      toRelPath: `pages/${renamed.folder}/assets/chart.png`,
+      remoteSha: "imgsha1",
+    });
+    const assetsAfter = await media.listPageAssets(page.id);
+    expect(assetsAfter.some((a) => a.fileName === "chart.png")).toBe(true);
+    expect(media.toStoredBody(`![chart](${media.mediaUrl(page.id, "chart.png")})`, page.id)).toBe(
+      "![chart](./assets/chart.png)"
+    );
   });
 });
 

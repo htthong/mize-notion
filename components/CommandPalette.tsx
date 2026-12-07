@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CalendarDays, Crop, History, LayoutTemplate, Moon, Plus, Search, Settings, Sparkles, Sun } from "lucide-react";
+import { CalendarDays, Crop, History, LayoutTemplate, Moon, Plus, Search, Settings, Sparkles, Sun, Trash2 } from "lucide-react";
 import {
   BACK_PRIORITY,
   ESCAPE_PRIORITY,
@@ -25,9 +25,10 @@ interface CommandPaletteProps {
   onCycleTheme: () => void;
   onOpenToday?: () => void;
   onOpenCalendar?: () => void;
+  onDeleteCurrentPage?: () => void;
 }
 
-type ActionIconKind = "plus" | "template" | "ai" | "capture" | "theme" | "settings" | "today" | "calendar" | "history";
+type ActionIconKind = "plus" | "template" | "ai" | "capture" | "theme" | "settings" | "today" | "calendar" | "history" | "trash";
 
 type PaletteItem =
   | {
@@ -58,6 +59,7 @@ function ActionGlyph({ kind }: { kind: ActionIconKind }) {
   if (kind === "today") return <Sun className="h-4 w-4 text-amber-500" strokeWidth={1.75} />;
   if (kind === "calendar") return <CalendarDays className="h-4 w-4 text-zinc-700 dark:text-zinc-200" strokeWidth={1.75} />;
   if (kind === "history") return <History className="h-4 w-4 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />;
+  if (kind === "trash") return <Trash2 className="h-4 w-4 text-red-500 dark:text-red-400" strokeWidth={1.75} />;
   if (kind === "theme") return <Moon className="h-4 w-4 text-zinc-400" strokeWidth={1.75} />;
   return <Settings className="h-4 w-4 text-zinc-400" strokeWidth={1.75} />;
 }
@@ -73,6 +75,7 @@ export function CommandPalette({
   onCycleTheme,
   onOpenToday,
   onOpenCalendar,
+  onDeleteCurrentPage,
 }: CommandPaletteProps) {
   const { pages, currentId } = usePages();
   const syncState = useSync((s) => s.state);
@@ -240,6 +243,19 @@ export function CommandPalette({
               },
             ]
           : []),
+        ...(onDeleteCurrentPage && activeHistoryPage
+          ? [
+              {
+                kind: "action" as const,
+                id: "__delete_page__",
+                title: "Xóa trang này",
+                actionIcon: "trash" as const,
+                subtitle: `Chuyển “${activeHistoryPage.title}” vào Thùng rác`,
+                section: "actions" as const,
+                run: onDeleteCurrentPage,
+              },
+            ]
+          : []),
         {
           kind: "action",
           id: "__theme__",
@@ -323,6 +339,25 @@ export function CommandPalette({
       });
     }
 
+    if (
+      onDeleteCurrentPage &&
+      activeHistoryPage &&
+      foldedQ.length >= 2 &&
+      ["xoa", "delete", "trash", "thung rac", "remove"].some(
+        (kw) => kw.startsWith(foldedQ) || foldedQ.includes(kw)
+      )
+    ) {
+      pageItems.push({
+        kind: "action",
+        id: "__delete_page__",
+        title: "Xóa trang này",
+        actionIcon: "trash",
+        subtitle: `Chuyển “${activeHistoryPage.title}” vào Thùng rác`,
+        section: "results",
+        run: onDeleteCurrentPage,
+      });
+    }
+
     pageItems.push({
       kind: "action",
       id: "__create_q__",
@@ -342,6 +377,7 @@ export function CommandPalette({
     onOpenTemplates,
     onOpenToday,
     onOpenCalendar,
+    onDeleteCurrentPage,
     onToggleAI,
     onCaptureToAI,
     onCycleTheme,

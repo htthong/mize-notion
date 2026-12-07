@@ -7,4 +7,11 @@ export const editorRemote: {
   setTitle: null | ((title: string) => void);
   isDirty: null | ((pageId: string) => boolean);
   flushSave: null | (() => Promise<void>);
-} = { setBody: null, setTitle: null, isDirty: null, flushSave: null };
+  cancelSaveForDelete: null | ((pageId: string) => Promise<void>);
+} = {
+  setBody: null,
+  setTitle: null,
+  isDirty: null,
+  flushSave: null,
+  cancelSaveForDelete: null,
+};

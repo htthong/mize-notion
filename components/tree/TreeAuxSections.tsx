@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { CalendarDays, ChevronRight, RotateCcw, Sun, Trash2 } from "lucide-react";
 import { recentPageContextLabel } from "@/lib/pages/selectors";
 import type { PageMeta, TrashEntry } from "@/lib/pages/types";
+import { getPlatformCapabilities } from "@/src/client";
 import { PageIcon } from "../PageIcon";
 
 export function TreeRecentSection({
@@ -200,6 +201,8 @@ export function TreeTrashSection({
   onRestore: (id: string) => void;
   onOpenEmpty: (entry: TrashEntry) => void;
 }) {
+  const isWeb = getPlatformCapabilities().isWeb;
+
   return (
     <div className="mt-3 border-t border-zinc-200/70 pt-2 dark:border-white/[0.06]">
       <button
@@ -230,7 +233,7 @@ export function TreeTrashSection({
               return (
                 <div
                   key={t.id}
-                  className="group flex items-center gap-1 rounded-md py-1 pl-7 pr-1.5 text-xs text-zinc-500 hover:bg-black/[0.03] dark:text-zinc-400 dark:hover:bg-white/[0.04]"
+                  className="group flex min-h-[40px] items-center gap-1 rounded-md py-1 pl-7 pr-1.5 text-xs text-zinc-500 hover:bg-black/[0.03] dark:text-zinc-400 dark:hover:bg-white/[0.04] md:min-h-0"
                 >
                   <span className="min-w-0 flex-1 truncate" title={`${title} (từ ${from})`}>
                     {title} <span className="text-zinc-400 dark:text-zinc-500">· {from}</span>
@@ -240,18 +243,18 @@ export function TreeTrashSection({
                     aria-label={`Khôi phục ${title}`}
                     title="Khôi phục"
                     onClick={() => onRestore(t.id)}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-zinc-500 transition hover:bg-black/[0.06] hover:text-zinc-900 dark:hover:bg-white/[0.1] dark:hover:text-zinc-100"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded text-zinc-500 transition hover:bg-black/[0.06] hover:text-zinc-900 dark:hover:bg-white/[0.1] dark:hover:text-zinc-100 md:h-6 md:w-6"
                   >
-                    <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
+                    <RotateCcw className="h-3.5 w-3.5 md:h-3 md:w-3" strokeWidth={1.75} />
                   </button>
                   <button
                     type="button"
                     aria-label={`Xóa hẳn ${title}`}
-                    title="Xóa hẳn khỏi đĩa"
+                    title={isWeb ? "Xóa vĩnh viễn" : "Xóa hẳn khỏi đĩa"}
                     onClick={() => onOpenEmpty(t)}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-red-500 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/60"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded text-red-500 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/60 md:h-6 md:w-6"
                   >
-                    <Trash2 className="h-3 w-3" strokeWidth={1.75} />
+                    <Trash2 className="h-3.5 w-3.5 md:h-3 md:w-3" strokeWidth={1.75} />
                   </button>
                 </div>
               );

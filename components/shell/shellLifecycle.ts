@@ -3,12 +3,26 @@
 import {
   BACK_PRIORITY,
   ESCAPE_PRIORITY,
+  dispatchBackLayer,
+  hasActiveBackOverlay,
   highestEscapePriority,
   installAndroidBackBridge,
   registerBackHandler,
   registerEscapeHandler,
+  subscribeBackStackChange,
 } from "@/lib/mobile/backStack";
-export { ESCAPE_PRIORITY, highestEscapePriority, registerEscapeHandler };
+import { isEdgeSwipeBlocked } from "@/lib/mobile/useEdgeSwipeBack";
+import {
+  installWebHistoryBackBridge,
+  type WebBackBridgeHandle,
+} from "@/lib/mobile/webBackNavigation";
+export {
+  ESCAPE_PRIORITY,
+  hasActiveBackOverlay,
+  highestEscapePriority,
+  isEdgeSwipeBlocked,
+  registerEscapeHandler,
+};
 import {
   getMizeClient,
   getPlatformCapabilities,
@@ -369,27 +383,99 @@ export function subscribeShellRuntimeEvents(
   };
 }
 
+let activeWebBackBridge: WebBackBridgeHandle | null = null;
+
+function isStandalonePwaDisplayMode(): boolean {
+  if (typeof window === "undefined") return false;
+  if (typeof window.matchMedia === "function" && window.matchMedia("(display-mode: standalone)").matches) {
+    return true;
+  }
+  return Boolean((window.navigator as Navigator & { standalone?: boolean })?.standalone);
+}
+
+export function armWebBackGuard(): void {
+  activeWebBackBridge?.armGuard();
+}
+
+export function syncWebBackGuard(): void {
+  activeWebBackBridge?.syncGuard();
+}
+
+export function triggerInAppBack(): boolean {
+  if (activeWebBackBridge) {
+    return activeWebBackBridge.triggerInAppBack();
+  }
+  return dispatchBackLayer({ dismissKeyboard: true });
+}
+
 export function bindShellBackNavigation(opts: {
+  hasOpenModal?: () => boolean;
   closeModalsIfOpen: () => boolean;
   navigateBackToTree: () => boolean;
+  isMobileViewport?: () => boolean;
+  canNavigateBack?: () => boolean;
 }): () => void {
   let hintTimer: ReturnType<typeof setTimeout> | null = null;
-  const unregModal = registerBackHandler(BACK_PRIORITY.MODAL, opts.closeModalsIfOpen);
+  const showExitHint = () => {
+    useMobileIntent.getState().setBackExitHintVisible(true);
+    if (hintTimer) clearTimeout(hintTimer);
+    hintTimer = setTimeout(() => {
+      hintTimer = null;
+      useMobileIntent.getState().setBackExitHintVisible(false);
+    }, 2000);
+  };
+  const clearExitHint = () => {
+    if (hintTimer) {
+      clearTimeout(hintTimer);
+      hintTimer = null;
+    }
+    useMobileIntent.getState().setBackExitHintVisible(false);
+  };
+
+  const unregModal = registerBackHandler(
+    BACK_PRIORITY.MODAL,
+    opts.closeModalsIfOpen,
+    opts.hasOpenModal ? { isActive: opts.hasOpenModal } : undefined
+  );
   const unregNav = registerBackHandler(BACK_PRIORITY.NAVIGATION, opts.navigateBackToTree);
   const unregBridge = installAndroidBackBridge({
-    onExitHint: () => {
-      useMobileIntent.getState().setBackExitHintVisible(true);
-      if (hintTimer) clearTimeout(hintTimer);
-      hintTimer = setTimeout(() => {
-        useMobileIntent.getState().setBackExitHintVisible(false);
-      }, 2000);
-    },
+    onExitHint: showExitHint,
   });
+
+  let webBridge: WebBackBridgeHandle | null = null;
+  let unsubBackStack: (() => void) | null = null;
+  if (getPlatformCapabilities().isWeb) {
+    const isMobileOrStandalone = () =>
+      Boolean(opts.isMobileViewport?.()) || isStandalonePwaDisplayMode();
+    webBridge = installWebHistoryBackBridge({
+      dispatchLayer: () =>
+        dispatchBackLayer({ dismissKeyboard: isMobileOrStandalone() }),
+      shouldArmGuard: () =>
+        isMobileOrStandalone() ||
+        hasActiveBackOverlay() ||
+        Boolean(opts.canNavigateBack?.()),
+      trapRootExit: isMobileOrStandalone,
+      onExitHint: showExitHint,
+      onClearExitHint: clearExitHint,
+    });
+    activeWebBackBridge = webBridge;
+    unsubBackStack = subscribeBackStackChange(() => {
+      webBridge?.syncGuard();
+    });
+  }
+
   return () => {
+    unsubBackStack?.();
     unregModal();
     unregNav();
     unregBridge();
-    if (hintTimer) clearTimeout(hintTimer);
+    if (webBridge) {
+      webBridge.dispose();
+      if (activeWebBackBridge === webBridge) {
+        activeWebBackBridge = null;
+      }
+    }
+    clearExitHint();
   };
 }
 

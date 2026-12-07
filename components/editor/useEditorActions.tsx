@@ -20,6 +20,8 @@ import { useSync } from "@/store/useSync";
 import { useTasks } from "@/store/useTasks";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
 import { PageIcon } from "../PageIcon";
+import { executeSoftDeleteCurrentPage } from "../tree/deletePageFlow";
+export { executeSoftDeleteCurrentPage };
 import type { EditorToastState } from "./EditorBanners";
 import type { SaveStatus } from "./EditorHeader";
 import type { EditorInstance } from "./PageCardBlock";
@@ -83,6 +85,8 @@ export function useEditorActions({
   showInfo,
   serializeDoc,
   scheduleSave,
+  cancelPendingSave,
+  resumeSave,
 }: {
   editor: EditorInstance;
   pages: Record<string, PageMeta>;
@@ -106,6 +110,8 @@ export function useEditorActions({
   showInfo: (message: string) => void;
   serializeDoc: (ed: EditorInstance) => { body: string; cardIds: string[] };
   scheduleSave: () => void;
+  cancelPendingSave: () => void | Promise<void>;
+  resumeSave: () => void;
 }) {
   const [cardDeleteTarget, setCardDeleteTarget] = useState<{
     blockId: string;
@@ -442,6 +448,27 @@ export function useEditorActions({
     }
   }, [pageIdRef, pages, refresh, showInfo, togglingNoSync]);
 
+  const deleteCurrentPage = useCallback(async () => {
+    const id = pageIdRef.current;
+    if (!id) return false;
+    return executeSoftDeleteCurrentPage({
+      pageId: id,
+      cancelPendingSave,
+      restoreSaveOnError: resumeSave,
+      deletePage: (targetId) => getMizeClient().deletePage(targetId, false),
+      refreshPages: () => refresh(),
+      refreshSync: () => {
+        void useSync.getState().refresh();
+      },
+      onOpenTree: () => {
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new Event("mize:open-tree"));
+        }
+      },
+      onError: showInfo,
+    });
+  }, [cancelPendingSave, pageIdRef, refresh, resumeSave, showInfo]);
+
   return {
     cardDeleteTarget,
     setCardDeleteTarget,
@@ -458,5 +485,6 @@ export function useEditorActions({
     applyIcon,
     reparentTo,
     toggleNoSync,
+    deleteCurrentPage,
   };
 }
