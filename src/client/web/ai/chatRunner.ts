@@ -38,6 +38,7 @@ export interface WebAiRunnerDeps {
   media: WebMediaManager;
   settings: WebSettingsStore;
   fetchAuth: AuthFetchFn;
+  allowEmptyApiKey?: () => boolean;
   requestPdfRender?: (req: DocumentRenderRequest) => Promise<DocumentRenderResponse>;
   reasoningRuntime?: OpenCodeReasoningRuntime;
 }
@@ -101,7 +102,7 @@ export async function startWebAiChat(
 
   const done = (async () => {
     const aiCfg = deps.settings.getAiConfig();
-    if (!aiCfg.apiKey.trim()) {
+    if (!aiCfg.apiKey.trim() && !deps.allowEmptyApiKey?.()) {
       onEvent({
         type: "error",
         message: "Chưa cấu hình API key AI trên trình duyệt. Mở Cài đặt → Trợ lý AI để nhập key (BYOK).",

@@ -30,7 +30,7 @@ import {
 } from "@/lib/drag-drop";
 import { regularTreeChildren } from "@/lib/pages/selectors";
 import type { IndexShape, PageMeta } from "@/lib/pages/types";
-import { getPlatformCapabilities } from "@/src/client";
+import { getPlatformCapabilities, getWebRuntimeBridge } from "@/src/client";
 import { PageIcon } from "../PageIcon";
 import type { TemplatePickerRequest } from "../TemplatePickerModal";
 import { MobileActionSheet, type MobileActionItem } from "../ui/MobileActionSheet";
@@ -224,16 +224,20 @@ export function TreePageRow(props: TreePageRowProps) {
             : []),
         ]
       : []),
-    {
-      id: "toggle-nosync",
-      label: page.noSync ? "Bật sync GitHub" : "Không sync GitHub",
-      icon: page.noSync ? (
-        <Cloud className="h-4 w-4 text-emerald-500" strokeWidth={1.75} />
-      ) : (
-        <CloudOff className="h-4 w-4 text-amber-500" strokeWidth={1.75} />
-      ),
-      onSelect: () => onToggleNoSync(page),
-    },
+    ...(getWebRuntimeBridge()?.getSnapshot().authMode !== "guest"
+      ? [
+          {
+            id: "toggle-nosync",
+            label: page.noSync ? "Bật sync GitHub" : "Không sync GitHub",
+            icon: page.noSync ? (
+              <Cloud className="h-4 w-4 text-emerald-500" strokeWidth={1.75} />
+            ) : (
+              <CloudOff className="h-4 w-4 text-amber-500" strokeWidth={1.75} />
+            ),
+            onSelect: () => onToggleNoSync(page),
+          },
+        ]
+      : []),
     {
       id: "copy-id",
       label: "Copy ID",
@@ -522,24 +526,26 @@ export function TreePageRow(props: TreePageRowProps) {
                 <span>Lịch sử phiên bản</span>
               </button>
             )}
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => onToggleNoSync(page)}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
-            >
-              {page.noSync ? (
-                <>
-                  <Cloud className="h-3.5 w-3.5 text-emerald-500" strokeWidth={1.75} />
-                  <span>Bật sync GitHub</span>
-                </>
-              ) : (
-                <>
-                  <CloudOff className="h-3.5 w-3.5 text-amber-500" strokeWidth={1.75} />
-                  <span>Không sync GitHub</span>
-                </>
-              )}
-            </button>
+            {getWebRuntimeBridge()?.getSnapshot().authMode !== "guest" && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => onToggleNoSync(page)}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+              >
+                {page.noSync ? (
+                  <>
+                    <Cloud className="h-3.5 w-3.5 text-emerald-500" strokeWidth={1.75} />
+                    <span>Bật sync GitHub</span>
+                  </>
+                ) : (
+                  <>
+                    <CloudOff className="h-3.5 w-3.5 text-amber-500" strokeWidth={1.75} />
+                    <span>Không sync GitHub</span>
+                  </>
+                )}
+              </button>
+            )}
             <button
               type="button"
               role="menuitem"

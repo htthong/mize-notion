@@ -25,6 +25,7 @@ export interface WebMediaManager {
   toDisplayBody(body: string, pageId: string): string;
   toStoredBody(body: string, pageId: string): string;
   readAssetBytes(pageId: string, assetName: string): Promise<{ bytes: Uint8Array; mime: string } | null>;
+  hydrateLocalObjectUrls(): Promise<void>;
   revokeAllObjectUrls(): void;
   bumpMediaAuthRevision(): number;
 }
@@ -306,7 +307,9 @@ export function createWebMediaManager(deps: {
       const relPath = `pages/${folder}/assets/${assetName}`;
       const local = await deps.store.getFile(relPath);
       if (local && local.bytes.byteLength > 0) {
-        return { bytes: local.bytes, mime: mediaContentType(assetName) };
+        const mime = mediaContentType(assetName);
+        cacheObjectUrl(relPath, assetName, local.bytes, mime);
+        return { bytes: local.bytes, mime };
       }
       if (!deps.fetchRemoteMedia) return null;
       const url = proxyUrlFor(folder, assetName);
@@ -317,6 +320,18 @@ export function createWebMediaManager(deps: {
       const mime = res.headers.get("Content-Type") || mediaContentType(assetName);
       cacheObjectUrl(relPath, assetName, bytes, mime);
       return { bytes, mime };
+    },
+
+    async hydrateLocalObjectUrls() {
+      const files = await deps.store.listSyncedFiles();
+      for (const f of files) {
+        if (!f.bytes || f.bytes.byteLength === 0) continue;
+        const segs = f.relPath.split("/");
+        if (segs.length !== 4 || segs[0] !== "pages" || segs[2] !== "assets") continue;
+        const assetName = segs[3];
+        if (!assetName) continue;
+        cacheObjectUrl(f.relPath, assetName, f.bytes, mediaContentType(assetName));
+      }
     },
 
     revokeAllObjectUrls() {

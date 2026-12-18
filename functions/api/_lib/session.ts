@@ -1,11 +1,32 @@
 import type { MizePagesEnv } from "./cfTypes";
-import { decryptSessionPayload, type EncryptedSessionPayload } from "./crypto";
+import {
+  decryptSessionPayload,
+  sha256Base64Url,
+  timingSafeEqualStrings,
+  type EncryptedSessionPayload,
+} from "./crypto";
+import { isOpencodeHostname } from "./ssrf";
 
 const SESSION_COOKIE_BASE = "mize_session";
 const OAUTH_STATE_COOKIE_BASE = "mize_oauth_state";
 export const SESSION_MAX_AGE_SEC = 180 * 24 * 60 * 60;
 export const MIN_SESSION_SECRET_LEN = 16;
 const OAUTH_STATE_MAX_AGE_SEC = 10 * 60;
+
+export const DEFAULT_GUEST_OPENCODE_BASE_URL = "https://opencode.ai/zen/go/v1";
+export const DEFAULT_GUEST_OPENCODE_GO_MODEL = "deepseek-v4.1-flash";
+export const DEFAULT_GUEST_OPENCODE_ZEN_MODEL = "big-pickle";
+export const DEFAULT_GUEST_SESSION_TTL_HOURS = 168;
+const MIN_GUEST_SESSION_TTL_HOURS = 1;
+const MAX_GUEST_SESSION_TTL_HOURS = 720;
+
+export interface TrimmedGuestEnv {
+  accessCode: string;
+  opencodeApiKey: string;
+  defaultBaseUrl: string;
+  defaultModel: string;
+  sessionTtlSec: number;
+}
 
 export interface TrimmedAuthEnv {
   clientId: string;
@@ -31,6 +52,63 @@ export function readTrimmedAuthEnv(env: MizePagesEnv): TrimmedAuthEnv {
     clientSecret: trimEnvValue(env.GITHUB_APP_CLIENT_SECRET),
     allowedUser: trimEnvValue(env.ALLOWED_GITHUB_USER),
     sessionSecret: trimEnvValue(env.SESSION_SECRET),
+  };
+}
+
+function resolveGuestBaseUrl(raw: string): string {
+  if (!raw) return DEFAULT_GUEST_OPENCODE_BASE_URL;
+  try {
+    const parsed = new URL(raw);
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash ||
+      (parsed.port && parsed.port !== "443") ||
+      !isOpencodeHostname(parsed.hostname)
+    ) {
+      return DEFAULT_GUEST_OPENCODE_BASE_URL;
+    }
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return DEFAULT_GUEST_OPENCODE_BASE_URL;
+  }
+}
+
+function isOpenCodeGoUrl(baseUrl: string): boolean {
+  try {
+    const segs = new URL(baseUrl).pathname
+      .split("/")
+      .map((s) => s.toLowerCase())
+      .filter(Boolean);
+    return (segs[0] === "zen" || segs[0] === "inference") && segs[1] === "go";
+  } catch {
+    return true;
+  }
+}
+
+export function readTrimmedGuestEnv(env: MizePagesEnv): TrimmedGuestEnv {
+  const defaultBaseUrl = resolveGuestBaseUrl(trimEnvValue(env.GUEST_OPENCODE_BASE_URL));
+  const rawModel = trimEnvValue(env.GUEST_OPENCODE_MODEL);
+  const defaultModel =
+    rawModel ||
+    (isOpenCodeGoUrl(defaultBaseUrl)
+      ? DEFAULT_GUEST_OPENCODE_GO_MODEL
+      : DEFAULT_GUEST_OPENCODE_ZEN_MODEL);
+
+  const rawTtl = trimEnvValue(env.GUEST_SESSION_TTL_HOURS);
+  const parsedTtl = rawTtl ? Number(rawTtl) : Number.NaN;
+  const clampedHours = Number.isFinite(parsedTtl)
+    ? Math.min(MAX_GUEST_SESSION_TTL_HOURS, Math.max(MIN_GUEST_SESSION_TTL_HOURS, Math.round(parsedTtl)))
+    : DEFAULT_GUEST_SESSION_TTL_HOURS;
+
+  return {
+    accessCode: trimEnvValue(env.GUEST_ACCESS_CODE),
+    opencodeApiKey: trimEnvValue(env.GUEST_OPENCODE_API_KEY),
+    defaultBaseUrl,
+    defaultModel,
+    sessionTtlSec: clampedHours * 3600,
   };
 }
 
@@ -91,13 +169,17 @@ export function parseCookieHeader(cookieHeader: string | null): Record<string, s
   return out;
 }
 
-export function buildSessionSetCookie(encoded: string, isHttps: boolean): string {
+export function buildSessionSetCookie(
+  encoded: string,
+  isHttps: boolean,
+  maxAgeSec = SESSION_MAX_AGE_SEC
+): string {
   const attrs = [
     `${sessionCookieName(isHttps)}=${encoded}`,
     "HttpOnly",
     "SameSite=Lax",
     "Path=/",
-    `Max-Age=${SESSION_MAX_AGE_SEC}`,
+    `Max-Age=${maxAgeSec}`,
   ];
   if (isHttps) attrs.push("Secure");
   return attrs.join("; ");
@@ -149,7 +231,17 @@ export async function readSessionCookie(
   if (!raw) return null;
   const secret = trimEnvValue(env.SESSION_SECRET);
   if (!secret) return null;
-  return decryptSessionPayload(raw, secret);
+  const payload = await decryptSessionPayload(raw, secret);
+  if (!payload) return null;
+  if (payload.role === "guest") {
+    const guestEnv = readTrimmedGuestEnv(env);
+    if (!guestEnv.accessCode) return null;
+    if (Date.now() >= payload.expiresAt) return null;
+    const expectedHash = await sha256Base64Url(guestEnv.accessCode);
+    const matches = await timingSafeEqualStrings(payload.codeHash, expectedHash);
+    if (!matches) return null;
+  }
+  return payload;
 }
 
 export function readOAuthStateCookie(request: Request): string | null {

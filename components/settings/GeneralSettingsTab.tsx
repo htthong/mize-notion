@@ -7,6 +7,7 @@ import {
   Clock,
   Download,
   Fingerprint,
+  LogOut,
   Maximize2,
   Minimize2,
   Monitor,
@@ -31,8 +32,11 @@ import {
   type NotificationPermissionState,
   type ViewportKind,
 } from "@/src/client";
+import { resetWorkspaceStores } from "@/store/resetWorkspaceStores";
 import { useNotifications } from "@/store/useNotifications";
 import { usePages } from "@/store/usePages";
+import { useTasks } from "@/store/useTasks";
+import { WebLogoutConfirmModal } from "./WebLogoutConfirmModal";
 
 export async function triggerTestReminderAction(
   delaySecs: number,
@@ -162,6 +166,11 @@ export function GeneralSettingsTab({
   const [resettingWebCache, setResettingWebCache] = useState(false);
   const [webCacheMsg, setWebCacheMsg] = useState<string | null>(null);
   const webBridge = getWebRuntimeBridge();
+  const isGuestWeb = webBridge?.getSnapshot().authMode === "guest";
+  const [guestLogoutOpen, setGuestLogoutOpen] = useState(false);
+  const [guestLogoutKeepCache, setGuestLogoutKeepCache] = useState(false);
+  const [guestLoggingOut, setGuestLoggingOut] = useState(false);
+  const [guestLogoutError, setGuestLogoutError] = useState<string | null>(null);
   const [testingNotif, setTestingNotif] = useState(false);
   const [notifMsg, setNotifMsg] = useState<string | null>(null);
 
@@ -587,7 +596,107 @@ export function GeneralSettingsTab({
         </div>
       )}
 
-      {caps.isWeb && webBridge && (
+      {caps.isWeb && webBridge && isGuestWeb && (
+        <div className="space-y-2.5 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
+          <span className="block text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
+            Chế độ Guest (Lưu trên trình duyệt)
+          </span>
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+            {webCacheStats
+              ? `${webCacheStats.fileCount} tệp cục bộ · ${
+                  webCacheStats.totalBytes >= 1024 * 1024
+                    ? `${(webCacheStats.totalBytes / (1024 * 1024)).toFixed(1)} MB`
+                    : `${Math.max(1, Math.round(webCacheStats.totalBytes / 1024))} KB`
+                } · Không đồng bộ GitHub`
+              : "Ghi chú, ảnh và lịch sử chat chỉ lưu cục bộ trên trình duyệt này (IndexedDB)."}
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              disabled={resettingWebCache}
+              onClick={async () => {
+                if (
+                  !window.confirm(
+                    "Xóa toàn bộ ghi chú, ảnh và lịch sử chat của phiên Guest trên trình duyệt này?"
+                  )
+                ) {
+                  return;
+                }
+                setResettingWebCache(true);
+                setWebCacheMsg(null);
+                try {
+                  resetWorkspaceStores();
+                  await webBridge.clearGuestData();
+                  const { evictPdfDocumentCache } = await import("@/lib/ai/pdf-renderer");
+                  evictPdfDocumentCache();
+                  await usePages.getState().refresh();
+                  await useTasks.getState().refresh();
+                  await refreshChatCacheStats();
+                  setWebCacheStats(await webBridge.getCacheStats());
+                  setWebCacheMsg("✓ Đã xóa toàn bộ dữ liệu Guest trên trình duyệt.");
+                } catch (err) {
+                  setWebCacheMsg(
+                    `⚠ ${err instanceof Error ? err.message : "Không thể xóa dữ liệu Guest."}`
+                  );
+                } finally {
+                  setResettingWebCache(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+            >
+              <Trash2 className="h-3 w-3" strokeWidth={1.75} />
+              {resettingWebCache ? "Đang xóa…" : "Xóa toàn bộ ghi chú Guest"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setGuestLogoutError(null);
+                setGuestLogoutKeepCache(false);
+                setGuestLogoutOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 dark:border-rose-500/30 dark:bg-white/[0.04] dark:text-rose-400 dark:hover:bg-rose-950/40"
+            >
+              <LogOut className="h-3 w-3" strokeWidth={1.75} />
+              Thoát chế độ Guest
+            </button>
+          </div>
+          {webCacheMsg && <p className="text-xs text-zinc-600 dark:text-zinc-300">{webCacheMsg}</p>}
+          {guestLogoutOpen && (
+            <WebLogoutConfirmModal
+              isGuest
+              summary={{ dirtyCount: 0, noSyncCount: 0 }}
+              busy={guestLoggingOut}
+              error={guestLogoutError}
+              keepLocalCache={guestLogoutKeepCache}
+              onToggleKeepLocalCache={setGuestLogoutKeepCache}
+              onSyncAndLogout={() => {}}
+              onCancel={() => setGuestLogoutOpen(false)}
+              onConfirmLogout={async () => {
+                setGuestLoggingOut(true);
+                setGuestLogoutError(null);
+                try {
+                  const res = await webBridge.logoutWithOptions({
+                    keepLocalCache: guestLogoutKeepCache,
+                  });
+                  if (!res.ok) {
+                    setGuestLogoutError(res.error || "Không thể thoát chế độ Guest.");
+                    return;
+                  }
+                  setGuestLogoutOpen(false);
+                } catch (err) {
+                  setGuestLogoutError(
+                    err instanceof Error ? err.message : "Không thể thoát chế độ Guest."
+                  );
+                } finally {
+                  setGuestLoggingOut(false);
+                }
+              }}
+            />
+          )}
+        </div>
+      )}
+
+      {caps.isWeb && webBridge && !isGuestWeb && (
         <div className="space-y-2 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
           <span className="block text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
             Bộ nhớ trình duyệt (Cache cục bộ)

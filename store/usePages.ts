@@ -18,6 +18,7 @@ interface PagesState {
   goBack: () => string | null;
   removeFromHistory: (id: string) => void;
   clearHistory: () => void;
+  reset: () => void;
 }
 
 export function hasValidBackHistory(
@@ -96,4 +97,15 @@ export const usePages = create<PagesState>()((set, get) => ({
     }),
   clearHistory: () =>
     set((state) => (state.history.length === 0 ? state : { history: [] })),
+  reset: () => {
+    refreshSeq += 1;
+    set({
+      pages: {},
+      trash: [],
+      currentId: null,
+      history: [],
+      loading: false,
+      error: null,
+    });
+  },
 }));

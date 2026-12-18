@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MizePagesEnv } from "../functions/api/_lib/cfTypes";
-import { decryptSessionPayload, encryptSessionPayload, signOAuthState } from "../functions/api/_lib/crypto";
+import {
+  decryptSessionPayload,
+  encryptSessionPayload,
+  signOAuthState,
+  type GithubSessionPayload,
+} from "../functions/api/_lib/crypto";
 import { SESSION_MAX_AGE_SEC } from "../functions/api/_lib/session";
 import { onRequestGet as authLogin } from "../functions/api/auth/login";
 import { onRequestGet as authCallback } from "../functions/api/auth/callback";
@@ -28,7 +33,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function makeSessionCookie(overrides: Partial<Parameters<typeof encryptSessionPayload>[0]> = {}) {
+async function makeSessionCookie(overrides: Partial<GithubSessionPayload> = {}) {
   const encoded = await encryptSessionPayload(
     {
       v: 1,

@@ -334,7 +334,14 @@ export function cancelRunEntry(sessionId: string): void {
   }
 }
 
+let runtimeGeneration = 0;
+
+export function getRuntimeGeneration(): number {
+  return runtimeGeneration;
+}
+
 export function resetRuntimeSingletons(): void {
+  runtimeGeneration += 1;
   Array.from(activeRuns.values()).forEach((entry) => {
     entry.abort?.();
   });
@@ -359,22 +366,26 @@ export function persistSessionMessages(
   }
 ): Promise<ChatSessionSummary | null> {
   const { sessionId, contextKey, messages, expectedEpoch } = params;
-  if (expectedEpoch !== undefined && getSessionEpoch(sessionId) !== expectedEpoch) {
+  const startGen = getRuntimeGeneration();
+  const isStale = () =>
+    getRuntimeGeneration() !== startGen ||
+    (expectedEpoch !== undefined && getSessionEpoch(sessionId) !== expectedEpoch);
+  if (isStale()) {
     return Promise.resolve(null);
   }
   return enqueuePersist(sessionId, async () => {
     try {
-      if (expectedEpoch !== undefined && getSessionEpoch(sessionId) !== expectedEpoch) {
+      if (isStale()) {
         return null;
       }
       const summary = await saveSessionMessages(sessionId, contextKey, messages);
-      if (expectedEpoch !== undefined && getSessionEpoch(sessionId) !== expectedEpoch) {
+      if (isStale()) {
         return summary;
       }
       callbacks.onPersisted(summary);
       return summary;
     } catch (e) {
-      if (expectedEpoch === undefined || getSessionEpoch(sessionId) === expectedEpoch) {
+      if (!isStale()) {
         callbacks.reportError(
           e instanceof Error ? e.message : "Không thể lưu lịch sử trò chuyện."
         );

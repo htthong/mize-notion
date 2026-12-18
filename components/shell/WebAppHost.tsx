@@ -7,6 +7,7 @@ import {
   type WebAuthSnapshot,
   type WebRuntimeBridge,
 } from "@/src/client";
+import { resetWorkspaceStores } from "@/store/resetWorkspaceStores";
 import { useSync } from "@/store/useSync";
 import { Shell } from "../Shell";
 import { shouldWarnBeforeUnload, WebAuthGate } from "./WebAuthGate";
@@ -125,6 +126,11 @@ export async function resolveMediaAuthRecoveryAction(
   }
 }
 
+export function buildWebShellSessionKey(snapshot: WebAuthSnapshot): string | null {
+  if (snapshot.status !== "ready") return null;
+  return `${snapshot.authMode ?? "github"}:${snapshot.selectedRepo}@${snapshot.selectedBranch}`;
+}
+
 export function WebAppHost() {
   const [bridge, setBridge] = useState<WebRuntimeBridge | null>(() => getWebRuntimeBridge());
   const [snapshot, setSnapshot] = useState<WebAuthSnapshot>(
@@ -134,19 +140,51 @@ export function WebAppHost() {
   const syncBusy = useSync((s) => s.busy);
   const dirtyCountRef = useRef(0);
   const syncingRef = useRef(false);
+  const lastReadySessionRef = useRef<string | null>(null);
   dirtyCountRef.current = syncState?.dirtyCount ?? 0;
   syncingRef.current = syncBusy || syncState?.status === "syncing";
 
   useEffect(() => {
     let active = true;
     let unsub: (() => void) | null = null;
+    const resetOnSessionBoundary = (next: WebAuthSnapshot) => {
+      const nextKey = buildWebShellSessionKey(next);
+      if (next.status === "unauthenticated") {
+        if (lastReadySessionRef.current !== null) {
+          lastReadySessionRef.current = null;
+          resetWorkspaceStores();
+          void import("@/lib/ai/pdf-renderer")
+            .then(({ evictPdfDocumentCache }) => evictPdfDocumentCache())
+            .catch(() => {
+              // PDF module may not be loaded yet; eviction is best-effort.
+            });
+        }
+        return;
+      }
+      if (nextKey !== null) {
+        if (lastReadySessionRef.current !== null && lastReadySessionRef.current !== nextKey) {
+          resetWorkspaceStores();
+          void import("@/lib/ai/pdf-renderer")
+            .then(({ evictPdfDocumentCache }) => evictPdfDocumentCache())
+            .catch(() => {
+              // PDF module may not be loaded yet; eviction is best-effort.
+            });
+        }
+        lastReadySessionRef.current = nextKey;
+      }
+    };
+
     void loadWebRuntime()
       .then(({ bridge: loaded }) => {
         if (!active) return;
+        const initial = loaded.getSnapshot();
+        resetOnSessionBoundary(initial);
         setBridge(loaded);
-        setSnapshot(loaded.getSnapshot());
+        setSnapshot(initial);
         unsub = loaded.subscribe((next) => {
-          if (active) setSnapshot(next);
+          if (!active) return;
+          resetOnSessionBoundary(next);
+          setSnapshot(next);
         });
       })
       .catch((err) => {
@@ -161,9 +199,9 @@ export function WebAppHost() {
     };
   }, []);
 
-  // Warn before closing tab if unsynced local drafts exist in IndexedDB
+  // Warn before closing tab if unsynced local drafts exist in IndexedDB (GitHub mode only)
   useEffect(() => {
-    if (snapshot.status !== "ready") return;
+    if (snapshot.status !== "ready" || snapshot.authMode === "guest") return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (shouldWarnBeforeUnload(dirtyCountRef.current, syncingRef.current || Boolean(bridge?.isSyncing()))) {
         e.preventDefault();
@@ -172,11 +210,11 @@ export function WebAppHost() {
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [snapshot.status, bridge]);
+  }, [snapshot.status, snapshot.authMode, bridge]);
 
-  // Recover private /api/media/* <img> loads only when token expiry is confirmed
+  // Recover private /api/media/* <img> loads only when token expiry is confirmed (GitHub mode only)
   useEffect(() => {
-    if (snapshot.status !== "ready" || !bridge) return;
+    if (snapshot.status !== "ready" || snapshot.authMode === "guest" || !bridge) return;
     let disposed = false;
     const retriedAtRev = new WeakMap<object, number>();
     let recoveryEpoch = 0;
@@ -272,7 +310,7 @@ export function WebAppHost() {
       window.removeEventListener("online", onOnlineOrVisible);
       document.removeEventListener("visibilitychange", onOnlineOrVisible);
     };
-  }, [snapshot.status, bridge]);
+  }, [snapshot.status, snapshot.authMode, bridge]);
 
   if (snapshot.status !== "ready") {
     return (
@@ -285,6 +323,7 @@ export function WebAppHost() {
             window.location.assign("/api/auth/login");
           }
         }}
+        onGuestLogin={bridge ? (code) => bridge.loginAsGuest(code) : undefined}
         onSelectRepo={async (repo, branch) => {
           await bridge?.selectRepo(repo, branch);
         }}
@@ -292,5 +331,6 @@ export function WebAppHost() {
     );
   }
 
-  return <Shell />;
+  const shellSessionKey = buildWebShellSessionKey(snapshot) ?? "default";
+  return <Shell key={shellSessionKey} />;
 }

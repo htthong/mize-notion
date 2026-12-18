@@ -244,6 +244,9 @@ export async function executeWebTool(
           title,
           renameFolder,
         });
+        if (renameFolder) {
+          await ctx.media.hydrateLocalObjectUrls();
+        }
         return {
           result: {
             ...meta,
@@ -301,7 +304,9 @@ export async function executeWebTool(
         return { result: await ctx.store.deletePage(id, false) };
       }
       case "restorePage": {
-        return { result: await ctx.store.restorePage(asStr(args.id)) };
+        const meta = await ctx.store.restorePage(asStr(args.id));
+        await ctx.media.hydrateLocalObjectUrls();
+        return { result: meta };
       }
       case "listTemplates": {
         const includeBody = asBool(args.includeBody);

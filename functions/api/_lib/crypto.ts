@@ -5,8 +5,9 @@ const HKDF_SALT = new TextEncoder().encode("mize-notion-cloudflare-web-v1");
 const IV_BYTES = 12;
 const DEFAULT_STATE_TTL_MS = 10 * 60 * 1000;
 
-export interface EncryptedSessionPayload {
+export interface GithubSessionPayload {
   v: 1;
+  role?: "github";
   login: string;
   name?: string;
   avatarUrl?: string;
@@ -15,6 +16,18 @@ export interface EncryptedSessionPayload {
   expiresAt?: number;
   issuedAt: number;
 }
+
+export interface GuestSessionPayload {
+  v: 1;
+  role: "guest";
+  login: "guest";
+  name: "Guest";
+  codeHash: string;
+  issuedAt: number;
+  expiresAt: number;
+}
+
+export type EncryptedSessionPayload = GithubSessionPayload | GuestSessionPayload;
 
 export function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = "";
@@ -46,6 +59,20 @@ export function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
     diff |= a[i] ^ b[i];
   }
   return diff === 0;
+}
+
+export async function sha256Bytes(input: string): Promise<Uint8Array> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return new Uint8Array(digest);
+}
+
+export async function sha256Base64Url(input: string): Promise<string> {
+  return bytesToBase64Url(await sha256Bytes(input));
+}
+
+export async function timingSafeEqualStrings(a: string, b: string): Promise<boolean> {
+  const [hashA, hashB] = await Promise.all([sha256Bytes(a), sha256Bytes(b)]);
+  return timingSafeEqualBytes(hashA, hashB);
 }
 
 export function randomBase64Url(byteLength = 16): string {
@@ -121,18 +148,42 @@ export async function decryptSessionPayload(
       key,
       ciphertext
     );
-    const parsed = JSON.parse(new TextDecoder().decode(plainBuffer)) as Partial<EncryptedSessionPayload>;
+    const parsed = JSON.parse(new TextDecoder().decode(plainBuffer)) as Record<string, unknown>;
+    if (parsed.v !== 1 || typeof parsed.issuedAt !== "number" || !Number.isFinite(parsed.issuedAt)) {
+      return null;
+    }
+    if (parsed.role === "guest") {
+      if (
+        parsed.login !== "guest" ||
+        typeof parsed.codeHash !== "string" ||
+        !parsed.codeHash.trim() ||
+        typeof parsed.expiresAt !== "number" ||
+        !Number.isFinite(parsed.expiresAt) ||
+        "accessToken" in parsed ||
+        "refreshToken" in parsed
+      ) {
+        return null;
+      }
+      return {
+        v: 1,
+        role: "guest",
+        login: "guest",
+        name: "Guest",
+        codeHash: parsed.codeHash,
+        issuedAt: parsed.issuedAt,
+        expiresAt: parsed.expiresAt,
+      };
+    }
     if (
-      parsed.v !== 1 ||
+      (parsed.role !== undefined && parsed.role !== "github") ||
       typeof parsed.login !== "string" ||
       !parsed.login.trim() ||
       typeof parsed.accessToken !== "string" ||
-      !parsed.accessToken.trim() ||
-      typeof parsed.issuedAt !== "number"
+      !parsed.accessToken.trim()
     ) {
       return null;
     }
-    return parsed as EncryptedSessionPayload;
+    return parsed as unknown as GithubSessionPayload;
   } catch {
     return null;
   }

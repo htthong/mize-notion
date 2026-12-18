@@ -68,6 +68,12 @@ function hasUnsafePathSegments(rawUrl: string): boolean {
   return false;
 }
 
+export function isOpencodeHostname(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/\.$/, "");
+  if (!host || host.startsWith(".")) return false;
+  return host === "opencode.ai" || host.endsWith(".opencode.ai");
+}
+
 export function validateAiProxyTargetUrl(
   rawUrl: string
 ): { ok: true; url: URL } | { ok: false; reason: string } {
