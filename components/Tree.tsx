@@ -11,13 +11,14 @@ import {
   RefreshCw,
   Search,
   Sun,
+  UserRound,
   X,
 } from "lucide-react";
 import { usePages } from "@/store/usePages";
 import { isSyncConfiguredForHistory, useSync } from "@/store/useSync";
 import { useTasks } from "@/store/useTasks";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
-import { getMizeClient, getPlatformCapabilities } from "@/src/client";
+import { getMizeClient, getPlatformCapabilities, getWebRuntimeBridge } from "@/src/client";
 import {
   canReparent,
   orphanRegularPages,
@@ -442,8 +443,13 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
   const blockedBySecrets = syncState?.status === "blockedSecrets" || secretWarningsCount > 0;
   const syncOffline = syncState?.status === "offline";
   const syncErrored = syncState?.status === "error";
+  const isGuestWeb = getWebRuntimeBridge()?.getSnapshot().authMode === "guest";
   const dirtyCount = syncState?.dirtyCount ?? 0;
   const handleMobileSyncClick = () => {
+    if (isGuestWeb) {
+      window.dispatchEvent(new CustomEvent("mize:open-settings", { detail: { tab: "general" } }));
+      return;
+    }
     if (!syncConfigured) {
       window.dispatchEvent(new CustomEvent("mize:open-settings", { detail: { tab: "github" } }));
       return;
@@ -478,7 +484,9 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
                 : "border-zinc-200/80 bg-white text-zinc-700 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200"
           }`}
         >
-          {syncBusy ? (
+          {isGuestWeb ? (
+            <UserRound className="h-3.5 w-3.5 shrink-0 text-zinc-500 dark:text-zinc-400" />
+          ) : syncBusy ? (
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-zinc-500" />
           ) : conflictsCount > 0 || blockedBySecrets ? (
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
@@ -490,21 +498,23 @@ export function Tree({ onSelect, onNavigateView, onOpenTemplatePicker }: TreePro
             <Cloud className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
           )}
           <span className="truncate">
-            {syncBusy
-              ? "Đang đồng bộ…"
-              : conflictsCount > 0
-                ? `Xung đột (${conflictsCount})`
-                : blockedBySecrets
-                  ? `Cảnh báo bí mật (${secretWarningsCount || 1})`
-                  : syncErrored
-                    ? "Lỗi sync"
-                    : syncOffline
-                      ? "Ngoại tuyến"
-                      : !syncConfigured
-                        ? "Chưa bật GitHub Sync"
-                        : dirtyCount > 0
-                          ? `Chờ đồng bộ (${dirtyCount})`
-                          : "Đã đồng bộ GitHub"}
+            {isGuestWeb
+              ? "Chế độ Guest · Lưu trên trình duyệt"
+              : syncBusy
+                ? "Đang đồng bộ…"
+                : conflictsCount > 0
+                  ? `Xung đột (${conflictsCount})`
+                  : blockedBySecrets
+                    ? `Cảnh báo bí mật (${secretWarningsCount || 1})`
+                    : syncErrored
+                      ? "Lỗi sync"
+                      : syncOffline
+                        ? "Ngoại tuyến"
+                        : !syncConfigured
+                          ? "Chưa bật GitHub Sync"
+                          : dirtyCount > 0
+                            ? `Chờ đồng bộ (${dirtyCount})`
+                            : "Đã đồng bộ GitHub"}
           </span>
         </button>
         <button

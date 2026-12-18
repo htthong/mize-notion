@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { RefreshCw, Sparkles } from "lucide-react";
-import { getMizeClient, getPlatformCapabilities } from "@/src/client";
+import { RefreshCw, ShieldCheck, Sparkles } from "lucide-react";
+import { isOpencodeBaseUrl } from "@/lib/ai/opencode-url";
+import { getMizeClient, getPlatformCapabilities, getWebRuntimeBridge } from "@/src/client";
 
 const AI_PRESETS = [
   { label: "OpenAI", baseUrl: "", model: "gpt-4o-mini" },
@@ -44,6 +45,11 @@ export function AiSettingsTab({
   const [loadingModels, setLoadingModels] = useState(false);
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [modelsMsg, setModelsMsg] = useState<string | null>(null);
+  const webSnap = getWebRuntimeBridge()?.getSnapshot() ?? null;
+  const isGuest = webSnap?.authMode === "guest";
+  const guestAiConfigured = Boolean(isGuest && webSnap?.guestAi?.configured);
+  const onOpenCodeUrl = isOpencodeBaseUrl(baseUrl);
+  const usingServerOpenCodeKey = guestAiConfigured && onOpenCodeUrl && !keyConfigured;
 
   async function loadModelsList() {
     setLoadingModels(true);
@@ -155,10 +161,38 @@ export function AiSettingsTab({
         {modelsMsg && <span className="text-xs text-zinc-500 dark:text-zinc-400">{modelsMsg}</span>}
       </div>
 
+      {usingServerOpenCodeKey && !apiKey.trim() && (
+        <div className="flex items-start gap-2 rounded-lg border border-zinc-200/90 bg-[#f7f7f5] px-2.5 py-2 text-[11.5px] leading-relaxed text-zinc-600 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-300">
+          <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-700 dark:text-zinc-200" strokeWidth={1.75} />
+          <span>
+            Đang dùng OpenCode API key do máy chủ cung cấp (ẩn — không hiển thị trên trình duyệt). Bạn có thể tự do chọn mọi model OpenCode hoặc nhập key riêng bên dưới để ghi đè.
+          </span>
+        </div>
+      )}
+
+      {guestAiConfigured && onOpenCodeUrl && keyConfigured && (
+        <p className="rounded-lg border border-amber-200/80 bg-amber-50/70 px-2.5 py-2 text-[11.5px] leading-relaxed text-amber-900 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-200">
+          Bạn đang dùng API key riêng lưu trên trình duyệt để ghi đè key OpenCode của máy chủ. Bấm “Xóa key” để quay lại dùng key máy chủ.
+        </p>
+      )}
+
+      {guestAiConfigured && !onOpenCodeUrl && !keyConfigured && (
+        <p className="rounded-lg border border-amber-200/80 bg-amber-50/70 px-2.5 py-2 text-[11.5px] leading-relaxed text-amber-900 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-200">
+          Provider ngoài OpenCode cần bạn tự nhập API key riêng (BYOK), hoặc chọn lại preset OpenCode Go / OpenCode Zen để dùng key máy chủ.
+        </p>
+      )}
+
       <label className="flex flex-col gap-1">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs text-zinc-500 dark:text-zinc-400">
-            API key {keyConfigured ? "(đã lưu — để trống để giữ nguyên)" : "(chưa có)"}
+            API key{" "}
+            {keyConfigured
+              ? getPlatformCapabilities().isWeb
+                ? "(đã lưu trên trình duyệt — để trống để giữ nguyên)"
+                : "(đã lưu — để trống để giữ nguyên)"
+              : usingServerOpenCodeKey
+                ? "(tùy chọn — đang dùng key máy chủ OpenCode)"
+                : "(chưa có)"}
           </span>
           {keyConfigured && (
             <button
@@ -175,7 +209,13 @@ export function AiSettingsTab({
           type="password"
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
-          placeholder={keyConfigured ? "••••••••" : "sk-…"}
+          placeholder={
+            keyConfigured
+              ? "••••••••"
+              : usingServerOpenCodeKey
+                ? "Để trống để dùng key máy chủ OpenCode"
+                : "sk-…"
+          }
           autoComplete="off"
           className={inputCls}
         />
@@ -183,7 +223,11 @@ export function AiSettingsTab({
 
       {getPlatformCapabilities().isWeb && (
         <p className="rounded-lg border border-zinc-200/80 bg-[#f7f7f5]/80 px-2.5 py-2 text-[11.5px] leading-relaxed text-zinc-500 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-400">
-          API key chỉ lưu trên trình duyệt này (BYOK), không lưu trên máy chủ Cloudflare và sẽ tự xóa khi bạn đăng xuất.
+          {guestAiConfigured
+            ? "Key OpenCode mặc định được giữ ẩn ở máy chủ Cloudflare; nếu bạn nhập thêm key riêng (BYOK), key đó chỉ lưu cục bộ trên trình duyệt này và tự xóa khi thoát Guest."
+            : isGuest
+              ? "Chế độ Guest chưa cấu hình key máy chủ — bạn có thể tự nhập API key riêng (BYOK), key chỉ lưu cục bộ trên trình duyệt này và tự xóa khi thoát Guest."
+              : "API key chỉ lưu trên trình duyệt này (BYOK), không lưu trên máy chủ Cloudflare và sẽ tự xóa khi bạn đăng xuất."}
         </p>
       )}
     </div>

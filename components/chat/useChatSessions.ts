@@ -145,8 +145,10 @@ export function useChatSessions({
   const undone = useMemo(() => new Set(Object.keys(undoneToolCallIds)), [undoneToolCallIds]);
   const revertBackup = useChatRuntime((s) => s.revertBackups[activeSessionId] ?? null);
   const summaryRevision = useChatRuntime((s) => s.summaryRevision);
+  const resetEpoch = useChatRuntime((s) => s.resetEpoch);
   const lastRuntimeError = useChatRuntime((s) => s.lastRuntimeError);
   const seenSummaryRevRef = useRef(useChatRuntime.getState().summaryRevision);
+  const seenResetEpochRef = useRef(resetEpoch);
 
   const messages = runtimeSession?.messages ?? EMPTY_MESSAGES;
   const input = runtimeSession?.input ?? "";
@@ -347,6 +349,31 @@ export function useChatSessions({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (resetEpoch === seenResetEpochRef.current) return;
+    seenResetEpochRef.current = resetEpoch;
+    loadSeqRef.current += 1;
+    refreshSeqRef.current += 1;
+    isLoadingSessionRef.current = false;
+    setLoadingSession(false);
+    setLoadingSessions(false);
+    seenSummaryRevRef.current = useChatRuntime.getState().summaryRevision;
+    setSessions([]);
+    setPendingFiles([]);
+    setPendingQuote(null);
+    setPendingRevert(null);
+    setLoadErrorSession(null);
+    setOpError(null);
+    const ctxKey = curKeyRef.current;
+    const freshId = createSessionId(ctxKey);
+    useChatRuntime.getState().ensureSession(freshId, ctxKey, {
+      hydrated: true,
+      messages: [],
+      input: "",
+    });
+    setActiveSession(freshId, ctxKey, true);
+  }, [resetEpoch]);
 
   useEffect(() => {
     if (summaryRevision <= seenSummaryRevRef.current) return;

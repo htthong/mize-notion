@@ -8,6 +8,7 @@ import {
   bumpSessionEpoch,
   cancelRunEntry,
   deletePersistedSession,
+  getRuntimeGeneration,
   getSessionEpoch,
   hasActiveAiStreams,
   isRunningStatus,
@@ -60,6 +61,7 @@ interface ChatRuntimeState {
   revertBackups: Record<string, RevertBackup>;
   summaryRevision: number;
   summaryChanges: Record<string, SummaryChangeEntry>;
+  resetEpoch: number;
   lastRuntimeError: ChatRuntimeError | null;
 
   setActiveSession: (sessionId: string, contextKey: string) => void;
@@ -109,6 +111,7 @@ interface ChatRuntimeState {
   deleteSessionRuntime: (sessionId: string) => Promise<void>;
   clearRuntimeError: () => void;
   clearSessionError: (sessionId: string) => void;
+  resetRuntime: () => void;
   resetRuntimeForTests: () => void;
 }
 
@@ -184,6 +187,7 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
     revertBackups: {},
     summaryRevision: 0,
     summaryChanges: {},
+    resetEpoch: 0,
     lastRuntimeError: null,
 
     setActiveSession: (sessionId, contextKey) => {
@@ -285,7 +289,9 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
     },
 
     sendMessage: async ({ sessionId, contextKey, content, body, experimental_attachments }) => {
+      const startGen = getRuntimeGeneration();
       await (activeLiveChains.get(sessionId) ?? Promise.resolve());
+      if (getRuntimeGeneration() !== startGen) return;
       const epoch = bumpSessionEpoch(sessionId);
       const userMsg: ChatUiMessage = {
         id: makeId("usr"),
@@ -500,6 +506,7 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
     },
 
     deleteSessionRuntime: async (sessionId) => {
+      const startGen = getRuntimeGeneration();
       bumpSessionEpoch(sessionId);
       bumpMutationEpoch(sessionId);
       cancelRunEntry(sessionId);
@@ -507,6 +514,7 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
         isRunningStatus(cur.status) ? { ...cur, status: "ready", lastTouchedAt: Date.now() } : null
       );
       await deletePersistedSession(sessionId);
+      if (getRuntimeGeneration() !== startGen) return;
       set((state) => ({
         ...stripSessionFromState(state, sessionId),
         ...recordSummaryChange(state, sessionId, null),
@@ -532,9 +540,9 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
       });
     },
 
-    resetRuntimeForTests: () => {
+    resetRuntime: () => {
       resetRuntimeSingletons();
-      set({
+      set((state) => ({
         sessions: {},
         activeSession: null,
         contextMode: "follow",
@@ -542,10 +550,15 @@ export const useChatRuntime = create<ChatRuntimeState>()((set, get) => {
         undoneToolCallIds: {},
         proposalDecisions: {},
         revertBackups: {},
-        summaryRevision: 0,
+        summaryRevision: state.summaryRevision,
         summaryChanges: {},
+        resetEpoch: state.resetEpoch + 1,
         lastRuntimeError: null,
-      });
+      }));
+    },
+
+    resetRuntimeForTests: () => {
+      get().resetRuntime();
     },
   };
 });

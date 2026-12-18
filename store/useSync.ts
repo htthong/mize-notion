@@ -30,7 +30,10 @@ interface SyncStore {
   closeSecretWarnings: () => void;
   openPageHistory: (pageId: string) => void;
   closePageHistory: () => void;
+  reset: () => void;
 }
+
+let syncGen = 0;
 
 function isTransientOrFailedStatus(status: SyncState["status"]): boolean {
   return status === "syncing" || status === "error" || status === "offline";
@@ -111,14 +114,17 @@ export const useSync = create<SyncStore>((set) => ({
   refresh: async () => {
     const fn = getMizeClient().getSyncState;
     if (!fn) return;
+    const gen = syncGen;
     try {
       const next = await fn();
+      if (gen !== syncGen) return;
       applyNextSyncState(set, next, {
         busy: next.status === "syncing",
         openConflictModal: false,
         openSecretModal: false,
       });
     } catch (e) {
+      if (gen !== syncGen) return;
       set({ error: formatSyncError(e, "Không đọc được trạng thái sync") });
     }
   },
@@ -133,15 +139,18 @@ export const useSync = create<SyncStore>((set) => ({
   syncNow: async (allowSecrets = false) => {
     const fn = getMizeClient().syncNow;
     if (!fn) return;
+    const gen = syncGen;
     set({ busy: true, error: null });
     try {
       const next = await fn(allowSecrets);
+      if (gen !== syncGen) return;
       applyNextSyncState(set, next, {
         busy: false,
         openConflictModal: true,
         openSecretModal: true,
       });
     } catch (e) {
+      if (gen !== syncGen) return;
       set({
         busy: false,
         error: formatSyncError(e, "Đồng bộ thất bại"),
@@ -152,9 +161,11 @@ export const useSync = create<SyncStore>((set) => ({
   resolveConflict: async (path, resolution) => {
     const fn = getMizeClient().resolveSyncConflict;
     if (!fn) return;
+    const gen = syncGen;
     set({ busy: true, error: null });
     try {
       const next = await fn(path, resolution);
+      if (gen !== syncGen) return;
       applyNextSyncState(set, next, {
         busy: false,
         openConflictModal: true,
@@ -164,11 +175,26 @@ export const useSync = create<SyncStore>((set) => ({
         await usePages.getState().refresh();
       }
     } catch (e) {
+      if (gen !== syncGen) return;
       set({
         busy: false,
         error: formatSyncError(e, "Không xử lý được xung đột"),
       });
     }
+  },
+
+  reset: () => {
+    syncGen += 1;
+    set({
+      state: null,
+      busy: false,
+      conflictModalOpen: false,
+      secretModalOpen: false,
+      historyPageId: null,
+      closeBlocked: false,
+      closeBlockedReason: null,
+      error: null,
+    });
   },
 
   setCloseBlocked: (blocked, reason = null) =>

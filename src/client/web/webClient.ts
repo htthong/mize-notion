@@ -1,21 +1,31 @@
+import { isOpencodeBaseUrl } from "@/lib/ai/opencode-url";
 import type {
   DocumentRenderRequest,
   DocumentRenderResponse,
   GithubRepoSummary,
   MizeClient,
   SettingsPatch,
+  SyncState,
 } from "@/src/client/MizeClient";
 import type { WebAuthSnapshot, WebRuntimeBridge } from "@/src/client";
 import { listWebAiModels } from "./ai/aiProxyClient";
 import { startWebAiChat } from "./ai/chatRunner";
 import { extractWebDocument } from "./ai/docExtract";
-import { createWebAuthCoordinator } from "./auth";
+import { createWebAuthCoordinator, type WebAuthMeResponse } from "./auth";
 import { createWebMediaManager, type RepoRef } from "./media";
 import { createIndexedDbKVStore, type WebKVStore } from "./storage/idb";
 import { createWebSettingsStore, type StorageLike } from "./storage/settingsStore";
 import { createWorkspaceStore } from "./storage/workspaceStore";
 import { createGithubProxyApi } from "./sync/githubProxyApi";
 import { createWebSyncEngine } from "./sync/syncEngine";
+
+const GUEST_REPO_KEY = "guest@local";
+const GUEST_DISABLED_SYNC_STATE: SyncState = {
+  status: "unconfigured",
+  branch: "",
+  dirtyCount: 0,
+  conflicts: [],
+};
 
 function parseRepoRef(repoFullName: string, branch: string): RepoRef | null {
   const parts = repoFullName.trim().split("/").filter(Boolean);
@@ -61,12 +71,27 @@ export function createWebClientBundle(opts: {
   const listeners = new Set<(snap: WebAuthSnapshot) => void>();
   let snapshot: WebAuthSnapshot = {
     status: "loading",
+    authMode: null,
+    guestEnabled: false,
+    guestAi: null,
     user: null,
     repos: [],
     selectedRepo: initialSyncCfg.repo,
     selectedBranch: initialSyncCfg.branch,
     authError: readAuthErrorFromUrl(),
   };
+
+  function isGuestMode(): boolean {
+    return snapshot.authMode === "guest";
+  }
+
+  function usesGuestServerOpenCodeKey(): boolean {
+    return (
+      isGuestMode() &&
+      Boolean(snapshot.guestAi?.configured) &&
+      isOpencodeBaseUrl(settings.getAiConfig().baseUrl)
+    );
+  }
 
   function updateSnapshot(patch: Partial<WebAuthSnapshot>) {
     snapshot = { ...snapshot, ...patch };
@@ -77,6 +102,7 @@ export function createWebClientBundle(opts: {
 
   const auth = createWebAuthCoordinator({
     fetchImpl: opts.fetchImpl,
+    ...(opts.storage !== undefined ? { storage: opts.storage } : {}),
     onSessionExpired: () => {
       updateSnapshot({ status: "session_expired" });
     },
@@ -114,15 +140,39 @@ export function createWebClientBundle(opts: {
     });
   }
 
+  async function activateGuestSession(me: WebAuthMeResponse): Promise<WebAuthSnapshot> {
+    media.revokeAllObjectUrls();
+    settings.setMode("guest", me.guestAi ?? null);
+    store.setRepoKey(GUEST_REPO_KEY);
+    await store.listPages();
+    await media.hydrateLocalObjectUrls();
+    updateSnapshot({
+      status: "ready",
+      authMode: "guest",
+      guestEnabled: me.guestEnabled ?? true,
+      guestAi: me.guestAi ?? null,
+      user: me.user ?? { login: "guest", name: "Guest" },
+      repos: [],
+      selectedRepo: "",
+      selectedBranch: "",
+      appInstallUrl: undefined,
+      authError: null,
+    });
+    return snapshot;
+  }
+
   async function selectRepo(repo: string, branch?: string): Promise<void> {
     const cleanRepo = repo.trim();
     const cleanBranch = branch?.trim() || snapshot.selectedBranch || "main";
     if (!cleanRepo) return;
     media.revokeAllObjectUrls();
+    settings.setMode("github");
     settings.setSelectedRepo(cleanRepo, cleanBranch);
     store.setRepoKey(`${cleanRepo}@${cleanBranch}`);
     await store.listPages();
     updateSnapshot({
+      authMode: "github",
+      guestAi: null,
       selectedRepo: cleanRepo,
       selectedBranch: cleanBranch,
       status: "ready",
@@ -134,9 +184,13 @@ export function createWebClientBundle(opts: {
     updateSnapshot({ status: "loading" });
     try {
       const me = await auth.checkAuth();
+      const guestEnabled = Boolean(me.guestEnabled);
       if (me.expired) {
         updateSnapshot({
           status: "session_expired",
+          authMode: me.authMode ?? snapshot.authMode ?? null,
+          guestEnabled,
+          guestAi: me.authMode === "guest" ? (me.guestAi ?? null) : null,
           user: me.user ?? snapshot.user,
           appInstallUrl: me.appInstallUrl,
         });
@@ -144,11 +198,15 @@ export function createWebClientBundle(opts: {
       }
       if (!me.authenticated || !me.user) {
         // Offline / 5xx with existing local cached repo -> allow offline access to cached notes
+        settings.setMode("github");
         const cachedCfg = settings.getSyncConfig();
         if (me.networkError && cachedCfg.repo) {
           const cachedIndex = await store.listPages();
           if (cachedIndex.pages.length > 0 || cachedIndex.trash.length > 0) {
             updateSnapshot({
+              authMode: "github",
+              guestEnabled,
+              guestAi: null,
               selectedRepo: cachedCfg.repo,
               selectedBranch: cachedCfg.branch,
               status: "ready",
@@ -158,12 +216,20 @@ export function createWebClientBundle(opts: {
         }
         updateSnapshot({
           status: "unauthenticated",
+          authMode: null,
+          guestEnabled,
+          guestAi: null,
           user: null,
           appInstallUrl: me.appInstallUrl,
         });
         return snapshot;
       }
 
+      if (me.authMode === "guest") {
+        return activateGuestSession(me);
+      }
+
+      settings.setMode("github");
       const defaultBranch = me.defaultBranch || "main";
       let repos: GithubRepoSummary[] = [];
       try {
@@ -187,6 +253,9 @@ export function createWebClientBundle(opts: {
         defaultBranch;
 
       updateSnapshot({
+        authMode: "github",
+        guestEnabled,
+        guestAi: null,
         user: me.user,
         repos,
         appInstallUrl: me.appInstallUrl,
@@ -202,7 +271,7 @@ export function createWebClientBundle(opts: {
       }
       return snapshot;
     } catch {
-      updateSnapshot({ status: "unauthenticated", user: null });
+      updateSnapshot({ status: "unauthenticated", authMode: null, guestAi: null, user: null });
       return snapshot;
     }
   }
@@ -214,9 +283,21 @@ export function createWebClientBundle(opts: {
     listPages: (q) => store.listPages(q),
     createPage: (title, parentId) => store.createPage(title, parentId),
     getPage: (id) => store.getPage(id),
-    updatePage: (id, patch) => store.updatePage(id, patch),
+    updatePage: async (id, patch) => {
+      const meta = await store.updatePage(id, patch);
+      if (patch.renameFolder && isGuestMode()) {
+        await media.hydrateLocalObjectUrls();
+      }
+      return meta;
+    },
     deletePage: (id, permanent) => store.deletePage(id, permanent),
-    restorePage: (id) => store.restorePage(id),
+    restorePage: async (id) => {
+      const meta = await store.restorePage(id);
+      if (isGuestMode()) {
+        await media.hydrateLocalObjectUrls();
+      }
+      return meta;
+    },
     rebuildIndex: () => store.rebuildIndex(),
     searchContent: (q) => store.searchContent(q),
     listTemplates: () => store.listTemplates(),
@@ -239,9 +320,11 @@ export function createWebClientBundle(opts: {
     saveSettings: async (patch: SettingsPatch) => {
       const prev = settings.getSyncConfig();
       const updated = await settings.saveSettings(patch);
-      const next = settings.getSyncConfig();
-      if (next.repo && (next.repo !== prev.repo || next.branch !== prev.branch)) {
-        await selectRepo(next.repo, next.branch);
+      if (!isGuestMode()) {
+        const next = settings.getSyncConfig();
+        if (next.repo && (next.repo !== prev.repo || next.branch !== prev.branch)) {
+          await selectRepo(next.repo, next.branch);
+        }
       }
       return updated;
     },
@@ -255,8 +338,8 @@ export function createWebClientBundle(opts: {
       }
     },
 
-    // AI (BYOK)
-    hasAiKey: async () => Boolean(settings.getAiConfig().apiKey.trim()),
+    // AI (BYOK + server-managed OpenCode in Guest mode)
+    hasAiKey: async () => Boolean(settings.getAiConfig().apiKey.trim()) || usesGuestServerOpenCodeKey(),
     listModels: (input) => {
       const cur = settings.getAiConfig();
       return listWebAiModels((u, i) => auth.fetchAuthenticated(u, i), {
@@ -271,6 +354,7 @@ export function createWebClientBundle(opts: {
         media,
         settings,
         fetchAuth: (u, i) => auth.fetchAuthenticated(u, i),
+        allowEmptyApiKey: () => usesGuestServerOpenCodeKey(),
         requestPdfRender,
       }),
     loadChatHistory: (pageId) => store.loadChatHistory(pageId),
@@ -294,22 +378,34 @@ export function createWebClientBundle(opts: {
     },
 
     // Sync
-    getSyncState: () => syncEngine.getSyncState(),
-    syncNow: (allowSecrets, forceMedia) => syncEngine.syncNow(allowSecrets, forceMedia),
+    getSyncState: () =>
+      isGuestMode() ? Promise.resolve(GUEST_DISABLED_SYNC_STATE) : syncEngine.getSyncState(),
+    syncNow: (allowSecrets, forceMedia) =>
+      isGuestMode()
+        ? Promise.resolve(GUEST_DISABLED_SYNC_STATE)
+        : syncEngine.syncNow(allowSecrets, forceMedia),
     syncOnFocus: async () => {
+      if (isGuestMode()) return null;
       const now = Date.now();
       if (now - lastFocusSyncAt < 30_000) return null;
       lastFocusSyncAt = now;
       return syncEngine.syncNow();
     },
-    resolveSyncConflict: (path, resolution) => syncEngine.resolveSyncConflict(path, resolution),
+    resolveSyncConflict: (path, resolution) =>
+      isGuestMode()
+        ? Promise.resolve(GUEST_DISABLED_SYNC_STATE)
+        : syncEngine.resolveSyncConflict(path, resolution),
     getConflictDiff: (path) => syncEngine.getConflictDiff(path),
-    listPageVersions: (pageId, limit) => syncEngine.listPageVersions(pageId, limit),
+    listPageVersions: (pageId, limit) =>
+      isGuestMode() ? Promise.resolve([]) : syncEngine.listPageVersions(pageId, limit),
     getPageVersionDiff: (pageId, commitSha) => syncEngine.getPageVersionDiff(pageId, commitSha),
     restorePageVersion: (pageId, commitSha) => syncEngine.restorePageVersion(pageId, commitSha),
-    listGithubRepos: () => githubApi.listAccessibleRepos(auth.getAuthMeta()?.defaultRepo),
+    listGithubRepos: () =>
+      isGuestMode()
+        ? Promise.resolve([])
+        : githubApi.listAccessibleRepos(auth.getAuthMeta()?.defaultRepo),
     verifyGithubRepo: (repo, branch) => githubApi.verifyRepo(repo, branch),
-    getGithubUser: async () => auth.getLastKnownUser(),
+    getGithubUser: async () => (isGuestMode() ? null : auth.getLastKnownUser()),
     logoutGithub: async () => {
       await bridge.logoutWithOptions({ keepLocalCache: false });
     },
@@ -342,8 +438,22 @@ export function createWebClientBundle(opts: {
       };
     },
     startLogin: () => auth.startLogin(),
+    async loginAsGuest(code: string) {
+      const res = await auth.loginAsGuest(code);
+      if (!res.ok) {
+        if (res.code === "GUEST_DISABLED") {
+          updateSnapshot({ guestEnabled: false });
+        }
+        return { ok: false, error: res.error };
+      }
+      await activateGuestSession(res.data);
+      return { ok: true };
+    },
     selectRepo,
     async getLogoutSummary() {
+      if (isGuestMode()) {
+        return { dirtyCount: 0, noSyncCount: 0 };
+      }
       const [dirtyCount, noSyncCount] = await Promise.all([
         syncEngine.getDirtyCount(),
         store.countNoSyncPages(),
@@ -351,7 +461,8 @@ export function createWebClientBundle(opts: {
       return { dirtyCount, noSyncCount };
     },
     async logoutWithOptions({ syncFirst, keepLocalCache }) {
-      if (syncFirst) {
+      const guestSession = isGuestMode();
+      if (syncFirst && !guestSession) {
         const res = await syncEngine.syncNow();
         if (
           res.status === "conflict" ||
@@ -374,8 +485,13 @@ export function createWebClientBundle(opts: {
         keepLocalCache,
         wipeLocalData: async () => {
           media.revokeAllObjectUrls();
-          await kv.clearAll();
-          settings.clearAllWebSettings();
+          if (guestSession) {
+            await store.clearRepoData();
+            settings.clearGuestSettings();
+          } else {
+            await kv.clearAll();
+            settings.clearAllWebSettings();
+          }
         },
       });
       if (!logoutRes.serverCleared) {
@@ -385,10 +501,21 @@ export function createWebClientBundle(opts: {
             "Đã xóa dữ liệu cục bộ trên trình duyệt, nhưng không liên hệ được máy chủ để hủy cookie phiên (đang offline). Hãy thử đăng xuất lại khi có mạng.",
         };
       }
-      updateSnapshot({ status: "unauthenticated", user: null, authError: null });
+      settings.setMode("github");
+      updateSnapshot({
+        status: "unauthenticated",
+        authMode: null,
+        guestAi: null,
+        user: null,
+        authError: null,
+      });
       return { ok: true };
     },
     async getCacheStats() {
+      if (isGuestMode()) {
+        const stats = await store.getCacheStats();
+        return { ...stats, dirtyCount: 0 };
+      }
       const [stats, dirtyCount] = await Promise.all([
         store.getCacheStats(),
         syncEngine.getDirtyCount(),
@@ -396,12 +523,23 @@ export function createWebClientBundle(opts: {
       return { ...stats, dirtyCount };
     },
     async clearCacheAndResync() {
+      if (isGuestMode()) {
+        media.revokeAllObjectUrls();
+        await store.clearRepoData();
+        return;
+      }
       media.revokeAllObjectUrls();
       await store.clearRepoData();
       await syncEngine.syncNow();
     },
-    hasUnsyncedChanges: () => syncEngine.hasUnsyncedChanges(),
-    isSyncing: () => syncEngine.isSyncing(),
+    async clearGuestData() {
+      if (!isGuestMode()) return;
+      media.revokeAllObjectUrls();
+      await store.clearRepoData();
+    },
+    hasUnsyncedChanges: () =>
+      isGuestMode() ? Promise.resolve(false) : syncEngine.hasUnsyncedChanges(),
+    isSyncing: () => (isGuestMode() ? false : syncEngine.isSyncing()),
     recoverImageLoadError: async () => (await auth.refreshSerialized()) === "ok",
     dispose,
   };

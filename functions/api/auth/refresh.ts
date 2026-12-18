@@ -45,6 +45,14 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
   if (csrfErr) return csrfErr;
 
   const authEnv = readTrimmedAuthEnv(env);
+  const existingSession = await readSessionCookie(request, env);
+  if (existingSession?.role === "guest") {
+    return jsonResponse(
+      { code: "GUEST_FORBIDDEN", error: "Guest sessions cannot refresh GitHub tokens" },
+      403
+    );
+  }
+
   const missingEnv = listMissingAuthEnvKeys(authEnv, [
     "clientId",
     "clientSecret",
@@ -60,7 +68,7 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
   }
 
   const isHttps = isHttpsRequest(request);
-  const session = await readSessionCookie(request, env);
+  const session = existingSession;
   if (!session) {
     console.warn("[auth/refresh] session_expired reason=session_missing");
     return jsonResponse(

@@ -4,6 +4,7 @@ import { AlertTriangle, LogOut, RefreshCw } from "lucide-react";
 import type { WebLogoutSummary } from "@/src/client";
 
 export function WebLogoutConfirmModal({
+  isGuest = false,
   summary,
   busy,
   error,
@@ -13,6 +14,7 @@ export function WebLogoutConfirmModal({
   onConfirmLogout,
   onCancel,
 }: {
+  isGuest?: boolean;
   summary: WebLogoutSummary;
   busy: boolean;
   error: string | null;
@@ -22,14 +24,14 @@ export function WebLogoutConfirmModal({
   onConfirmLogout: () => void;
   onCancel: () => void;
 }) {
-  const hasDirty = summary.dirtyCount > 0;
-  const hasNoSync = summary.noSyncCount > 0;
+  const hasDirty = !isGuest && summary.dirtyCount > 0;
+  const hasNoSync = !isGuest && summary.noSyncCount > 0;
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Xác nhận đăng xuất GitHub"
+      aria-label={isGuest ? "Xác nhận thoát chế độ Guest" : "Xác nhận đăng xuất GitHub"}
       className="fixed inset-0 z-[80] flex items-center justify-center bg-black/35 p-4 backdrop-blur-[1px]"
       onClick={() => {
         if (!busy) onCancel();
@@ -45,10 +47,12 @@ export function WebLogoutConfirmModal({
           </div>
           <div className="min-w-0">
             <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Đăng xuất khỏi Mize-Notion Web?
+              {isGuest ? "Thoát chế độ Guest?" : "Đăng xuất khỏi Mize-Notion Web?"}
             </h3>
             <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-              Mặc định khi đăng xuất, toàn bộ cache ghi chú (IndexedDB) và API key AI trên trình duyệt này sẽ được xóa sạch để an toàn trên máy dùng chung.
+              {isGuest
+                ? "Mặc định khi thoát, toàn bộ ghi chú, ảnh và lịch sử chat của phiên Guest trên trình duyệt này sẽ được xóa sạch."
+                : "Mặc định khi đăng xuất, toàn bộ cache ghi chú (IndexedDB) và API key AI trên trình duyệt này sẽ được xóa sạch để an toàn trên máy dùng chung."}
             </p>
           </div>
         </div>
@@ -80,7 +84,11 @@ export function WebLogoutConfirmModal({
             onChange={(e) => onToggleKeepLocalCache(e.target.checked)}
             className="rounded border-zinc-300 text-zinc-900 dark:text-zinc-100"
           />
-          <span>Giữ lại cache &amp; AI key trên máy cá nhân này</span>
+          <span>
+            {isGuest
+              ? "Giữ lại ghi chú Guest trên trình duyệt này"
+              : "Giữ lại cache & AI key trên máy cá nhân này"}
+          </span>
         </label>
 
         {error && (
@@ -113,7 +121,13 @@ export function WebLogoutConfirmModal({
             onClick={onConfirmLogout}
             className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 transition hover:bg-rose-100 disabled:opacity-50 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
           >
-            {keepLocalCache ? "Đăng xuất" : "Đăng xuất & xóa dữ liệu cục bộ"}
+            {isGuest
+              ? keepLocalCache
+                ? "Thoát chế độ Guest"
+                : "Thoát & xóa dữ liệu Guest"
+              : keepLocalCache
+                ? "Đăng xuất"
+                : "Đăng xuất & xóa dữ liệu cục bộ"}
           </button>
         </div>
       </div>

@@ -1,6 +1,8 @@
+import type { GuestAiInfo, WebAuthMode } from "@/src/client";
 import type { PublicSettings, SettingsPatch } from "@/src/client/MizeClient";
 
 const WEB_AI_SETTINGS_KEY = "mize:web:ai-settings";
+const WEB_GUEST_AI_SETTINGS_KEY = "mize:web:guest:ai-settings";
 const WEB_SYNC_SETTINGS_KEY = "mize:web:sync-settings";
 
 export interface StorageLike {
@@ -27,7 +29,9 @@ export interface WebSettingsStore {
   saveSettings(patch: SettingsPatch): Promise<PublicSettings>;
   getAiConfig(): WebAiConfig;
   getSyncConfig(): WebSyncConfig;
+  setMode(mode: WebAuthMode, guestAi?: GuestAiInfo | null): void;
   setSelectedRepo(repo: string, branch?: string): void;
+  clearGuestSettings(): void;
   clearAllWebSettings(): void;
 }
 
@@ -73,11 +77,29 @@ export function createWebSettingsStore(
     autoSyncSec: 15,
   };
 
+  let mode: WebAuthMode = "github";
+  let guestDefaultAi: WebAiConfig = {
+    baseUrl: "https://opencode.ai/zen/go/v1",
+    model: "deepseek-v4.1-flash",
+    apiKey: "",
+  };
+
   function getAiConfig(): WebAiConfig {
+    if (mode === "guest") {
+      return readJson(storage, WEB_GUEST_AI_SETTINGS_KEY, guestDefaultAi);
+    }
     return readJson(storage, WEB_AI_SETTINGS_KEY, defaultAi);
   }
 
   function getSyncConfig(): WebSyncConfig {
+    if (mode === "guest") {
+      return {
+        enabled: false,
+        repo: "",
+        branch: "main",
+        autoSyncSec: 15,
+      };
+    }
     const cfg = readJson(storage, WEB_SYNC_SETTINGS_KEY, defaultSync);
     return {
       enabled: cfg.enabled !== false,
@@ -90,18 +112,23 @@ export function createWebSettingsStore(
   function toPublic(): PublicSettings {
     const ai = getAiConfig();
     const sync = getSyncConfig();
+    const isGuest = mode === "guest";
     return {
       version: 2,
       ai: { baseUrl: ai.baseUrl, model: ai.model },
       aiKeyConfigured: Boolean(ai.apiKey.trim()),
-      dataDir: sync.repo ? `github://${sync.repo}@${sync.branch}` : "github://",
+      dataDir: isGuest
+        ? "guest://local"
+        : sync.repo
+          ? `github://${sync.repo}@${sync.branch}`
+          : "github://",
       sync: {
         enabled: sync.enabled,
         repo: sync.repo,
         branch: sync.branch,
         autoSyncSec: sync.autoSyncSec,
       },
-      githubTokenConfigured: true,
+      githubTokenConfigured: !isGuest,
     };
   }
 
@@ -120,13 +147,14 @@ export function createWebSettingsStore(
           apiKey:
             typeof patch.ai.apiKey === "string" ? patch.ai.apiKey.trim() : cur.apiKey,
         };
+        const storageKey = mode === "guest" ? WEB_GUEST_AI_SETTINGS_KEY : WEB_AI_SETTINGS_KEY;
         try {
-          storage.setItem(WEB_AI_SETTINGS_KEY, JSON.stringify(next));
+          storage.setItem(storageKey, JSON.stringify(next));
         } catch (err) {
           console.error("[WebSettings] Failed persisting AI settings:", err);
         }
       }
-      if (patch.sync) {
+      if (patch.sync && mode !== "guest") {
         const cur = getSyncConfig();
         const next: WebSyncConfig = {
           enabled:
@@ -153,7 +181,19 @@ export function createWebSettingsStore(
     getAiConfig,
     getSyncConfig,
 
+    setMode(nextMode: WebAuthMode, guestAi?: GuestAiInfo | null): void {
+      mode = nextMode;
+      if (nextMode === "guest" && guestAi) {
+        guestDefaultAi = {
+          baseUrl: guestAi.defaultBaseUrl?.trim() || "https://opencode.ai/zen/go/v1",
+          model: guestAi.defaultModel?.trim() || "deepseek-v4.1-flash",
+          apiKey: "",
+        };
+      }
+    },
+
     setSelectedRepo(repo: string, branch?: string): void {
+      if (mode === "guest") return;
       const cur = getSyncConfig();
       const next: WebSyncConfig = {
         ...cur,
@@ -164,6 +204,14 @@ export function createWebSettingsStore(
         storage.setItem(WEB_SYNC_SETTINGS_KEY, JSON.stringify(next));
       } catch (err) {
         console.error("[WebSettings] Failed setting selected repo:", err);
+      }
+    },
+
+    clearGuestSettings(): void {
+      try {
+        storage.removeItem(WEB_GUEST_AI_SETTINGS_KEY);
+      } catch (err) {
+        console.error("[WebSettings] Failed clearing guest settings:", err);
       }
     },
 

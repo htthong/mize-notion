@@ -6,6 +6,11 @@ export interface MizePagesEnv {
   DEFAULT_GITHUB_REPO?: string;
   DEFAULT_GITHUB_BRANCH?: string;
   GITHUB_APP_INSTALL_URL?: string;
+  GUEST_ACCESS_CODE?: string;
+  GUEST_OPENCODE_API_KEY?: string;
+  GUEST_OPENCODE_BASE_URL?: string;
+  GUEST_OPENCODE_MODEL?: string;
+  GUEST_SESSION_TTL_HOURS?: string;
 }
 
 export interface PagesEventContext<

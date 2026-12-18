@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { PanelLeft, Search, Settings } from "lucide-react";
 import { LEFT_DEFAULT, clampLeftWidth } from "@/lib/layout";
 import { readUiStorage, writeUiStorage } from "@/lib/ui-storage";
-import { getMizeClient, getPlatformCapabilities } from "@/src/client";
+import { getMizeClient, getPlatformCapabilities, getWebRuntimeBridge } from "@/src/client";
 import { useAiCapture } from "@/store/useAiCapture";
 import { hasValidBackHistory, usePages } from "@/store/usePages";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
@@ -524,7 +524,11 @@ export function Shell({
       onCreateQuickPage={(t) => void createQuickPage(t)}
       onOpenTemplatePicker={openTemplatePicker}
       onOpenPalette={() => setPaletteOpen(true)}
-      onOpenGithubSync={() => openSettings("github")}
+      onOpenGithubSync={
+        getWebRuntimeBridge()?.getSnapshot().authMode === "guest"
+          ? undefined
+          : () => openSettings("github")
+      }
       onPickRecentPage={pickPageFromWelcome}
     />
   );
