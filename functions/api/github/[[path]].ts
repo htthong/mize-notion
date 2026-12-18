@@ -76,6 +76,9 @@ export const onRequest: PagesHandler<{ path?: string | string[] }> = async ({
   if (!session) {
     return jsonResponse({ code: "SESSION_MISSING", error: "Not authenticated" }, 401);
   }
+  if (session.role === "guest") {
+    return jsonResponse({ code: "GUEST_FORBIDDEN", error: "GitHub API is disabled in Guest mode" }, 403);
+  }
 
   if (session.expiresAt && Date.now() >= session.expiresAt - TOKEN_EXPIRY_SKEW_MS) {
     return jsonResponse(

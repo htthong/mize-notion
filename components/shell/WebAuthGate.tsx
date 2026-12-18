@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ExternalLink, GitBranch, Loader2, Lock, LogIn, ShieldAlert } from "lucide-react";
+import { ExternalLink, GitBranch, KeyRound, Loader2, Lock, LogIn, ShieldAlert } from "lucide-react";
 import type { WebAuthSnapshot } from "@/src/client";
 
 export type WebAuthErrorCode =
@@ -58,10 +58,12 @@ export function isStandaloneDisplayMode(): boolean {
 export function WebAuthGate({
   snapshot,
   onLogin,
+  onGuestLogin,
   onSelectRepo,
 }: {
   snapshot: WebAuthSnapshot;
   onLogin: () => void;
+  onGuestLogin?: (code: string) => Promise<{ ok: boolean; error?: string }>;
   onSelectRepo: (repo: string, branch: string) => void | Promise<void>;
 }) {
   const [chosenRepo, setChosenRepo] = useState(
@@ -70,10 +72,15 @@ export function WebAuthGate({
   const [chosenBranch, setChosenBranch] = useState(snapshot.selectedBranch || "main");
   const [opening, setOpening] = useState(false);
   const [loggingIn, setLoggingIn] = useState(false);
+  const [guestCode, setGuestCode] = useState("");
+  const [guestLoggingIn, setGuestLoggingIn] = useState(false);
+  const [guestError, setGuestError] = useState<string | null>(null);
 
   // Reset loggingIn if user returns via browser back/bfcache or auth error updates in-place.
   useEffect(() => {
     setLoggingIn(false);
+    setGuestLoggingIn(false);
+    setGuestError(null);
   }, [snapshot.authError, snapshot.status]);
 
   useEffect(() => {
@@ -193,9 +200,35 @@ export function WebAuthGate({
   }
 
   const isExpired = snapshot.status === "session_expired";
+  const isGuestExpired = isExpired && snapshot.authMode === "guest";
   const errText = authErrorMessage(snapshot.authError);
   const showStandaloneCookieTip =
     snapshot.authError === "missing_state_cookie" && isStandaloneDisplayMode();
+  const showGuestEntry = Boolean(snapshot.guestEnabled);
+
+  async function handleGuestSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!onGuestLogin || guestLoggingIn) return;
+    const trimmed = guestCode.trim();
+    if (!trimmed) {
+      setGuestError("Vui lòng nhập mã xác nhận.");
+      return;
+    }
+    setGuestLoggingIn(true);
+    setGuestError(null);
+    try {
+      const res = await onGuestLogin(trimmed);
+      if (!res.ok) {
+        setGuestError(res.error || "Mã xác nhận không đúng.");
+      } else {
+        setGuestCode("");
+      }
+    } catch (err) {
+      setGuestError(err instanceof Error ? err.message : "Không thể đăng nhập Guest.");
+    } finally {
+      setGuestLoggingIn(false);
+    }
+  }
 
   return (
     <div
@@ -217,7 +250,11 @@ export function WebAuthGate({
 
         {isExpired && (
           <div className="mt-4 rounded-xl border border-amber-200/80 bg-amber-50/70 px-3.5 py-2.5 text-left text-xs leading-relaxed text-amber-900 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-200">
-            Phiên GitHub đã hết hạn — các bản nháp chưa đồng bộ trên trình duyệt vẫn được giữ nguyên. Đăng nhập lại để tiếp tục đồng bộ.
+            {isGuestExpired
+              ? showGuestEntry
+                ? "Phiên Guest đã hết hạn hoặc mã truy cập đã thay đổi — các ghi chú cục bộ trên trình duyệt vẫn được giữ nguyên. Nhập lại mã mới hoặc đăng nhập bằng GitHub."
+                : "Phiên Guest đã hết hạn và chế độ Guest hiện đã tắt — các ghi chú cục bộ trên trình duyệt vẫn được giữ nguyên. Đăng nhập bằng GitHub nếu bạn là chủ sở hữu."
+              : "Phiên GitHub đã hết hạn — các bản nháp chưa đồng bộ trên trình duyệt vẫn được giữ nguyên. Đăng nhập lại để tiếp tục đồng bộ."}
           </div>
         )}
 
@@ -237,9 +274,9 @@ export function WebAuthGate({
 
         <button
           type="button"
-          disabled={loggingIn}
+          disabled={loggingIn || guestLoggingIn}
           onClick={() => {
-            if (loggingIn) return;
+            if (loggingIn || guestLoggingIn) return;
             setLoggingIn(true);
             onLogin();
           }}
@@ -253,13 +290,58 @@ export function WebAuthGate({
           ) : (
             <>
               <LogIn className="h-4 w-4" strokeWidth={1.75} />
-              {isExpired ? "Đăng nhập lại bằng GitHub" : "Đăng nhập bằng GitHub"}
+              {isExpired && !isGuestExpired ? "Đăng nhập lại bằng GitHub" : "Đăng nhập bằng GitHub"}
             </>
           )}
         </button>
 
+        {showGuestEntry && (
+          <div className="mt-5 border-t border-zinc-200/80 pt-5 dark:border-white/[0.08]">
+            <p className="text-[11.5px] font-medium text-zinc-500 dark:text-zinc-400">
+              Hoặc trải nghiệm nhanh không cần GitHub
+            </p>
+            <form onSubmit={(e) => void handleGuestSubmit(e)} className="mt-2.5 space-y-2">
+              <input
+                type="password"
+                value={guestCode}
+                disabled={guestLoggingIn || loggingIn}
+                onChange={(e) => {
+                  setGuestCode(e.target.value);
+                  if (guestError) setGuestError(null);
+                }}
+                placeholder="Nhập mã trải nghiệm Guest"
+                aria-label="Nhập mã trải nghiệm Guest"
+                autoComplete="off"
+                className="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-zinc-400 focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-60 dark:border-white/[0.1] dark:bg-[#141416] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-white/30"
+              />
+              {guestError && (
+                <p className="text-left text-xs text-red-600 dark:text-red-400">{guestError}</p>
+              )}
+              <button
+                type="submit"
+                disabled={guestLoggingIn || loggingIn || !onGuestLogin}
+                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-200/90 bg-white px-4 py-2 text-sm font-medium text-zinc-800 transition hover:bg-zinc-50 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-100 dark:hover:bg-white/[0.08]"
+              >
+                {guestLoggingIn ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.75} />
+                    Đang xác thực mã…
+                  </>
+                ) : (
+                  <>
+                    <KeyRound className="h-4 w-4" strokeWidth={1.75} />
+                    Vào chế độ Guest
+                  </>
+                )}
+              </button>
+            </form>
+          </div>
+        )}
+
         <p className="mt-4 text-[11.5px] text-zinc-400 dark:text-zinc-500">
-          Không lưu ghi chú trên máy chủ · Chỉ tài khoản chủ sở hữu mới được truy cập
+          {showGuestEntry
+            ? "Không lưu ghi chú trên máy chủ · Dữ liệu Guest chỉ lưu tạm trên trình duyệt"
+            : "Không lưu ghi chú trên máy chủ · Chỉ tài khoản chủ sở hữu mới được truy cập"}
         </p>
       </div>
     </div>

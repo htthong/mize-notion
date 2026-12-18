@@ -1,6 +1,15 @@
 import type { PagesHandler } from "../_lib/cfTypes";
-import { assertMutationCsrf, jsonResponse, readSessionCookie } from "../_lib/session";
-import { filterAiForwardHeaders, validateAiProxyTargetUrl } from "../_lib/ssrf";
+import {
+  assertMutationCsrf,
+  jsonResponse,
+  readSessionCookie,
+  readTrimmedGuestEnv,
+} from "../_lib/session";
+import {
+  filterAiForwardHeaders,
+  isOpencodeHostname,
+  validateAiProxyTargetUrl,
+} from "../_lib/ssrf";
 
 const MODELS_DEV_V2_CATALOG_URL = "https://models.dev/experimental/v2.0/api.json";
 
@@ -97,9 +106,16 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
   if (method === "POST") {
     upstreamHeaders.set("Content-Type", "application/json");
   }
-  const apiKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
-  if (apiKey && !/[\r\n]/.test(apiKey)) {
-    upstreamHeaders.set("Authorization", `Bearer ${apiKey}`);
+  const clientApiKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
+  const serverGuestKey =
+    !clientApiKey &&
+    session.role === "guest" &&
+    isOpencodeHostname(validated.url.hostname)
+      ? readTrimmedGuestEnv(env).opencodeApiKey
+      : "";
+  const effectiveApiKey = clientApiKey || serverGuestKey;
+  if (effectiveApiKey && !/[\r\n]/.test(effectiveApiKey)) {
+    upstreamHeaders.set("Authorization", `Bearer ${effectiveApiKey}`);
   }
 
   let upstream: Response;

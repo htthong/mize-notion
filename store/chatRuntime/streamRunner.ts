@@ -14,6 +14,7 @@ import {
   activeRuns,
   cancelRunEntry,
   getMutationEpoch,
+  getRuntimeGeneration,
   getSessionEpoch,
   makeId,
   nextRunSeq,
@@ -118,6 +119,7 @@ export async function runSessionStream(
   }
 
   cancelRunEntry(sessionId);
+  const startGeneration = getRuntimeGeneration();
   const streamEpoch = getSessionEpoch(sessionId);
   const mutationEpoch = getMutationEpoch(sessionId);
   const runSeq = nextRunSeq();
@@ -125,7 +127,9 @@ export async function runSessionStream(
   activeRuns.set(sessionId, runEntry);
 
   const isCurrentRun = () =>
-    activeRuns.get(sessionId)?.runSeq === runSeq && getSessionEpoch(sessionId) === streamEpoch;
+    getRuntimeGeneration() === startGeneration &&
+    activeRuns.get(sessionId)?.runSeq === runSeq &&
+    getSessionEpoch(sessionId) === streamEpoch;
 
   const stableMsgId = makeId("asst");
   let draft: AssistantDraft = {
@@ -177,16 +181,23 @@ export async function runSessionStream(
         liveEffectsChain = liveEffectsChain
           .catch(() => undefined)
           .then(async () => {
-            if (getMutationEpoch(sessionId) !== mutationEpoch) return;
+            if (
+              getRuntimeGeneration() !== startGeneration ||
+              getMutationEpoch(sessionId) !== mutationEpoch
+            ) {
+              return;
+            }
             try {
               const effectKind = applySingleImmediateToolEffect(ev.toolName, ev.result);
               if (effectKind) {
                 await refreshToolEffectDomain(effectKind);
               }
             } catch (e) {
-              deps.reportError(
-                e instanceof Error ? e.message : "Lỗi cập nhật trang từ phản hồi AI."
-              );
+              if (getRuntimeGeneration() === startGeneration) {
+                deps.reportError(
+                  e instanceof Error ? e.message : "Lỗi cập nhật trang từ phản hồi AI."
+                );
+              }
             }
           });
         trackLiveChain(sessionId, liveEffectsChain);
@@ -226,7 +237,11 @@ export async function runSessionStream(
         await deps.persistSession(sessionId, contextKey, finalMessages, streamEpoch);
       }
       await liveEffectsChain;
-      if (getMutationEpoch(sessionId) === mutationEpoch && (finishedDone || hasStreamed)) {
+      if (
+        getRuntimeGeneration() === startGeneration &&
+        getMutationEpoch(sessionId) === mutationEpoch &&
+        (finishedDone || hasStreamed)
+      ) {
         await applyAssistantToolEffects(finalMsg, deps.reportError, appliedLiveToolIds);
       }
     })();
@@ -263,7 +278,11 @@ export async function runSessionStream(
         await deps.persistSession(sessionId, contextKey, curMessages, streamEpoch);
       }
       await liveEffectsChain;
-      if (getMutationEpoch(sessionId) === mutationEpoch && hasStreamed) {
+      if (
+        getRuntimeGeneration() === startGeneration &&
+        getMutationEpoch(sessionId) === mutationEpoch &&
+        hasStreamed
+      ) {
         await applyAssistantToolEffects(
           toUiMessage(draft, stableMsgId),
           deps.reportError,

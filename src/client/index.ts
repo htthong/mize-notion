@@ -6,8 +6,19 @@ import type {
 import { setWebRuntimeFlag } from "./platform";
 import { createTauriClient, isTauriRuntime } from "./tauriClient";
 
+export type WebAuthMode = "github" | "guest";
+
+export interface GuestAiInfo {
+  configured: boolean;
+  defaultBaseUrl: string;
+  defaultModel: string;
+}
+
 export interface WebAuthSnapshot {
   status: "loading" | "unauthenticated" | "session_expired" | "select_repo" | "ready";
+  authMode?: WebAuthMode | null;
+  guestEnabled?: boolean;
+  guestAi?: GuestAiInfo | null;
   user: GithubUserProfile | null;
   repos: GithubRepoSummary[];
   selectedRepo: string;
@@ -25,6 +36,7 @@ export interface WebRuntimeBridge {
   getSnapshot(): WebAuthSnapshot;
   subscribe(cb: (snap: WebAuthSnapshot) => void): () => void;
   startLogin(): void;
+  loginAsGuest(code: string): Promise<{ ok: boolean; error?: string }>;
   selectRepo(repo: string, branch?: string): Promise<void>;
   getLogoutSummary(): Promise<WebLogoutSummary>;
   logoutWithOptions(opts: {
@@ -33,6 +45,7 @@ export interface WebRuntimeBridge {
   }): Promise<{ ok: boolean; error?: string }>;
   getCacheStats(): Promise<{ fileCount: number; totalBytes: number; dirtyCount: number }>;
   clearCacheAndResync(): Promise<void>;
+  clearGuestData(): Promise<void>;
   hasUnsyncedChanges(): Promise<boolean>;
   isSyncing(): boolean;
   recoverImageLoadError(): Promise<boolean>;

@@ -22,7 +22,12 @@ import {
 } from "@/lib/mobile/backStack";
 import { usePageWidth } from "@/lib/page-width";
 import { useTheme } from "@/lib/theme";
-import { getMizeClient, type PublicSettings, type SettingsPatch } from "@/src/client";
+import {
+  getMizeClient,
+  getWebRuntimeBridge,
+  type PublicSettings,
+  type SettingsPatch,
+} from "@/src/client";
 import { useNotifications } from "@/store/useNotifications";
 import { usePages } from "@/store/usePages";
 import { useSync } from "@/store/useSync";
@@ -132,9 +137,16 @@ export function SettingsDialog({
 }) {
   const { pref: themePref, setPref: setThemePref } = useTheme();
   const { pref: pageWidthPref, setPref: setPageWidthPref } = usePageWidth();
-  const [syncSupported] = useState(() => Boolean(getMizeClient().listGithubRepos));
+  const [syncSupported] = useState(
+    () =>
+      Boolean(getMizeClient().listGithubRepos) &&
+      getWebRuntimeBridge()?.getSnapshot().authMode !== "guest"
+  );
   const [activeTab, setActiveTab] = useState<SettingsTab>(() =>
-    initialTab === "github" && !getMizeClient().listGithubRepos ? "general" : initialTab
+    initialTab === "github" &&
+    (!getMizeClient().listGithubRepos || getWebRuntimeBridge()?.getSnapshot().authMode === "guest")
+      ? "general"
+      : initialTab
   );
 
   // AI settings state

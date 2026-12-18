@@ -24,7 +24,12 @@ import {
 import { nextPageWidthPref, pageWidthLabel, type PageWidthPref } from "@/lib/page-width";
 import { formatLucideIconValue, LUCIDE_ICON_ITEMS } from "@/lib/pages/icons";
 import type { TocItem } from "@/lib/pages/toc";
-import { canUsePageWidthPref, getPlatformCapabilities, type ViewportKind } from "@/src/client";
+import {
+  canUsePageWidthPref,
+  getPlatformCapabilities,
+  getWebRuntimeBridge,
+  type ViewportKind,
+} from "@/src/client";
 import { useWorkspaceView } from "@/store/useWorkspaceView";
 import { MobileActionSheet, type MobileActionItem } from "../ui/MobileActionSheet";
 import { PageIcon } from "../PageIcon";
@@ -119,20 +124,24 @@ export function EditorHeader({
           },
         ]
       : []),
-    {
-      id: "toggle-no-sync",
-      label: noSync ? "Bật lại đồng bộ GitHub" : "Chỉ lưu trên máy (tắt sync)",
-      description: noSync
-        ? "Trang hiện chỉ lưu cục bộ"
-        : "Đang đồng bộ hai chiều với GitHub",
-      icon: noSync ? (
-        <Cloud className="h-4 w-4 text-emerald-500" strokeWidth={1.75} />
-      ) : (
-        <CloudOff className="h-4 w-4 text-amber-500" strokeWidth={1.75} />
-      ),
-      disabled: togglingNoSync,
-      onSelect: onToggleNoSync,
-    },
+    ...(getWebRuntimeBridge()?.getSnapshot().authMode !== "guest"
+      ? [
+          {
+            id: "toggle-no-sync",
+            label: noSync ? "Bật lại đồng bộ GitHub" : "Chỉ lưu trên máy (tắt sync)",
+            description: noSync
+              ? "Trang hiện chỉ lưu cục bộ"
+              : "Đang đồng bộ hai chiều với GitHub",
+            icon: noSync ? (
+              <Cloud className="h-4 w-4 text-emerald-500" strokeWidth={1.75} />
+            ) : (
+              <CloudOff className="h-4 w-4 text-amber-500" strokeWidth={1.75} />
+            ),
+            disabled: togglingNoSync,
+            onSelect: onToggleNoSync,
+          },
+        ]
+      : []),
     ...(showPageWidth
       ? [
           {
@@ -324,35 +333,37 @@ export function EditorHeader({
       >
         <MoreHorizontal className="h-4 w-4" strokeWidth={1.85} />
       </button>
-      <button
-        type="button"
-        disabled={togglingNoSync}
-        onClick={onToggleNoSync}
-        aria-pressed={noSync}
-        aria-label={noSync ? "Không sync GitHub — bấm để bật sync" : "Đang bật sync GitHub — bấm để tắt sync"}
-        title={
-          noSync
-            ? "Chỉ lưu trên máy (không đồng bộ lên GitHub) — bấm để bật lại sync"
-            : "Đang bật đồng bộ GitHub (mặc định) — bấm để chuyển sang chỉ lưu máy"
-        }
-        className={`hidden h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[11.5px] font-medium transition disabled:opacity-50 md:inline-flex ${
-          noSync
-            ? "border-amber-300/90 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-900/60"
-            : "border-zinc-200/80 bg-white text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
-        }`}
-      >
-        {noSync ? (
-          <>
-            <CloudOff className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-            <span>Không sync</span>
-          </>
-        ) : (
-          <>
-            <Cloud className="h-3.5 w-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
-            <span>Sync</span>
-          </>
-        )}
-      </button>
+      {getWebRuntimeBridge()?.getSnapshot().authMode !== "guest" && (
+        <button
+          type="button"
+          disabled={togglingNoSync}
+          onClick={onToggleNoSync}
+          aria-pressed={noSync}
+          aria-label={noSync ? "Không sync GitHub — bấm để bật sync" : "Đang bật sync GitHub — bấm để tắt sync"}
+          title={
+            noSync
+              ? "Chỉ lưu trên máy (không đồng bộ lên GitHub) — bấm để bật lại sync"
+              : "Đang bật đồng bộ GitHub (mặc định) — bấm để chuyển sang chỉ lưu máy"
+          }
+          className={`hidden h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[11.5px] font-medium transition disabled:opacity-50 md:inline-flex ${
+            noSync
+              ? "border-amber-300/90 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-900/60"
+              : "border-zinc-200/80 bg-white text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
+          }`}
+        >
+          {noSync ? (
+            <>
+              <CloudOff className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+              <span>Không sync</span>
+            </>
+          ) : (
+            <>
+              <Cloud className="h-3.5 w-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
+              <span>Sync</span>
+            </>
+          )}
+        </button>
+      )}
       {showPageWidth && (
         <button
           type="button"

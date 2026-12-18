@@ -1,7 +1,21 @@
+import type { GuestAiInfo, WebAuthMode } from "@/src/client";
 import type { GithubUserProfile } from "@/src/client/MizeClient";
+import {
+  createDefaultBroadcastChannel,
+  getDefaultStorage,
+  getDefaultWebLocks,
+  makeSenderId,
+  parseSharedSyncState,
+  type AuthRefreshSyncState,
+  type AuthSyncBroadcastMessage,
+} from "./authShared";
+import { postGuestLogin, type GuestLoginPostResult } from "./guestAuth";
 
 export interface WebAuthMeResponse {
   authenticated: boolean;
+  authMode?: WebAuthMode;
+  guestEnabled?: boolean;
+  guestAi?: GuestAiInfo;
   expired?: boolean;
   networkError?: boolean;
   user?: GithubUserProfile;
@@ -27,6 +41,7 @@ export interface WebAuthCoordinator {
   refreshSerialized(): Promise<"ok" | "expired" | "network">;
   fetchAuthenticated(input: string, init?: RequestInit): Promise<Response>;
   startLogin(): void;
+  loginAsGuest(code: string): Promise<GuestLoginPostResult>;
   logout(options: WebLogoutOptions): Promise<WebLogoutResult>;
   getLastKnownUser(): GithubUserProfile | null;
   getAuthMeta(): WebAuthMeResponse | null;
@@ -90,99 +105,6 @@ type RefreshReason =
   | "bootstrap"
   | "unauthorized"
   | "manual";
-
-interface AuthRefreshSyncState {
-  refreshedAt: number;
-  issuedAt?: number | null;
-  expiresAt?: number | null;
-  canRefresh?: boolean;
-  expiredAt?: number | null;
-  senderId?: string;
-}
-
-type AuthSyncBroadcastMessage =
-  | {
-      type: "refreshed";
-      senderId: string;
-      refreshedAt: number;
-      issuedAt?: number | null;
-      expiresAt?: number | null;
-      canRefresh?: boolean;
-    }
-  | {
-      type: "expired";
-      senderId: string;
-      expiredAt: number;
-    };
-
-function getDefaultWebLocks(): WebLocksLike | null {
-  if (typeof navigator !== "undefined" && "locks" in navigator) {
-    const locks = (navigator as Navigator & { locks?: WebLocksLike }).locks;
-    if (locks && typeof locks.request === "function") return locks;
-  }
-  return null;
-}
-
-function getDefaultStorage(): WebAuthStorageLike | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage;
-  } catch {
-    // Storage access can throw SecurityError in restricted/private browser contexts.
-    return null;
-  }
-}
-
-function createDefaultBroadcastChannel(name: string): WebAuthBroadcastChannelLike | null {
-  if (typeof BroadcastChannel === "undefined") return null;
-  try {
-    return new BroadcastChannel(name) as unknown as WebAuthBroadcastChannelLike;
-  } catch {
-    // BroadcastChannel can be unavailable or restricted in some WebView/private contexts.
-    return null;
-  }
-}
-
-function makeSenderId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function parseOptionalNullableNumber(val: unknown): number | null | undefined {
-  if (val === null) return null;
-  return typeof val === "number" && Number.isFinite(val) ? val : undefined;
-}
-
-function parseSharedSyncState(raw: string | null): AuthRefreshSyncState | null {
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object") return null;
-    const obj = parsed as Record<string, unknown>;
-    const refreshedAt =
-      typeof obj.refreshedAt === "number" && Number.isFinite(obj.refreshedAt)
-        ? obj.refreshedAt
-        : 0;
-    const issuedAt = parseOptionalNullableNumber(obj.issuedAt);
-    const expiresAt = parseOptionalNullableNumber(obj.expiresAt);
-    const expiredAt = parseOptionalNullableNumber(obj.expiredAt);
-    const canRefresh = typeof obj.canRefresh === "boolean" ? obj.canRefresh : undefined;
-    const senderId = typeof obj.senderId === "string" ? obj.senderId : undefined;
-    return {
-      refreshedAt,
-      ...(issuedAt !== undefined ? { issuedAt } : {}),
-      ...(expiresAt !== undefined ? { expiresAt } : {}),
-      ...(canRefresh !== undefined ? { canRefresh } : {}),
-      ...(expiredAt !== undefined ? { expiredAt } : {}),
-      ...(senderId !== undefined ? { senderId } : {}),
-    };
-  } catch {
-    // Ignore corrupted storage entries written outside our schema.
-    return null;
-  }
-}
 
 export function createWebAuthCoordinator(deps: WebAuthCoordinatorDeps = {}): WebAuthCoordinator {
   const fetchFn = deps.fetchImpl ?? ((input, init) => fetch(input, init));
@@ -361,7 +283,7 @@ export function createWebAuthCoordinator(deps: WebAuthCoordinatorDeps = {}): Web
     },
     notifyTokenRefreshed: boolean
   ): boolean {
-    if (disposed) return false;
+    if (disposed || lastMeta?.authMode === "guest") return false;
     if (payload.senderId && payload.senderId === senderId) return false;
     if (payload.expiredAt != null) return false;
 
@@ -742,6 +664,9 @@ export function createWebAuthCoordinator(deps: WebAuthCoordinatorDeps = {}): Web
         clearAllTimers();
         deps.onSessionExpired?.();
         return { ...data, authenticated: false, expired: true };
+      } else if (data.authMode === "guest") {
+        lastExpiredNotifiedAt = Math.max(lastExpiredNotifiedAt, curNow - 1);
+        writeSharedSyncState({ refreshedAt: 0, expiredAt: null, senderId });
       } else {
         const existingShared = readSharedSyncState();
         writeSharedSyncState({
@@ -793,8 +718,7 @@ export function createWebAuthCoordinator(deps: WebAuthCoordinatorDeps = {}): Web
     }
 
     if (code === "SESSION_MISSING") {
-      clearAllTimers();
-      deps.onSessionExpired?.();
+      markExpiredLocal(nowFn(), undefined, true);
       return res;
     }
 
@@ -816,6 +740,21 @@ export function createWebAuthCoordinator(deps: WebAuthCoordinatorDeps = {}): Web
     if (typeof window !== "undefined") {
       window.location.assign("/api/auth/login");
     }
+  }
+
+  async function loginAsGuest(code: string): Promise<GuestLoginPostResult> {
+    const result = await postGuestLogin(fetchFn, code);
+    if (result.ok) {
+      clearAllTimers();
+      retryAttempt = 0;
+      retryPendingOnOnline = false;
+      initialCheckPendingOnline = false;
+      lastRefreshedAt = 0;
+      lastExpiredNotifiedAt = Math.max(lastExpiredNotifiedAt, nowFn() - 1);
+      lastMeta = result.data;
+      writeSharedSyncState({ refreshedAt: 0, expiredAt: null, senderId });
+    }
+    return result;
   }
 
   async function logout(options: WebLogoutOptions): Promise<WebLogoutResult> {
@@ -969,6 +908,7 @@ export function createWebAuthCoordinator(deps: WebAuthCoordinatorDeps = {}): Web
     refreshSerialized,
     fetchAuthenticated,
     startLogin,
+    loginAsGuest,
     logout,
     getLastKnownUser: () => lastMeta?.user ?? null,
     getAuthMeta: () => lastMeta,

@@ -1,7 +1,7 @@
 "use client";
 
-import { AlertTriangle, Cloud, CloudOff, RefreshCw, ShieldAlert } from "lucide-react";
-import { getMizeClient } from "@/src/client";
+import { AlertTriangle, Cloud, CloudOff, RefreshCw, ShieldAlert, UserRound } from "lucide-react";
+import { getMizeClient, getWebRuntimeBridge } from "@/src/client";
 import { useSync } from "@/store/useSync";
 import type { SettingsTab } from "../SettingsDialog";
 
@@ -12,6 +12,26 @@ export function ShellSyncBar({
 }) {
   const syncState = useSync((s) => s.state);
   const syncBusy = useSync((s) => s.busy);
+  const isGuest = getWebRuntimeBridge()?.getSnapshot().authMode === "guest";
+
+  if (isGuest) {
+    return (
+      <div className="border-t border-zinc-200/70 px-2 py-1 dark:border-white/[0.07]">
+        <button
+          type="button"
+          onClick={() => onOpenSettings("general")}
+          title="Đang dùng chế độ Guest — bấm để quản lý dữ liệu trình duyệt hoặc thoát"
+          className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-[12px] font-medium text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
+        >
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-400 dark:bg-zinc-500" />
+          <UserRound className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+          <span className="min-w-0 flex-1 truncate text-left">
+            Chế độ Guest · Lưu trên trình duyệt
+          </span>
+        </button>
+      </div>
+    );
+  }
 
   if (!syncState || !getMizeClient().syncNow) return null;
   const status = syncBusy ? "syncing" : syncState.status;

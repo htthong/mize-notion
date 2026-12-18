@@ -20,6 +20,7 @@ interface TasksStore {
   toggleTask: (id: string, done: boolean) => Promise<TaskItem | null>;
   rescheduleOverdue: (today?: string) => Promise<TaskItem[]>;
   deleteTask: (id: string) => Promise<boolean>;
+  reset: () => void;
 }
 
 let refreshSeq = 0;
@@ -43,6 +44,16 @@ export const useTasks = create<TasksStore>((set, get) => ({
   tasks: [],
   loading: false,
   error: null,
+
+  reset: () => {
+    refreshSeq += 1;
+    latestRefreshPromise = null;
+    set({
+      tasks: [],
+      loading: false,
+      error: null,
+    });
+  },
 
   refresh: () => {
     const seq = ++refreshSeq;
